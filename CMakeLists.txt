@@ -29,6 +29,11 @@ add_library(SmartFireControl SHARED
     src/solver/damage_matrix_cache.cpp
     src/solver/unit_profile_cache.cpp
     src/solver/spatial_grid.cpp
+    src/solver/cease_fire_guard.cpp
+    src/solver/battlefield_snapshot.cpp
+    src/solver/shooter_builder.cpp
+    src/solver/target_scoring.cpp
+    src/solver/special_channels.cpp
     src/solver/fire_control_solver.cpp
     src/hooks/probe_hooks.cpp
 )

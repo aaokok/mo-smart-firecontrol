@@ -5,8 +5,16 @@
 namespace sfc {
 namespace {
 
+constexpr uint32_t kProbeLimit         = 32u;
+constexpr uint32_t kPruneLoadThreshold = 768u; // 75% of 1024
+constexpr int32_t  kPruneInterval      = 300;  // 10 seconds at 30 FPS
+constexpr int32_t  kEntryStaleAge      = 900;  // 30 seconds untouched
+
 FireControlMode g_mode = FireControlMode::SelectedOnly;
 UnitControlEntry g_entries[1024]{};
+UnitControlEntry g_scratchEntries[1024]{};
+uint32_t g_activeCount = 0u;
+int32_t g_lastPruneFrame = -999;
 SolverRuntimeStats g_stats{};
 
 inline uint32_t HashUniqueId(uint32_t id) noexcept {
@@ -14,10 +22,25 @@ inline uint32_t HashUniqueId(uint32_t id) noexcept {
     return (id * 2654435761u) >> 22;
 }
 
+inline bool IsEntryExpired(const UnitControlEntry& e, int32_t currentFrame) noexcept {
+    if (e.UniqueId == 0) {
+        return false;
+    }
+    if (currentFrame < e.ManualAttackUntilFrame || currentFrame < e.ManualHoldUntilFrame) {
+        return false;
+    }
+    if ((currentFrame - e.LastAutoRetargetFrame) < FireControlState::kAutoRetargetCooldownFrames) {
+        return false;
+    }
+    return (currentFrame - e.LastTouchedFrame) >= kEntryStaleAge;
+}
+
 } // namespace
 
 void FireControlState::ResetMatch() noexcept {
     std::memset(g_entries, 0, sizeof(g_entries));
+    g_activeCount = 0u;
+    g_lastPruneFrame = -999;
     g_stats = SolverRuntimeStats{};
 }
 
@@ -63,7 +86,7 @@ const UnitControlEntry* FireControlState::Find(uint32_t uniqueId) noexcept {
         return nullptr;
     }
     uint32_t idx = HashUniqueId(uniqueId) & kTableMask;
-    for (uint32_t probe = 0; probe < 32; ++probe) {
+    for (uint32_t probe = 0; probe < kProbeLimit; ++probe) {
         const auto& e = g_entries[idx];
         if (e.UniqueId == uniqueId) {
             return &e;
@@ -84,7 +107,7 @@ UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t curr
     uint32_t oldestIdx = idx;
     int32_t oldestFrame = 0x7FFFFFFF;
 
-    for (uint32_t probe = 0; probe < 32; ++probe) {
+    for (uint32_t probe = 0; probe < kProbeLimit; ++probe) {
         auto& e = g_entries[idx];
         if (e.UniqueId == uniqueId) {
             e.LastTouchedFrame = currentFrame;
@@ -94,6 +117,7 @@ UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t curr
             e = UnitControlEntry{};
             e.UniqueId = uniqueId;
             e.LastTouchedFrame = currentFrame;
+            ++g_activeCount;
             return &e;
         }
         if (e.LastTouchedFrame < oldestFrame) {
@@ -111,12 +135,13 @@ UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t curr
     return &evicted;
 }
 
-void FireControlState::RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame) noexcept {
+void FireControlState::RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame, uint32_t targetUniqueId) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
         const int32_t until = currentFrame + kManualAttackCooldownFrames;
         if (until > e->ManualAttackUntilFrame) {
             e->ManualAttackUntilFrame = until;
         }
+        e->ManualTargetUniqueId = targetUniqueId;
     }
 }
 
@@ -126,6 +151,7 @@ void FireControlState::RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) 
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
+        e->ManualTargetUniqueId = 0;
     }
 }
 
@@ -135,6 +161,9 @@ void FireControlState::RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
+        // Deploying / undeploying switches stance: clear stale manual attack target lock immediately.
+        e->ManualAttackUntilFrame = -1;
+        e->ManualTargetUniqueId = 0;
     }
 }
 
@@ -144,6 +173,7 @@ void FireControlState::RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentF
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
+        e->ManualTargetUniqueId = 0;
     }
 }
 
@@ -168,6 +198,47 @@ void FireControlState::RecordAutoRetarget(uint32_t uniqueId, int32_t currentFram
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
         e->LastAutoRetargetFrame = currentFrame;
     }
+}
+
+void FireControlState::MaybePruneStaleEntries(int32_t currentFrame) noexcept {
+    if (g_activeCount < kPruneLoadThreshold) {
+        return;
+    }
+    if (currentFrame >= g_lastPruneFrame && (currentFrame - g_lastPruneFrame) < kPruneInterval) {
+        return;
+    }
+    g_lastPruneFrame = currentFrame;
+
+    uint32_t expiredCount = 0u;
+    for (uint32_t i = 0; i < kTableSize; ++i) {
+        if (IsEntryExpired(g_entries[i], currentFrame)) {
+            ++expiredCount;
+        }
+    }
+    if (expiredCount == 0u) {
+        return;
+    }
+
+    // Rehash surviving entries into static scratch buffer (zero heap alloc, unified probe limit 32)
+    std::memset(g_scratchEntries, 0, sizeof(g_scratchEntries));
+    uint32_t kept = 0u;
+    for (uint32_t i = 0; i < kTableSize; ++i) {
+        const auto& src = g_entries[i];
+        if (src.UniqueId == 0 || IsEntryExpired(src, currentFrame)) {
+            continue;
+        }
+        uint32_t idx = HashUniqueId(src.UniqueId) & kTableMask;
+        for (uint32_t probe = 0; probe < kProbeLimit; ++probe) {
+            if (g_scratchEntries[idx].UniqueId == 0) {
+                g_scratchEntries[idx] = src;
+                ++kept;
+                break;
+            }
+            idx = (idx + 1) & kTableMask;
+        }
+    }
+    std::memcpy(g_entries, g_scratchEntries, sizeof(g_entries));
+    g_activeCount = kept;
 }
 
 SolverRuntimeStats& FireControlState::Stats() noexcept {

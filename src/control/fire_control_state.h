@@ -12,6 +12,7 @@ enum class FireControlMode : uint8_t {
 
 struct UnitControlEntry {
     uint32_t UniqueId = 0;
+    uint32_t ManualTargetUniqueId = 0;
     int32_t ManualAttackUntilFrame = -1;
     int32_t ManualHoldUntilFrame = -1;
     int32_t LastAutoRetargetFrame = -999;
@@ -23,6 +24,9 @@ struct SolverRuntimeStats {
     uint32_t TotalMovingRetargets = 0;
     uint32_t TotalEventOrders = 0;
     uint32_t TotalCeaseFireBreaks = 0;
+    uint32_t TotalLosChecks = 0;
+    uint32_t TotalLosBlocked = 0;
+    uint32_t TotalSpecialChannelOrders = 0;
 
     int32_t LastCycleFrame = -1;
     int32_t LastCycleManaged = 0;
@@ -59,7 +63,7 @@ public:
     static const wchar_t* GetModeDisplayName(FireControlMode mode) noexcept;
 
     // Record human commands captured by Hook C1 / Hook C2.
-    static void RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    static void RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame, uint32_t targetUniqueId = 0) noexcept;
     static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
@@ -68,6 +72,9 @@ public:
     static bool IsUnderManualOverride(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static bool IsInAutoRetargetCooldown(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordAutoRetarget(uint32_t uniqueId, int32_t currentFrame) noexcept;
+
+    // Periodically compacts stale entries only under high load (>= 75%) when expired entries exist.
+    static void MaybePruneStaleEntries(int32_t currentFrame) noexcept;
 
     static SolverRuntimeStats& Stats() noexcept;
     static const SolverRuntimeStats& GetStats() noexcept;

@@ -18,9 +18,10 @@
 namespace sfc {
 namespace {
 
-constexpr int kGattlingLockRateDownMin = 100;
-constexpr int kMaxWeaponChainDepth     = 4;
-constexpr uint32_t kVanillaHeavyArmor  = 5u; // Armor::Heavy (index 5) for cheap anti-infantry weapon detection
+constexpr int kGattlingLockRateDownMin   = 100;
+constexpr int kMaxWeaponChainDepth       = 4;
+constexpr uint32_t kVanillaHeavyArmor    = 5u; // Armor::Heavy (index 5) for cheap anti-infantry detection
+constexpr float kDedicatedControlMaxDmg  = 15.0f;
 
 UnitProfile g_profiles[UnitProfileCache::kCapacity]{};
 uint32_t g_entryCount = 0u;
@@ -44,36 +45,55 @@ bool IsDummyWarheadId(const char* id) noexcept {
 }
 
 // Recursively inspect weapon -> Projectile -> AirburstWeapon / ShrapnelWeapon (up to depth 4)
-// to uncover hidden EMP / AttachEffect / DisableWeapons (e.g., TTNK TankEMP, SUPR SuppressorPart, VOLKOV 4-jump chain).
-void InspectWeaponChain(const WeaponTypeClass* pWpn, int depth, UnitProfile& prof) noexcept {
+// to uncover hidden EMP / AttachEffect / DisableWeapons (e.g., TTNK TankEMP, SUPR SuppressorPart,
+// COON RaccoonDefense, VOLKOV 4-jump chain). Optional prof pointer records unit-wide aggregates.
+uint8_t InspectWeaponChain(const WeaponTypeClass* pWpn, int depth, UnitProfile* pProf) noexcept {
     if (!pWpn || depth > kMaxWeaponChainDepth) {
-        return;
+        return ControlBits::None;
     }
+    uint8_t mask = ControlBits::None;
+
     if (WarheadTypeClass* pWH = pWpn->Warhead) {
         const AresWarheadExtInfo ext = AresInterop::ReadWarheadExt(pWH);
-        if (ext.Valid) {
+        // Filter self-only warheads (AffectsEnemies=no, e.g. ROADR self-root, SIEG self-EMP)
+        // so they are never classified as offensive enemy-control weapons.
+        if (ext.Valid && ext.AffectsEnemies) {
             if (ext.EmpDuration > 0) {
-                prof.HasEmpEffect = true;
-                if (ext.EmpDuration > prof.MaxEmpDuration) {
-                    prof.MaxEmpDuration = ext.EmpDuration;
+                mask |= ControlBits::Emp;
+                if (pProf) {
+                    pProf->HasEmpEffect = true;
+                    if (ext.EmpDuration > pProf->MaxEmpDuration) {
+                        pProf->MaxEmpDuration = ext.EmpDuration;
+                    }
+                    if (depth > pProf->EmpChainJumps) {
+                        pProf->EmpChainJumps = depth;
+                    }
                 }
-                if (depth > prof.EmpChainJumps) {
-                    prof.EmpChainJumps = depth;
-                }
-                prof.ChannelMask |= ChannelBits::Control;
             }
             if (ext.DisableWeaponsDuration > 0) {
-                prof.HasControlDebuff = true;
-                prof.ChannelMask |= ChannelBits::Control;
+                mask |= ControlBits::FirepowerDown;
+                if (pProf) {
+                    pProf->HasControlDebuff = true;
+                }
             }
             if (ext.AttachEffectDuration > 0) {
-                const bool isStrongDebuff =
-                    ext.AttachEffectFirepowerMult <= 0.50 ||
-                    ext.AttachEffectArmorMult < 0.85 ||
-                    ext.AttachEffectSpeedMult <= 0.50;
-                if (isStrongDebuff) {
-                    prof.HasControlDebuff = true;
-                    prof.ChannelMask |= ChannelBits::Control;
+                if (ext.AttachEffectFirepowerMult <= 0.50) {
+                    mask |= ControlBits::FirepowerDown;
+                    if (pProf) {
+                        pProf->HasControlDebuff = true;
+                    }
+                }
+                if (ext.AttachEffectArmorMult < 0.85) {
+                    mask |= ControlBits::ArmorShred;
+                    if (pProf) {
+                        pProf->HasControlDebuff = true;
+                    }
+                }
+                if (ext.AttachEffectSpeedMult <= 0.50) {
+                    mask |= ControlBits::SpeedDown;
+                    if (pProf) {
+                        pProf->HasControlDebuff = true;
+                    }
                 }
             }
         }
@@ -82,21 +102,30 @@ void InspectWeaponChain(const WeaponTypeClass* pWpn, int depth, UnitProfile& pro
     if (depth < kMaxWeaponChainDepth && pWpn->Projectile != nullptr) {
         BulletTypeClass* pProj = pWpn->Projectile;
         if (pProj->AirburstWeapon && pProj->AirburstWeapon != pWpn) {
-            InspectWeaponChain(pProj->AirburstWeapon, depth + 1, prof);
+            mask |= InspectWeaponChain(pProj->AirburstWeapon, depth + 1, pProf);
         }
         if (pProj->ShrapnelWeapon && pProj->ShrapnelWeapon != pWpn) {
-            InspectWeaponChain(pProj->ShrapnelWeapon, depth + 1, prof);
+            mask |= InspectWeaponChain(pProj->ShrapnelWeapon, depth + 1, pProf);
         }
     }
+
+    if (pProf && mask != ControlBits::None) {
+        pProf->ControlEffectMask |= mask;
+        pProf->ChannelMask |= ChannelBits::Control;
+    }
+    return mask;
 }
 
-UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
+UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
     UnitProfile prof{};
     prof.Type = pType;
     if (!pType) {
         prof.OptOutAuto = true;
         return prof;
     }
+
+    prof.IsGunner     = pType->Gunner;
+    prof.IsOpenTopped = pType->OpenTopped;
 
     // Harvesters and weeders are never auto-controlled for combat
     if (auto* pUnitType = abstract_cast<UnitTypeClass*>(pType)) {
@@ -118,8 +147,8 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         prof.HasDirectDamage = true;
         prof.ChannelMask |= ChannelBits::Direct;
 
-        // Read launcher range from carrier slot 0 and payload damage from spawned aircraft weapon 0
-        if (WeaponStruct* pCarrierSlot = pUnit ? pUnit->GetWeapon(0) : pType->GetWeapon(0)) {
+        // Pure static read via native TechnoTypeClass::GetWeapon(0)
+        if (WeaponStruct* pCarrierSlot = pType->GetWeapon(0)) {
             if (WeaponTypeClass* pCWpn = pCarrierSlot->WeaponType) {
                 if (pCWpn->Range > prof.MaxRangeLeptons) {
                     prof.MaxRangeLeptons = pCWpn->Range;
@@ -144,22 +173,31 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         return prof;
     }
 
-    // Scan all weapon slots: Gattling has 2 * WeaponStages slots (0..2*stages-1), normal has 2 slots
+    // Slot scan policy (strictly static & instance-isolated):
+    // - Gunner (IFV/AMC/TENGU): scan ONLY slot 0! Higher slots (e.g. Weapon18 = FVSpiderBomb Suicide=yes)
+    //   belong to specific passenger modes and must NEVER poison the whole IFV type as IsSuicideUnit.
+    //   Live passenger weapon is resolved dynamically via CurrentWeaponNumber in Step 2.
+    // - Gattling: scan 2 * WeaponStages slots (0..15).
+    // - Normal: scan 2 slots (Primary + Secondary).
     int slotCount = 2;
-    if (pType->IsGattling) {
+    if (pType->Gunner) {
+        slotCount = 1;
+    } else if (pType->IsGattling) {
         slotCount = (pType->WeaponStages > 0) ? (pType->WeaponStages * 2) : 2;
         if (slotCount > 16) {
             slotCount = 16;
         }
     }
 
-    bool hasPositiveNonSuicide = false;
+    bool hasPositiveDirect = false;
     bool hasAnyHealing = false;
     int32_t minPositiveRange = 0x7FFFFFFF;
     float bestPayloadVolley = -1.0f;
+    float bestAaVolley = -1.0f;
 
     for (int s = 0; s < slotCount; ++s) {
-        WeaponStruct* pSlot = pUnit ? pUnit->GetWeapon(s) : pType->GetWeapon(s);
+        // Pure static read: never depends on first encountered unit instance's elite/passenger state
+        WeaponStruct* pSlot = pType->GetWeapon(s);
         WeaponTypeClass* pWpn = pSlot ? pSlot->WeaponType : nullptr;
         if (!pWpn || !pWpn->Warhead) {
             continue;
@@ -169,7 +207,6 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
             prof.IsSuicideUnit = true;
             prof.HasAnyWeapon = true;
             prof.OptOutAuto = true;
-            // Suicide units still represent huge enemy threat!
             const float suicideDmg = (pWpn->Damage > 0) ? static_cast<float>(pWpn->Damage) : 300.0f;
             if (suicideDmg > prof.PeakShotDamage) {
                 prof.PeakShotDamage = suicideDmg;
@@ -178,7 +215,6 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        // Ignore self-protection ultra-short range dummy/shield weapons (e.g. Range <= 128 on non-melee secondary)
         if (pWpn->Range <= 0) {
             continue;
         }
@@ -192,21 +228,47 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
             minPositiveRange = pWpn->MinimumRange;
         }
 
-        // Inspect full weapon -> projectile -> airburst/shrapnel chain for hidden EMP & AttachEffect debuffs
-        InspectWeaponChain(pWpn, 0, prof);
-
         WarheadTypeClass* pWH = pWpn->Warhead;
+
+        // MindControl weapons (e.g. MIND Dmg=3, YURI/YURIPR/YURIX Dmg=1, YAPSYT Dmg=3):
+        // NEVER classify their nominal Damage=1/3 as Direct damage (prevents Direct solver from chasing low-HP fodder).
         if (pWH->MindControl) {
+            prof.HasMindControl = true;
             prof.ChannelMask |= ChannelBits::MindControl;
-            // High threat for enemy mind controllers
             if (prof.StaticThreatDPS < 180.0f) {
                 prof.StaticThreatDPS = 180.0f;
             }
+            if (!prof.ControlWeapon) {
+                prof.ControlWeapon = pWpn;
+                prof.ControlWeaponIdx = static_cast<int8_t>(s);
+            }
+            continue;
         }
+
+        // Temporal erasure weapons (e.g. CLEG, CHRTNK, SIREN)
         if (pWH->Temporal) {
+            prof.HasTemporal = true;
             prof.ChannelMask |= ChannelBits::Temporal;
-            if (prof.StaticThreatDPS < 90.0f) {
-                prof.StaticThreatDPS = 90.0f;
+            if (prof.StaticThreatDPS < 110.0f) {
+                prof.StaticThreatDPS = 110.0f;
+            }
+            if (!prof.ControlWeapon) {
+                prof.ControlWeapon = pWpn;
+                prof.ControlWeaponIdx = static_cast<int8_t>(s);
+            }
+            continue;
+        }
+
+        // Inspect full weapon -> projectile -> airburst/shrapnel chain for hidden EMP & AttachEffect debuffs
+        const uint8_t slotControlMask = InspectWeaponChain(pWpn, 0, &prof);
+        if (s < 2) {
+            prof.SlotControlMask[s] = slotControlMask;
+        }
+        if (slotControlMask != ControlBits::None && !pWpn->AreaFire && !pWpn->NeverUse) {
+            // Prefer highest-stage or primary usable control weapon
+            if (!prof.ControlWeapon || pWpn->Range >= prof.ControlWeapon->Range) {
+                prof.ControlWeapon = pWpn;
+                prof.ControlWeaponIdx = static_cast<int8_t>(s);
             }
         }
 
@@ -216,9 +278,16 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         }
 
         if (pWpn->Damage == 0) {
-            // Non-dummy 0-damage warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel
-            if (!IsDummyWarheadId(pWH->ID) && !pWpn->AreaFire) {
+            // Non-dummy 0-damage warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel,
+            // unless Ares explicitly marks AffectsEnemies=no (self-only buff/anchor warhead).
+            const AresWarheadExtInfo whExt = AresInterop::ReadWarheadExt(pWH);
+            const bool affectsEnemies = !whExt.Valid || whExt.AffectsEnemies;
+            if (affectsEnemies && !IsDummyWarheadId(pWH->ID) && !pWpn->AreaFire && !pWpn->NeverUse) {
                 prof.ChannelMask |= ChannelBits::Control;
+                if (!prof.ControlWeapon) {
+                    prof.ControlWeapon = pWpn;
+                    prof.ControlWeaponIdx = static_cast<int8_t>(s);
+                }
                 if (prof.StaticThreatDPS < 55.0f) {
                     prof.StaticThreatDPS = 55.0f;
                 }
@@ -226,8 +295,13 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
             continue;
         }
 
+        // Ignore unusable AreaFire / NeverUse secondary slots (e.g. YURI PsiWave) when classifying Direct channel
+        if (pWpn->AreaFire || pWpn->NeverUse) {
+            continue;
+        }
+
         // Positive direct damage weapon
-        hasPositiveNonSuicide = true;
+        hasPositiveDirect = true;
         prof.ChannelMask |= ChannelBits::Direct;
 
         const BurstTimingInfo timing = UnitProfileCache::ComputeBurstTiming(pType, pWpn);
@@ -238,7 +312,6 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         float effThreatDps = fullVolley * (30.0f / totalCycle);
 
         // P0-4a: Account for AOE area-of-effect & lingering radiation in StaticThreatDPS
-        // so large-spread heavy cannons (AHVYBOT2B CellSpread=2.0, EMPR CellSpread=2.0+Rad) aren't undervalued.
         if (pWH->CellSpread >= 0.5f) {
             const float spreadClamped = std::min(pWH->CellSpread, 2.5f);
             float aoeMult = 1.0f + spreadClamped * 0.80f;
@@ -249,7 +322,6 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         }
 
         // P0-4b: Discount cheap pure-anti-infantry rifles (Cost <= 250 & weak vs heavy armor)
-        // so $100 E2 riflemen don't inflate TargetValue to 1/3 of a $2,000 heavy tank.
         if (unitCost <= 250 && pWH->CellSpread < 0.5f) {
             const CachedVerses cvHeavy = DamageMatrixCache::Query(pWH, kVanillaHeavyArmor);
             if (cvHeavy.Valid && cvHeavy.Verses <= 0.35f) {
@@ -257,11 +329,31 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
             }
         }
 
-        if (fullVolley > bestPayloadVolley) {
-            bestPayloadVolley = fullVolley;
-            prof.PayloadWeapon = pWpn;
-            prof.PayloadWeaponIdx = static_cast<int8_t>(s);
-            prof.PeakShotDamage = singleRelease;
+        const bool isGattlingOddAaSlot = pType->IsGattling && ((s & 1) == 1);
+        if (isGattlingOddAaSlot) {
+            if (pWpn->Projectile && pWpn->Projectile->AA && fullVolley > bestAaVolley) {
+                bestAaVolley = fullVolley;
+                prof.PayloadAAWeapon = pWpn;
+                prof.PayloadAAWeaponIdx = static_cast<int8_t>(s);
+            }
+            if (prof.PayloadWeapon == nullptr && fullVolley > bestPayloadVolley) {
+                bestPayloadVolley = fullVolley;
+                prof.PayloadWeapon = pWpn;
+                prof.PayloadWeaponIdx = static_cast<int8_t>(s);
+                prof.PeakShotDamage = singleRelease;
+            }
+        } else {
+            if (fullVolley > bestPayloadVolley) {
+                bestPayloadVolley = fullVolley;
+                prof.PayloadWeapon = pWpn;
+                prof.PayloadWeaponIdx = static_cast<int8_t>(s);
+                prof.PeakShotDamage = singleRelease;
+            }
+            if (pWpn->Projectile && pWpn->Projectile->AA && fullVolley > bestAaVolley) {
+                bestAaVolley = fullVolley;
+                prof.PayloadAAWeapon = pWpn;
+                prof.PayloadAAWeaponIdx = static_cast<int8_t>(s);
+            }
         }
         if (effThreatDps > prof.StaticThreatDPS) {
             prof.StaticThreatDPS = effThreatDps;
@@ -269,7 +361,6 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
     }
 
     // P0-4c: Add tactical control threat bonus for EMP / chained-EMP / strong debuff units
-    // (e.g. VOLKOV 4-jump 30f EMP, SUPR -0.5x negative firepower, CRYO armor-shred)
     if (prof.HasEmpEffect) {
         const float empThreat = std::min(140.0f,
             25.0f + static_cast<float>(prof.MaxEmpDuration) * (1.0f + 0.8f * static_cast<float>(prof.EmpChainJumps)));
@@ -283,10 +374,22 @@ UnitProfile BuildProfile(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
         prof.MinRangeLeptons = minPositiveRange;
     }
 
-    prof.HasDirectDamage = hasPositiveNonSuicide;
+    prof.HasDirectDamage = hasPositiveDirect;
 
-    // Auto-opt-out if unit cannot deal positive non-suicide direct damage (healers, unarmed, suicide, pure 0-dmg Channel C for now)
-    if (!hasPositiveNonSuicide || prof.IsSuicideUnit || (hasAnyHealing && !hasPositiveNonSuicide)) {
+    // Dedicated Channel C controllers: pure 0-dmg or micro-dmg (<= 15) control/debuff units (CRYO/COYO/SUPR/SYNC).
+    // High-damage units with bonus EMP (TTNK, VOLKOV) stay in Direct channel for lethal focus fire!
+    if ((prof.ChannelMask & ChannelBits::Control) != 0u &&
+        !prof.HasMindControl && !prof.HasTemporal &&
+        (!hasPositiveDirect || prof.PeakShotDamage <= kDedicatedControlMaxDmg)) {
+        prof.PreferControlChannel = true;
+    }
+
+    // Opt-out only if unit has NO usable channel (neither Direct, Control, MindControl, Temporal, Gunner, nor OpenTopped).
+    // OpenTopped vehicles (e.g. SUNB/MAGNET/BTR) and Gunner IFVs are evaluated dynamically in Step 2.
+    const bool hasAnyManagedChannel =
+        hasPositiveDirect || prof.PreferControlChannel || prof.HasMindControl || prof.HasTemporal ||
+        prof.IsGunner || prof.IsOpenTopped;
+    if (!hasAnyManagedChannel || prof.IsSuicideUnit || (hasAnyHealing && !hasAnyManagedChannel)) {
         prof.OptOutAuto = true;
     }
 
@@ -300,7 +403,7 @@ void UnitProfileCache::Reset() noexcept {
     g_entryCount = 0u;
 }
 
-const UnitProfile& UnitProfileCache::GetOrBuild(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept {
+const UnitProfile& UnitProfileCache::GetOrBuild(TechnoTypeClass* pType) noexcept {
     if (!pType) {
         return g_emptyProfile;
     }
@@ -323,7 +426,7 @@ const UnitProfile& UnitProfileCache::GetOrBuild(TechnoClass* pUnit, TechnoTypeCl
     if (g_profiles[dst].Type == nullptr) {
         ++g_entryCount;
     }
-    g_profiles[dst] = BuildProfile(pUnit, pType);
+    g_profiles[dst] = BuildProfile(pType);
     return g_profiles[dst];
 }
 
@@ -364,6 +467,14 @@ BurstTimingInfo UnitProfileCache::ComputeBurstTiming(TechnoTypeClass* pType, con
     info.MaxInterShotDelay = maxDelay;
     info.IsSpacedBurst = (maxDelay >= 15);
     return info;
+}
+
+uint8_t UnitProfileCache::ComputeWeaponControlMask(const WeaponTypeClass* pWpn) noexcept {
+    return InspectWeaponChain(pWpn, 0, nullptr);
+}
+
+bool UnitProfileCache::IsDummyWarhead(const WarheadTypeClass* pWH) noexcept {
+    return !pWH || IsDummyWarheadId(pWH->ID);
 }
 
 uint32_t UnitProfileCache::GetEntryCount() noexcept {

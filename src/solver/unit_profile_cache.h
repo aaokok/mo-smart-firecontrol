@@ -4,6 +4,7 @@
 
 class TechnoClass;
 class TechnoTypeClass;
+class WarheadTypeClass;
 class WeaponTypeClass;
 
 namespace sfc {
@@ -11,23 +12,43 @@ namespace sfc {
 namespace ChannelBits {
 constexpr uint8_t None        = 0u;
 constexpr uint8_t Direct      = 1u << 0;
-constexpr uint8_t Control     = 1u << 1; // 0-dmg debuff / armor-shred / EMP (e.g. CRYO, COYO)
-constexpr uint8_t MindControl = 1u << 2;
-constexpr uint8_t Temporal    = 1u << 3;
+constexpr uint8_t Control     = 1u << 1; // 0-dmg / low-dmg debuff, armor-shred, disarm, EMP (CRYO, COYO, COON, RACC, SUPR, SYNC)
+constexpr uint8_t MindControl = 1u << 2; // YURI, YURIPR, YURIX, MIND, YAPSYT
+constexpr uint8_t Temporal    = 1u << 3; // CLEG, CHRTNK, SIREN
 } // namespace ChannelBits
+
+namespace ControlBits {
+constexpr uint8_t None          = 0u;
+constexpr uint8_t Emp           = 1u << 0;
+constexpr uint8_t ArmorShred    = 1u << 1;
+constexpr uint8_t FirepowerDown = 1u << 2; // Negative / heavily reduced firepower or DisableWeapons
+constexpr uint8_t SpeedDown     = 1u << 3;
+constexpr uint8_t MindControl   = 1u << 4;
+} // namespace ControlBits
 
 struct UnitProfile {
     const TechnoTypeClass* Type = nullptr;
     TechnoTypeClass* SpawnPayloadType = nullptr; // Non-null for carriers like VCARR -> VENTREX
-    WeaponTypeClass* PayloadWeapon = nullptr;    // Peak damage weapon (critical for ChargeGattlings like PROME/TARCHIA)
+    WeaponTypeClass* PayloadWeapon = nullptr;    // Peak ground/primary damage weapon (critical for ChargeGattlings like PROME/TARCHIA)
+    WeaponTypeClass* PayloadAAWeapon = nullptr;  // Peak AA weapon across odd Gattling stages
+    WeaponTypeClass* ControlWeapon = nullptr;    // Primary control / debuff weapon (for 0-dmg or micro-dmg controllers)
     int8_t PayloadWeaponIdx = -1;
+    int8_t PayloadAAWeaponIdx = -1;
+    int8_t ControlWeaponIdx = -1;
     uint8_t ChannelMask = ChannelBits::None;
+    uint8_t ControlEffectMask = ControlBits::None;
+    uint8_t SlotControlMask[2]{};      // Per-slot ControlBits for Primary(0) / Secondary(1) (e.g. COON Emp vs FirepowerDown)
 
     bool IsChargeGattling = false;     // IsGattling && RateDown >= 100
+    bool IsGunner = false;             // Dynamic multi-slot IFV/AMC/TENGU (slot 0 static only; live CurrentWeaponNumber in Step 2)
+    bool IsOpenTopped = false;         // Transport / InitialPayload vehicle with firing passengers
     bool HasAnyWeapon = false;         // Any range > 0 weapon (for armed/threat classification)
-    bool HasDirectDamage = false;      // Has at least one positive non-suicide direct weapon (or Spawns)
-    bool IsSuicideUnit = false;        // Any weapon with Suicide=yes
-    bool OptOutAuto = false;           // Do not auto-control in Direct channel (harvester/healer/suicide/unarmed)
+    bool HasDirectDamage = false;      // Has at least one positive non-suicide non-MC/Temporal direct weapon (or Spawns)
+    bool HasMindControl = false;       // Primary/active weapon is Warhead->MindControl
+    bool HasTemporal = false;          // Primary/active weapon is Warhead->Temporal
+    bool PreferControlChannel = false; // Dedicated 0-dmg or low-dmg (<= 15) control/debuff unit (CRYO/COYO/SUPR/SYNC)
+    bool IsSuicideUnit = false;        // Any weapon with Suicide=yes (excluding Gunner higher passenger slots)
+    bool OptOutAuto = false;           // Do not auto-control (harvester/healer/suicide/unarmed non-OpenTopped)
     bool IsSelfRootOnFire = false;     // Reserved for V3 kiting exemption (e.g. ROADR)
     bool IsTurretlessSlowTurn = false; // !Turret && ROT > 0 && ROT <= 4 (e.g. EMPR ROT=3)
     bool HasEmpEffect = false;         // Primary/Secondary/Airburst/Shrapnel chain inflicts EMP
@@ -49,7 +70,7 @@ struct BurstTimingInfo {
     bool IsSpacedBurst = false;    // Burst > 1 && MaxInterShotDelay >= 15 (e.g. REAPL 60f, TARCHIA 50f)
 };
 
-// Lazy per-TechnoTypeClass* profile cache (zero heap allocation).
+// Strictly static per-TechnoTypeClass* profile cache (zero heap allocation, instance-isolated).
 // ALWAYS queried by live pUnit->GetTechnoType() (never by UniqueID!) so Convert.Deploy
 // stance switches (e.g. CHRTNK <-> CHRTNK2) immediately resolve the new form's weapons.
 class UnitProfileCache {
@@ -59,11 +80,17 @@ public:
 
     static void Reset() noexcept;
 
-    // Returns cached profile for pType (builds lazily on first encounter).
-    static const UnitProfile& GetOrBuild(TechnoClass* pUnit, TechnoTypeClass* pType) noexcept;
+    // Returns cached static profile for pType (builds lazily on first encounter; NEVER depends on instance state).
+    static const UnitProfile& GetOrBuild(TechnoTypeClass* pType) noexcept;
 
     // Reads native UnitTypeClass::BurstDelay0..3 (or YR default 4f mean when -1) to compute true burst cycle.
     static BurstTimingInfo ComputeBurstTiming(TechnoTypeClass* pType, const WeaponTypeClass* pWpn) noexcept;
+
+    // Pure read-only inspection of a weapon + Airburst/Shrapnel chain (depth <= 4) returning its ControlBits mask.
+    static uint8_t ComputeWeaponControlMask(const WeaponTypeClass* pWpn) noexcept;
+
+    // Returns true for placeholder warheads (DummyWH / Special / None) used on 0-damage fake primaries (e.g. COYO).
+    static bool IsDummyWarhead(const WarheadTypeClass* pWH) noexcept;
 
     static uint32_t GetEntryCount() noexcept;
 };

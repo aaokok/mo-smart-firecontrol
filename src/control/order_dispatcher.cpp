@@ -3,6 +3,7 @@
 #include "control/fire_control_state.h"
 
 #include <EventClass.h>
+#include <FootClass.h>
 #include <HouseClass.h>
 #include <SpawnManagerClass.h>
 #include <TargetClass.h>
@@ -10,6 +11,19 @@
 #include <TechnoTypeClass.h>
 
 namespace sfc {
+namespace {
+
+// Do NOT extend TargetingTimer while an AttackMove unit is still marching (!HaveAttackMoveTarget).
+// TechnoClass::AI only calls FootClass::UpdateAttackMove() when TargetingTimer == 0 to transition
+// from marching into stationary Attack engagement; resetting it every 4 frames starves UpdateAttackMove().
+bool ShouldPreserveAttackMoveTimer(TechnoClass* pUnit) noexcept {
+    if (auto* pFoot = abstract_cast<FootClass*>(pUnit)) {
+        return pFoot->MegaMission == Mission::AttackMove && !pFoot->HaveAttackMoveTarget;
+    }
+    return false;
+}
+
+} // namespace
 
 bool OrderDispatcher::AssignTargetSilent(
     TechnoClass* pUnit,
@@ -28,8 +42,8 @@ bool OrderDispatcher::AssignTargetSilent(
     pUnit->ShouldLoseTargetNow = 1;
 
     // Defer vanilla TargetingTimer slightly so Greatest_Threat does not immediately overwrite us
-    // without touching engine RNG.
-    if (pUnit->TargetingTimer.GetTimeLeft() < 12) {
+    // without touching engine RNG (while preserving AttackMove marching transition).
+    if (!ShouldPreserveAttackMoveTimer(pUnit) && pUnit->TargetingTimer.GetTimeLeft() < 12) {
         pUnit->TargetingTimer.Start(12);
     }
 
@@ -60,14 +74,23 @@ bool OrderDispatcher::CeaseFireSilent(TechnoClass* pUnit) noexcept {
         pUnit->SetTarget(nullptr);
         acted = true;
     }
+    if (pUnit->Passengers.NumPassengers > 0) {
+        if (auto* pType = pUnit->GetTechnoType()) {
+            if (pType->OpenTopped) {
+                pUnit->SetTargetForPassengers(nullptr);
+                acted = true;
+            }
+        }
+    }
     if (pUnit->SpawnManager && pUnit->SpawnManager->Target != nullptr) {
         pUnit->SpawnManager->ResetTarget();
         acted = true;
     }
 
     // Suppress automatic re-acquisition while negative firepower / disarm persists.
-    // Never issues EventType::Idle/Stop so retreating units do not slam on the brakes!
-    if (pUnit->TargetingTimer.GetTimeLeft() < 16) {
+    // Never issues EventType::Idle/Stop so retreating units do not slam on the brakes,
+    // and preserve AttackMove marching timer so UpdateAttackMove() is never starved.
+    if (!ShouldPreserveAttackMoveTimer(pUnit) && pUnit->TargetingTimer.GetTimeLeft() < 16) {
         pUnit->TargetingTimer.Start(16);
     }
 

@@ -399,15 +399,18 @@ void DumpDetailedProbeSnapshot(const char* trigger) {
     const double guardAvgUs = (st2.GuardTicks > 0)
         ? (st2.TotalGuardUs / static_cast<double>(st2.GuardTicks))
         : 0.0;
-    Logger::Log("  [SOLVER] Mode=%d Managed=%d MovingFire=%d SkippedManual=%d | SilentRetargets=%u(Moving=%u) EventOrders=%u CeaseFire=%u LastUs=%.1f | DmgCache(E=%u H=%llu M=%llu %.1f%%) Profiles=%u | Perf(Cyc=%u Avg=%.1f Max=%.1f ActN=%u ActAvg=%.1f ActMax=%.1f Guard=%.1f/%.1f)",
+    Logger::Log("  [SOLVER] Mode=%d Managed=%d MovingFire=%d SkippedManual=%d | SilentRetargets=%u(Moving=%u Spec=%u) EventOrders=%u CeaseFire=%u LOS=%u(Blk=%u) LastUs=%.1f | DmgCache(E=%u H=%llu M=%llu %.1f%%) Profiles=%u | Perf(Cyc=%u Avg=%.1f Max=%.1f ActN=%u ActAvg=%.1f ActMax=%.1f Guard=%.1f/%.1f)",
         static_cast<int>(FireControlState::GetMode()),
         st2.LastCycleManaged,
         st2.LastCycleMovingFire,
         st2.LastCycleSkippedManual,
         st2.TotalSilentRetargets,
         st2.TotalMovingRetargets,
+        st2.TotalSpecialChannelOrders,
         st2.TotalEventOrders,
         st2.TotalCeaseFireBreaks,
+        st2.TotalLosChecks,
+        st2.TotalLosBlocked,
         st2.LastCycleUs,
         dc.Entries,
         static_cast<unsigned long long>(dc.Hits),
@@ -432,6 +435,9 @@ void DumpDetailedProbeSnapshot(const char* trigger) {
 }
 
 void HandleCycleMode(const char* source) {
+    if (!IsAllowedSession()) {
+        return;
+    }
     const auto nextMode = FireControlState::CycleMode();
     wchar_t msg[128]{};
     std::swprintf(msg, 128, L"[智能火控] 模式切换 -> [%ls]",
@@ -460,6 +466,9 @@ public:
     const wchar_t* GetUICategory() const override { return L"SmartFireControl"; }
     const wchar_t* GetUIDescription() const override { return L"Toggle SmartFireControl overlay."; }
     void Execute(WWKey /*eInput*/) const override {
+        if (!IsAllowedSession()) {
+            return;
+        }
         g_state.HudEnabled = !g_state.HudEnabled;
         MessageListClass::Instance.PrintMessage(
             g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
@@ -544,9 +553,28 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
     // - Mission::Unload -> stance/deploy switch (short 10f override).
     // - Mission::Stop / Enter / Capture / Sabotage / Repair -> 45f override.
     switch (static_cast<Mission>(mission)) {
-    case Mission::Attack:
-        sfc::FireControlState::RecordHumanAttack(uid, frame);
+    case Mission::Attack: {
+        // Ctrl+Shift click converts Mission::Attack into AttackMove inside Player_Assign_Mission (techno.cpp:3575).
+        // Do not lock manual focus-fire when the player issued an AttackMove command.
+        const bool isCtrlShift =
+            ((GetKeyState(VK_CONTROL) & 0x8000) != 0) &&
+            ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        const bool isAttackMoveClick =
+            isCtrlShift &&
+            (abstract_cast<FootClass*>(pThis) != nullptr) &&
+            pType && !pType->PreventAttackMove;
+        if (!isAttackMoveClick) {
+            uint32_t targetUid = 0;
+            if (pTarget) {
+                auto* pAbs = static_cast<AbstractClass*>(const_cast<void*>(pTarget));
+                if (auto* pTgtTech = abstract_cast<TechnoClass*>(pAbs)) {
+                    targetUid = static_cast<uint32_t>(pTgtTech->UniqueID);
+                }
+            }
+            sfc::FireControlState::RecordHumanAttack(uid, frame, targetUid);
+        }
         break;
+    }
     case Mission::Unload:
         sfc::FireControlState::RecordHumanDeploy(uid, frame);
         break;
@@ -645,7 +673,7 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         sfc::AresInterop::RunVersesSelfTest();
         wchar_t initMsg[160]{};
         std::swprintf(initMsg, 160,
-            L"[智能火控 Step4A] 已激活 [%ls] | F7:显隐HUD  F8:切换模式  F9:抓日志",
+            L"[智能火控 Step4B] 已激活 [%ls] | F7:显隐HUD  F8:切换模式  F9:抓日志",
             sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
         MessageListClass::Instance.PrintMessage(initMsg, 180);
     }
@@ -678,11 +706,8 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
     // Step 3 V1 smart fire-control solver tick (4-frame cadence, strict compliance & manual override guards)
     sfc::FireControlSolver::Tick(frame);
 
-    // Sample telemetry every 4 frames
-    if (frame - sfc::g_state.LastSampleFrame >= 4 || frame < sfc::g_state.LastSampleFrame) {
-        sfc::g_state.LastSampleFrame = frame;
-        sfc::MeasureBulletScan();
-    }
+    // Lightweight O(1) HUD bullet count refresh (detailed MeasureBulletScan runs only on F9 snapshot)
+    sfc::g_state.BulletCount = BulletClass::Array.Count;
 
     return 0;
 }
@@ -714,13 +739,13 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     wchar_t line2[224]{};
 
     std::swprintf(line1, 224,
-        L"智能火控 Step4A [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(移:%u) 熔断:%u | %.1f us",
+        L"智能火控 Step4B [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(特:%u) 熔断:%u | %.1f us",
         sfc::FireControlState::GetModeDisplayName(mode),
         st2.LastCycleManaged,
         st2.LastCycleMovingFire,
         st2.LastCycleSkippedManual,
         st2.TotalSilentRetargets,
-        st2.TotalMovingRetargets,
+        st2.TotalSpecialChannelOrders,
         st2.TotalCeaseFireBreaks,
         st2.LastCycleUs);
 

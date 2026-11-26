@@ -4,14 +4,14 @@
 
 namespace sfc {
 
-// 3 KB L1-resident intrusive static linked-list spatial grid (32x32 buckets, 8x8 cells = 2048x2048 leptons per bucket).
-// Zero heap allocation, zero division (uses >> 11 on lepton coordinates: 256 leptons/cell * 8 cells = 2048 = 2^11).
+// 8 KB L1-resident intrusive static linked-list spatial grid (64x64 buckets, 8x8 cells = 2048x2048 leptons per bucket).
+// Covers full 512x512 maps without coarsening bucket granularity. Zero heap allocation, zero division (>> 11).
 class SpatialGrid {
 public:
-    static constexpr int kGridDim     = 32;
-    static constexpr int kBucketCount = kGridDim * kGridDim; // 1024
+    static constexpr int kGridDim     = 64;
+    static constexpr int kBucketCount = kGridDim * kGridDim; // 4096
     static constexpr int kMaxItems    = 512;
-    static constexpr int kCoordShift  = 11; // 2048 leptons per bucket
+    static constexpr int kCoordShift  = 11; // 2048 leptons per bucket (8x8 cells)
 
     void Clear() noexcept;
     void Insert(int16_t itemIdx, int32_t coordX, int32_t coordY) noexcept;
@@ -38,7 +38,7 @@ public:
     }
 
     int16_t BucketHead(int bx, int by) const noexcept {
-        return m_head[(by << 5) | bx];
+        return m_head[(by << 6) | bx];
     }
 
     int16_t NextItem(int16_t itemIdx) const noexcept {

@@ -143,15 +143,21 @@ double AresInterop::ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t arm
 }
 
 bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
+    if (!pWH) {
+        return false;
+    }
     if (ReadVersesDirect(pWH, armorIdx, out)) {
         return true;
     }
     const double v = ReadVersesFallback(pWH, armorIdx);
+    if (!std::isfinite(v)) {
+        return false;
+    }
     out.Verses = v;
     out.ForceFire = (v > 0.0);
     out.Retaliate = (v > 0.015);
     out.PassiveAcquire = (v > 0.025);
-    return false;
+    return true;
 }
 
 AresTechnoExtInfo AresInterop::ReadTechnoExt(const TechnoClass* pTechno) noexcept {
