@@ -1,0 +1,102 @@
+cmake_minimum_required(VERSION 3.24)
+project(SmartFireControl LANGUAGES CXX)
+
+if(NOT MSVC)
+    message(FATAL_ERROR "SmartFireControl must be built with MSVC targeting 32-bit x86 (gamemd.exe).")
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "SmartFireControl MUST be compiled as 32-bit x86 (Win32). Run via scripts/build_x86.bat (vcvarsall.bat x86).")
+endif()
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Strip CMake's default /EHsc so /EHs-c- does not trigger D9025 override warnings
+string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
+
+# Force static CRT (/MT) for both Release and Debug-like builds to match gamemd.exe / Ares.dll / yrpp-spawner
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+
+add_library(SmartFireControl SHARED
+    third_party/YRpp/StaticInits.cpp
+    src/dllmain.cpp
+    src/bridge/logger.cpp
+    src/bridge/ares_interop.cpp
+    src/control/fire_control_state.cpp
+    src/control/order_dispatcher.cpp
+    src/solver/damage_matrix_cache.cpp
+    src/solver/unit_profile_cache.cpp
+    src/solver/spatial_grid.cpp
+    src/solver/fire_control_solver.cpp
+    src/hooks/probe_hooks.cpp
+)
+
+target_include_directories(SmartFireControl PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/YRpp
+)
+
+target_compile_definitions(SmartFireControl PRIVATE
+    SYR_VER=2
+    HAS_EXCEPTIONS=0
+    NOMINMAX
+    _CRT_SECURE_NO_WARNINGS
+    _WIN32_WINNT=0x0601
+)
+
+# Strictly match YR 1.001 / Ares 3.0 / yrpp-spawner ABI baseline:
+# - /Zp8: 8-byte struct packing (critical for YRpp layout static_asserts)
+# - /EHs-c- /GR- /GS-: disable C++ exceptions, RTTI, security cookie
+# - /arch:SSE2 /Gw /Gy /GF: fast small code
+# - Explicitly NO /GL (LTCG) so .syhks00 section & linker anchors stay predictable
+target_compile_options(SmartFireControl PRIVATE
+    /utf-8
+    /W4
+    /permissive-
+    /Zc:strictStrings-
+    /Zp8
+    /EHs-c-
+    /GR-
+    /GS-
+    /guard:cf-
+    /arch:SSE2
+    /Gw
+    /Gy
+    /GF
+    /O2
+    /Oy-
+    /Zi
+    /wd4100
+    /wd4201
+    /wd4324
+    /wd4458
+    /wd4530
+    /wd4731
+    /wd4740
+    /wd4819
+    /wd4996
+)
+
+target_link_options(SmartFireControl PRIVATE
+    /MACHINE:X86
+    /SUBSYSTEM:WINDOWS
+    /OPT:REF
+    /OPT:ICF
+    /INCREMENTAL:NO
+    /MANIFEST:NO
+    /DEBUG
+)
+
+target_link_libraries(SmartFireControl PRIVATE
+    user32
+    kernel32
+    gdi32
+)
+
+set_target_properties(SmartFireControl PROPERTIES
+    OUTPUT_NAME "SmartFireControl"
+    PREFIX ""
+    SUFFIX ".dll"
+)

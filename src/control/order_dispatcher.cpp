@@ -1,0 +1,134 @@
+#include "control/order_dispatcher.h"
+
+#include "control/fire_control_state.h"
+
+#include <EventClass.h>
+#include <HouseClass.h>
+#include <SpawnManagerClass.h>
+#include <TargetClass.h>
+#include <TechnoClass.h>
+#include <TechnoTypeClass.h>
+
+namespace sfc {
+
+bool OrderDispatcher::AssignTargetSilent(
+    TechnoClass* pUnit,
+    AbstractClass* pTarget,
+    bool isMoving) noexcept {
+    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo) {
+        return false;
+    }
+    if (pUnit->Target == pTarget) {
+        return false;
+    }
+
+    // Replicate native TechnoClass::Target_Something_Nearby silent target switch:
+    // modifies TarCom only without touching Destination, CurrentMission, AttackMove, or NavQueue.
+    pUnit->SetTarget(pTarget);
+    pUnit->ShouldLoseTargetNow = 1;
+
+    // Defer vanilla TargetingTimer slightly so Greatest_Threat does not immediately overwrite us
+    // without touching engine RNG.
+    if (pUnit->TargetingTimer.GetTimeLeft() < 12) {
+        pUnit->TargetingTimer.Start(12);
+    }
+
+    if (auto* pType = pUnit->GetTechnoType()) {
+        if (pType->OpenTopped) {
+            pUnit->SetTargetForPassengers(pTarget);
+        }
+    }
+    if (pUnit->SpawnManager) {
+        pUnit->SpawnManager->SetTarget(pTarget);
+    }
+
+    auto& st = FireControlState::Stats();
+    ++st.TotalSilentRetargets;
+    if (isMoving) {
+        ++st.TotalMovingRetargets;
+    }
+    return true;
+}
+
+bool OrderDispatcher::CeaseFireSilent(TechnoClass* pUnit) noexcept {
+    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo) {
+        return false;
+    }
+
+    bool acted = false;
+    if (pUnit->Target != nullptr) {
+        pUnit->SetTarget(nullptr);
+        acted = true;
+    }
+    if (pUnit->SpawnManager && pUnit->SpawnManager->Target != nullptr) {
+        pUnit->SpawnManager->ResetTarget();
+        acted = true;
+    }
+
+    // Suppress automatic re-acquisition while negative firepower / disarm persists.
+    // Never issues EventType::Idle/Stop so retreating units do not slam on the brakes!
+    if (pUnit->TargetingTimer.GetTimeLeft() < 16) {
+        pUnit->TargetingTimer.Start(16);
+    }
+
+    if (acted) {
+        ++FireControlState::Stats().TotalCeaseFireBreaks;
+    }
+    return acted;
+}
+
+bool OrderDispatcher::DispatchMegaMissionAttack(
+    TechnoClass* pUnit,
+    AbstractClass* pTarget,
+    int& ordersThisFrame) noexcept {
+    if (!pUnit || !pTarget || !pUnit->Owner) {
+        return false;
+    }
+    if (ordersThisFrame >= kMaxOrdersPerFrame) {
+        return false;
+    }
+    if (EventClass::OutList.Count >= kOutListSafeLimit) {
+        return false;
+    }
+
+    EventClass ev(
+        pUnit->Owner->ArrayIndex,
+        TargetClass(pUnit),
+        Mission::Attack,
+        TargetClass(pTarget),
+        TargetClass(),
+        TargetClass());
+
+    if (EventClass::OutList.Add(ev)) {
+        ++ordersThisFrame;
+        ++FireControlState::Stats().TotalEventOrders;
+        return true;
+    }
+    return false;
+}
+
+bool OrderDispatcher::DispatchStopEvent(
+    TechnoClass* pUnit,
+    int& ordersThisFrame) noexcept {
+    if (!pUnit || !pUnit->Owner) {
+        return false;
+    }
+    if (ordersThisFrame >= kMaxOrdersPerFrame) {
+        return false;
+    }
+    if (EventClass::OutList.Count >= kOutListSafeLimit) {
+        return false;
+    }
+
+    EventClass ev(pUnit->Owner->ArrayIndex, EventType::Idle);
+    ev.Idle.Whom = TargetClass(pUnit);
+
+    if (EventClass::OutList.Add(ev)) {
+        ++ordersThisFrame;
+        ++FireControlState::Stats().TotalEventOrders;
+        return true;
+    }
+    return false;
+}
+
+} // namespace sfc
