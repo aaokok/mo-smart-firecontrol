@@ -1,5 +1,7 @@
 # 08. 业务代码与架构设计全面审查报告（Step 4A 基线）
 
+> **实机复核与落地状态提示**：本文档为外部审计初始提案；结合本机 `rulesmo.ini.orig`、`ra2-decomp` 与帧性能预算的逐项复核纠偏、已合入的零风险项及 `src/solver/` 拆解记录已独立归档至 [09-v2-audit-review-and-solver-refactor.md](09-v2-audit-review-and-solver-refactor.md)。
+
 本文档基于当前 `Step 4A V2 Core` 全部业务源码（`src/` 下 18 个文件），结合本地逆向参考库（`ra2-decomp` 原版引擎源码、`Antares` Ares 3.0 重构源码、`YRpp` 内存布局定义）进行逐行交叉核验，汇总当前存在的所有**业务逻辑缺陷、引擎状态机冲突与架构边界隐患**，并按严重程度给出排序与修复方案。
 
 ---

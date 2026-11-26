@@ -15,7 +15,7 @@
 
 1. **实时护甲克制与最优集火**：基于兰彻斯特法则 + 排序贪心虚拟血量分配，杜绝常规单位火力溢出与残血鞭尸。
 2. **MO 特殊机制语义感知**：自动识别铁幕/99 倍冻结壳跳过、心控人质溯源重定向、三档关键目标保险溢出、EMP/破甲/心控/时空独立分配通道、蓄力/最小射程/负火力停火防护、AOE 溅射与友军误伤规避。
-3. **无侵入交互与绝对玩家优先**：采用**双轨安全发令**（轨 1 静默直写靶 `SetTarget` + `ShouldLoseTargetNow=true` 支持移动开火拉扯且零闪烁，轨 2 保留 `EventClass::OutList` 节流通道），配备 `F7`/`F8`/`F9` 原生热键、射程内缩防追击与玩家手动操作冷却接管，确保不抢操作、不卡帧（实测 95v95 稳态求解耗时仅 `20~92 μs`，远低于 `0.3 ms` 目标）。
+3. **无侵入交互与绝对玩家优先**：采用**双轨安全发令**（轨 1 静默直写靶 `SetTarget` + `ShouldLoseTargetNow=true` 支持移动开火拉扯且零闪烁，轨 2 保留 `EventClass::OutList` 节流通道），配备 `F7`/`F8`/`F9` 原生热键、射程内缩防追击与玩家手动操作冷却接管，确保不抢操作、不卡帧（实测 95v95 稳态求解耗时仅 `20~92 μs`，300~319 单位高低地全通道混战稳态耗时仅 `104~151 μs`，1 帧 Guard `1.6~2.3 μs`，远低于 `0.3 ms` 目标）。
 
 ---
 
@@ -30,17 +30,20 @@
 | [05-mo-hidden-mechanics-catalog.md](docs/05-mo-hidden-mechanics-catalog.md) | MO 3.3.6 遭遇战 464 个可达单位隐藏机制实测清单（`PassiveAcquire`、`NoAmmoWeapon`、蓄力盖特林、极端 `AttachEffect`、自定义护甲专杀/免疫） |
 | [06-source-verification-notes.md](docs/06-source-verification-notes.md) | 源码与本机二进制底层核验记录（7 项重大静态纠偏、Ares 3.0 偏移、函数纯净性审计、4 路零碰撞 Hook 清单与实机校验项） |
 | [07-step3-v1-solver-implementation.md](docs/07-step3-v1-solver-implementation.md) | Step 3 V1 智能火控求解器完整实现与实机验收说明（`DamageMatrixCache`、`UnitProfileCache`、`SpatialGrid`、`FireControlSolver`） |
+| [08-code-review-and-fix-plan.md](docs/08-code-review-and-fix-plan.md) | Step 4A 外部代码审查问题清单与原始修复提案（实机复核纠偏与落地状态见 `09`） |
+| [09-v2-audit-review-and-solver-refactor.md](docs/09-v2-audit-review-and-solver-refactor.md) | `fix/v2-core-audit` 实机与性能复核结论、已合入零风险项、`src/solver/` 模块拆解基线与后续待讨论专题 |
+| [10-step4b-v2-hardening-and-special-channels.md](docs/10-step4b-v2-hardening-and-special-channels.md) | Step 4B / 4B.1 落地与 300+ 单位压测记录：V2 底座加固（预算制 LOS、高地射程、`64×64` 网格、多态容器）与特种三通道（Channel C / M / T，含 `CRYO` / `COON` 专项适配） |
 | [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
 
 ---
 
-## 三、当前代码目录结构（Step 3 V1 已实装）
+## 三、当前代码目录结构
 
 ```text
 mo-smart-firecontrol/
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 构建配置
-├── docs/                           # 设计、数据来源、架构、算法、路线图、底层核验与 Step 3 实装文档
+├── docs/                           # 按主题拆分的独立设计、核验、压测与重构记录文档（01~10）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
@@ -48,7 +51,17 @@ mo-smart-firecontrol/
 │   ├── hooks/                      # 8 个四路零碰撞安全 Hook（主循环 / 热键 / 人类操作监听 / 切图复位 / HUD）
 │   ├── bridge/                     # Ares 3.0 时间戳门控互操作、原始 VersesData 直读与追加滚动日志
 │   ├── control/                    # 三档模式与手动让权状态表、双轨静默切靶/停火与 EventClass 派发器
-│   └── solver/                     # DamageMatrixCache / UnitProfileCache / SpatialGrid / FireControlSolver
+│   └── solver/                     # 按阶段拆分的零堆分配求解器模块：
+│       ├── solver_context.h        #   超参数、POD 快照结构与静态工作区
+│       ├── damage_matrix_cache.*   #   192 KB L2 静态 Verses / PassiveAcquire 缓存
+│       ├── unit_profile_cache.*    #   TechnoType 纯静态兵种画像与武器链解析缓存
+│       ├── spatial_grid.*          #   8 KB L1 静态链表 64×64 空间网格（覆盖 512×512 地图）
+│       ├── cease_fire_guard.*      #   1 帧极速停火守卫（负火力 / 敞篷乘客 / 无敌壳熔断）
+│       ├── battlefield_snapshot.*  #   Step 0 & Step 1（单趟快照、在途弹丸、规则射程参数与语义分级）
+│       ├── shooter_builder.*       #   Step 2（射手门禁、多通道分流、多态容器与优先级排序）
+│       ├── target_scoring.*        #   Step 3 Direct（零调用 3D/高地射程、Top-1/Top-3 回退与 Top-5 AOE）
+│       ├── special_channels.*      #   Step 3 Special（零调用 Channel C / M / T 打分与 PendingControlMask）
+│       └── fire_control_solver.*   #   主控入口、QPC 统计、预算制 Step 4 LOS 复核与静默派发
 ├── tools/                          # 四路 Hook 冲突校验脚本 + WAE 地图编辑器（含 MapEditorMCP）+ 对称测试图 test.map
 └── scripts/                        # 一键编译（build_x86.bat）与本地单机部署/回滚/拉日志脚本（deploy_local_test.ps1）
 ```

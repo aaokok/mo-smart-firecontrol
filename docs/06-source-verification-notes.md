@@ -225,3 +225,9 @@
 11. **`Ctrl+点击` 强制攻击友军/单元格的长期让权规则**：
     - Wave 2 `Frame=2269` 实测玩家用 `CHRTNK` 强攻友军 `CHRTNK`，`Hook C1 (ClickedMission)` 准确捕获 `Mission=1 (Attack), Tgt=友军指针`。
     - **硬规则**：人工接管拆分走位与集火意图（移动不封禁 `OpportunityFire` 选靶；点射敌军 `60` 帧 / 停止 `45` 帧 / 部署 `10` 帧 / 其他 `45` 帧）；且**只要己方单位当前 `pUnit->Target` 指向友军/同盟/中立单位或地面 `CellClass`（强攻拆桥/清障/自触发机制）**，火控应持续让权、绝不强行抢回打敌人。
+12. **玩家版 `[CRYO]` 抛射体 `AG=no & AA=no` 门禁与 `BalloonHover` 悬停移动态怪癖（Step 4B.1 实测定位）**：
+    - 实测 Match #13/#14 中玩家版 `[CRYO]`（区别于 AI 专用 `[CRYOAI]` 的 `InvisibleHigh AG=yes`）使用抛射体 `InvisibleCryo` / `CryobeamIP`（**`AG=no, AA=no`**），MO 借此封堵 `Ctrl+地面` 预蓄力并使 `WeaponTypeClass::Allowed_Threats()` 返回 `0`；核对逆向源码 `TechnoClass::Can_Fire`（`techno.cpp:3017-3042`）证实：**当目标为地面 `TechnoClass*` 时引擎从不检查 `Bullet->AG`，仅检查 `LandTargeting != Land_Not_OK`**（纯对空弹恒为 `AA=yes, AG=no`）。同时，`BalloonHover=yes` 的 JumpJet（`CRYO`/`SCHP`/`ZEP`/`SENT`）带靶抵达悬停点切入 `HOVERING` 时不清空 `FootClass::Destination`（`jumpjet.cpp:409,816`），`UnitClass::Can_Fire`（`unit.cpp:3813`）专门改查 `Locomotor->Is_Moving_Now()`。
+    - **硬规则**：武器对地 `Techno` 能力须判 `!isLandNotOk && (pProj == nullptr || pProj->AG || !pProj->AA)`；`BalloonHover` 单位的实时移动态须对齐 `pFoot->Locomotor->Is_Moving_Now()`。
+13. **双槽互补控制车（`[COON]` / `[RACC]`）须双槽解析并按槽位 `ControlMask` 独立分流**：
+    - 实测气垫浣熊 `[COON]` / 浣熊 `[RACC]` 的 `Primary = RaccoonEMP`（仅对建筑 `Verses=3%`，触发 `EMP.Duration=5`）与 `Secondary = RaccoonBeam`（仅对载具 `Verses=3%`，触发 `FirepowerMultiplier=0` + `DisableWeapons=8`）分管建筑与载具两类目标。
+    - **硬规则**：Channel C 非盖特林单位在 Step 2 须同时扫描 `0/1` 双槽（同时剔除 `COYO` `OxidizerFake` 等 `DummyWH` 假主武器），Step 3 按 `Verses > 0.001f` 自动回退选槽并读取该槽位专属 `ControlMask`（反建筑走 `Emp` 扩散、反载具走 `FirepowerDown` 高威胁缴械扩散）。
