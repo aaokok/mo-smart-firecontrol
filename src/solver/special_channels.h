@@ -16,6 +16,14 @@ TargetChoiceResult SelectBestTargetForSpecialChannel(
     const FriendSnap& f,
     bool inAutoCooldown) noexcept;
 
+// Re-evaluates a single Special-channel candidate with a confirmed native weapon index.
+bool ReevaluateSpecialCandidateForWeapon(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    int enemyIdx,
+    int8_t wi,
+    double& outScore) noexcept;
+
 // Marks PendingControlMask (for C/M) or cooperative warp flag (for T) after a special-channel target is committed.
 void CommitSpecialChannelTarget(
     SolverContext& ctx,

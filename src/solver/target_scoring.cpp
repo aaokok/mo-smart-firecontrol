@@ -2,7 +2,6 @@
 
 #include "solver/damage_matrix_cache.h"
 
-#include <RulesClass.h>
 #include <TechnoTypeClass.h>
 #include <WarheadTypeClass.h>
 #include <WeaponTypeClass.h>
@@ -51,7 +50,7 @@ inline double ComputeTurnFactor(const FriendSnap& f, const ResolvedWeapon& rw, c
         diff = 65536.0 - diff;
     }
     const double norm = diff / 32768.0; // [0, 1]
-    const double penaltyScale = (f.Profile && f.Profile->IsTurretlessSlowTurn) ? 0.60 : 0.22;
+    const double penaltyScale = f.IsTurretlessSlowTurn ? 0.60 : 0.22;
     return 1.0 - penaltyScale * norm;
 }
 
@@ -113,6 +112,10 @@ double EvaluateAoeTotalScore(
                     if (j.IsInAir != centerE.IsInAir) {
                         continue;
                     }
+                    // Never count splashing a rescuable friendly hostage (Tier >= 2) as positive AOE gain
+                    if (j.IsHostage && j.Tier >= 2) {
+                        continue;
+                    }
                     const int64_t dx = static_cast<int64_t>(j.Coord.X) - static_cast<int64_t>(centerE.Coord.X);
                     const int64_t dy = static_cast<int64_t>(j.Coord.Y) - static_cast<int64_t>(centerE.Coord.Y);
                     const int64_t d2 = dx * dx + dy * dy;
@@ -161,9 +164,8 @@ double EvaluateAoeTotalScore(
 
     double ffLoss = 0.0;
     if ((rw.AffectsAllies || rw.RadLevel > 0) && ctx.AllyCount > 0) {
-        RulesClass* pRules = RulesClass::Instance;
-        WarheadTypeClass* pRadWH = (rw.RadLevel > 0 && pRules) ? pRules->RadSiteWarhead : nullptr;
-        const double radFactor = (pRules && pRules->RadLevelFactor > 0.0) ? pRules->RadLevelFactor : 0.2;
+        WarheadTypeClass* pRadWH = (rw.RadLevel > 0) ? ctx.RangeParams.RadSiteWarhead : nullptr;
+        const double radFactor = ctx.RangeParams.RadLevelFactor;
 
         int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
         ctx.AllyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, rw.SplashRadiusLeptons, bx0, bx1, by0, by1);
@@ -253,7 +255,7 @@ bool ShouldKeepCurrentTarget(
     if (f.RearmLeft == 0 && !f.HasTurret) {
         hyst += 0.15;
     }
-    if (((f.Profile && f.Profile->IsTurretlessSlowTurn && f.RearmLeft <= 18) || f.IsInfantryFiring) &&
+    if (((f.IsTurretlessSlowTurn && f.RearmLeft <= 18) || f.IsInfantryFiring) &&
         res.CurScore > 0.0) {
         hyst = std::max(hyst, kSlowTurnPreFireHysteresis);
     }
@@ -285,19 +287,13 @@ bool IsEnemyInResolvedWeaponRange(
         total += static_cast<int64_t>(f.AirRangeBonus);
     }
 
-    // Exact zero-call replication of TechnoClass::Elevation_Distance / Elevation_Range_Bonus (techno.cpp:1488-1517)
-    if (rw.SubjectToElevation && !f.IsInAir && !e.IsInAir && dz > 0 && rp.ElevationIncrementBonus > 0.0) {
-        const int32_t levelDiff = static_cast<int32_t>(dz / kLevelLeptonHeight);
+    // Exact 32-level LUT replication of TechnoClass::Elevation_Distance / Elevation_Range_Bonus (techno.cpp:1488-1517)
+    // using true CellClass::GetLevel() difference (avoids slope dz/104 rounding error and preserves 104*diff when bonus==0).
+    if (rw.SubjectToElevation && !f.IsInAir && !e.IsInAir) {
+        const int levelDiff = static_cast<int>(f.CellLevel) - static_cast<int>(e.CellLevel);
         if (levelDiff > 0) {
-            const double rawBonus = static_cast<double>(levelDiff / rp.ElevationIncrement) * rp.ElevationIncrementBonus;
-            const double bonusCells = (rawBonus < rp.ElevationBonusCap) ? rawBonus : rp.ElevationBonusCap;
-            const int64_t rangeBonus = static_cast<int64_t>(static_cast<int32_t>(bonusCells)) << 8;
-            if (rw.IsArcing) {
-                total += rangeBonus;
-            } else {
-                const int64_t h = static_cast<int64_t>(levelDiff) * kLevelLeptonHeight;
-                total += static_cast<int64_t>(std::sqrt(static_cast<double>(rangeBonus * rangeBonus + h * h)));
-            }
+            const int clamped = (levelDiff < kElevLutSize) ? levelDiff : (kElevLutSize - 1);
+            total += rw.IsArcing ? rp.ElevBonusArcing[clamped] : rp.ElevBonusDirect[clamped];
         }
     }
 
@@ -315,87 +311,175 @@ bool IsEnemyInResolvedWeaponRange(
     return dist3DSq <= maxSq;
 }
 
-bool ScoreFriendVsEnemyBase(
+int8_t PredictDualWeaponIndex(
+    const FriendSnap& f,
+    const EnemySnap& e,
+    CachedVerses& outCv,
+    bool& outHaveCv) noexcept {
+    outCv = CachedVerses{};
+    outHaveCv = false;
+
+    if (f.WeaponCount <= 1) {
+        return 0;
+    }
+
+    const ResolvedWeapon& w0 = f.Weapons[0];
+    const ResolvedWeapon& w1 = f.Weapons[1];
+
+    // 1. Gattling: odd AA vs even ground (techno.cpp:400-406)
+    if (f.IsGattling) {
+        return (e.IsInAir && w1.CanAA) ? 1 : 0;
+    }
+
+    // 2. Locomotor primary vs building -> secondary (techno.cpp:427)
+    if (w0.IsLocomotor && e.IsBuilding) {
+        return 1;
+    }
+
+    // 3. Overpowered defense building -> secondary (techno.cpp:443)
+    if (f.IsOverpoweredBuilding) {
+        return 1;
+    }
+
+    // 4. Ares 3.0 Verses == 0.0 check BEFORE naval/land/AA (Antares Hooks.Verses.cpp:19-35):
+    //    Primary Verses == 0 -> Secondary (1); else Secondary Verses == 0 -> Primary (0).
+    //    Note: SelectWeapon NEVER inspects Range, MinimumRange, PassiveAcquire, or Primary->Bullet->AG!
+    CachedVerses cv0{};
+    bool haveCv0 = false;
+    if (w0.EvalWeapon && w0.EvalWeapon->Warhead) {
+        cv0 = DamageMatrixCache::Query(w0.EvalWeapon->Warhead, e.ArmorIdx);
+        haveCv0 = true;
+        if (!cv0.Valid || cv0.Verses <= 0.0001f) {
+            return 1;
+        }
+    } else {
+        return 1;
+    }
+
+    CachedVerses cv1{};
+    bool haveCv1 = false;
+    if (w1.EvalWeapon && w1.EvalWeapon->Warhead) {
+        cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
+        haveCv1 = true;
+        if (!cv1.Valid || cv1.Verses <= 0.0001f) {
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        }
+    } else {
+        outCv = cv0;
+        outHaveCv = haveCv0;
+        return 0;
+    }
+
+    // 5. Water / Beach targeting (techno.cpp:464-474, SelectNavalTargeting:490-534):
+    //    only fires when target is !IsInAir && !OnBridge && (LandType == Water || Beach).
+    if (e.IsOnWater) {
+        switch (static_cast<NavalTargetingType>(f.NavalTargeting)) {
+        case NavalTargetingType::Underwater_Never:
+            if (e.IsUnderwater) {
+                return -1;
+            }
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        case NavalTargetingType::Underwater_Secondary:
+            if (e.IsUnderwater) {
+                outCv = cv1;
+                outHaveCv = haveCv1;
+                return 1;
+            }
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        case NavalTargetingType::Underwater_Only:
+            if (e.IsUnderwater) {
+                outCv = cv0;
+                outHaveCv = haveCv0;
+                return 0;
+            }
+            return -1;
+        case NavalTargetingType::Organic_Secondary:
+            if (e.IsOrganic || e.IsUnnatural) {
+                outCv = cv1;
+                outHaveCv = haveCv1;
+                return 1;
+            }
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        case NavalTargetingType::SEAL_Special:
+            if (!e.IsHover && !e.IsOrganic) {
+                outCv = cv1;
+                outHaveCv = haveCv1;
+                return 1;
+            }
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        case NavalTargetingType::Naval_None:
+            return -1;
+        case NavalTargetingType::Naval_Primary:
+            outCv = cv0;
+            outHaveCv = haveCv0;
+            return 0;
+        case NavalTargetingType::Naval_All:
+        default:
+            break;
+        }
+    }
+
+    // 6. LandTargeting == Land_Secondary (techno.cpp:475-477)
+    if (!e.IsInAir && f.PreferSecondaryOnGround) {
+        outCv = cv1;
+        outHaveCv = haveCv1;
+        return 1;
+    }
+
+    // 7. Secondary AA vs airborne target (techno.cpp:478-483)
+    if (e.IsInAir && w1.CanAA) {
+        outCv = cv1;
+        outHaveCv = haveCv1;
+        return 1;
+    }
+
+    // 8. Default Primary (techno.cpp:484)
+    outCv = cv0;
+    outHaveCv = haveCv0;
+    return 0;
+}
+
+namespace {
+
+bool ScoreFriendVsEnemyInternal(
     const SolverContext& ctx,
     const FriendSnap& f,
     const EnemySnap& e,
+    int8_t wi,
+    const CachedVerses* preCv,
     bool fallbackMode,
     double& outScore,
-    double& outShotDmg,
-    int8_t& outWpnIdx) noexcept {
+    double& outShotDmg) noexcept {
     outScore = -1.0;
     outShotDmg = 0.0;
-    outWpnIdx = 0;
 
-    if (f.WeaponCount == 0) {
+    if (wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount)) {
         return false;
-    }
-
-    int8_t wi = 0;
-    CachedVerses cv{};
-    bool haveCv = false;
-
-    if (f.WeaponCount == 2) {
-        const ResolvedWeapon& w0 = f.Weapons[0];
-        const ResolvedWeapon& w1 = f.Weapons[1];
-        if (f.IsGattling) {
-            wi = (e.IsInAir && w1.CanAA) ? 1 : 0;
-        } else if (f.IsOverpoweredBuilding) {
-            // Overpowered defense buildings (e.g. Tesla Coil) fire Secondary slot 1 when valid
-            wi = (e.IsInAir ? (w1.CanAA ? 1 : 0) : (w1.CanAG ? 1 : 0));
-        } else if (e.IsInAir) {
-            if (w1.CanAA && w1.EvalWeapon && w1.EvalWeapon->Warhead) {
-                const CachedVerses cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
-                if (cv1.Valid && cv1.Verses > 0.001f) {
-                    wi = 1;
-                    cv = cv1;
-                    haveCv = true;
-                } else {
-                    wi = 0;
-                }
-            } else {
-                wi = 0;
-            }
-        } else if (f.PreferSecondaryOnGround ||
-                   (w0.IsLocomotor && e.IsBuilding) ||
-                   !w0.CanAG ||
-                   (f.NavalTargeting == static_cast<uint8_t>(NavalTargetingType::Organic_Secondary) && e.IsOrganic && w1.CanAG) ||
-                   (f.NavalTargeting == static_cast<uint8_t>(NavalTargetingType::Underwater_Secondary) && e.IsOnWater && w1.CanAG)) {
-            wi = 1;
-        } else if (w0.EvalWeapon && w0.EvalWeapon->Warhead) {
-            cv = DamageMatrixCache::Query(w0.EvalWeapon->Warhead, e.ArmorIdx);
-            if (cv.Valid && cv.Verses > 0.001f) {
-                wi = 0;
-                haveCv = true;
-            } else {
-                wi = 1;
-            }
-        } else {
-            wi = 1;
-        }
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
     if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
         return false;
     }
-    if (e.IsInAir) {
-        if (!rw.CanAA) {
-            return false;
-        }
-    } else {
-        if (!rw.CanAG) {
-            return false;
-        }
+    if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
+        return false;
     }
 
     if (!IsEnemyInResolvedWeaponRange(ctx.RangeParams, f, rw, e)) {
         return false;
     }
 
-    if (!haveCv) {
-        cv = DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
-    }
+    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
@@ -439,9 +523,14 @@ bool ScoreFriendVsEnemyBase(
         }
     }
 
+    // Soft discount for non-Tier0 targets already claimed by our Channel M mind-controllers this cycle
+    if ((e.PendingControlMask & ControlBits::MindControl) != 0u && e.Tier != 0) {
+        score *= kMindPendingDirectMult;
+    }
+
     // Mild tactical preference for high-damage EMP units (TTNK / VOLKOV) vs un-EMP'd high-threat non-organic units
     // without sacrificing lethal focus fire.
-    if (f.Profile && f.Profile->HasEmpEffect &&
+    if (f.HasEmpEffect &&
         !e.IsOrganic && !e.IsBuilding && e.LiveThreat > 25.0 &&
         ((e.ControlStatusMask | e.PendingControlMask) & ControlBits::Emp) == 0u) {
         score *= kEmpBonusDirectMult;
@@ -454,7 +543,99 @@ bool ScoreFriendVsEnemyBase(
     }
     outScore = score;
     outShotDmg = shotDmg;
+    return true;
+}
+
+} // namespace
+
+bool ScoreFriendVsEnemyForWeapon(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    const EnemySnap& e,
+    int8_t wi,
+    bool fallbackMode,
+    double& outScore,
+    double& outShotDmg) noexcept {
+    return ScoreFriendVsEnemyInternal(ctx, f, e, wi, nullptr, fallbackMode, outScore, outShotDmg);
+}
+
+bool ScoreFriendVsEnemyBase(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    const EnemySnap& e,
+    bool fallbackMode,
+    double& outScore,
+    double& outShotDmg,
+    int8_t& outWpnIdx) noexcept {
+    outScore = -1.0;
+    outShotDmg = 0.0;
+    outWpnIdx = 0;
+
+    if (f.WeaponCount == 0) {
+        return false;
+    }
+
+    CachedVerses cv{};
+    bool haveCv = false;
+    const int8_t wi = PredictDualWeaponIndex(f, e, cv, haveCv);
+    if (wi < 0) {
+        return false;
+    }
+    if (!ScoreFriendVsEnemyInternal(ctx, f, e, wi, haveCv ? &cv : nullptr, fallbackMode, outScore, outShotDmg)) {
+        return false;
+    }
     outWpnIdx = wi;
+    return true;
+}
+
+bool IsSevereAoeFriendlyFire(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    int enemyIdx,
+    int8_t wi,
+    double baseScore) noexcept {
+    if (enemyIdx < 0 || enemyIdx >= ctx.EnemyCount || wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount)) {
+        return false;
+    }
+    const ResolvedWeapon& rw = f.Weapons[wi];
+    if (!rw.IsAoe) {
+        return false;
+    }
+    if (ctx.Enemies[enemyIdx].TargetValue >= kHighValueTargetThreshold) {
+        return false;
+    }
+    const double total = EvaluateAoeTotalScore(ctx, f, rw, enemyIdx, baseScore);
+    return total < kAoeSevereFfCeaseThreshold;
+}
+
+bool ReevaluateDirectCandidateForWeapon(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    int enemyIdx,
+    int8_t wi,
+    bool fallbackMode,
+    double& outTotalScore,
+    double& outShotDmg) noexcept {
+    outTotalScore = -1.0;
+    outShotDmg = 0.0;
+    if (enemyIdx < 0 || enemyIdx >= ctx.EnemyCount || wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount)) {
+        return false;
+    }
+    const EnemySnap& e = ctx.Enemies[enemyIdx];
+    double baseScore = -1.0;
+    double shotDmg = 0.0;
+    if (!ScoreFriendVsEnemyInternal(ctx, f, e, wi, nullptr, fallbackMode, baseScore, shotDmg)) {
+        return false;
+    }
+    const ResolvedWeapon& rw = f.Weapons[wi];
+    const double total = rw.IsAoe
+        ? EvaluateAoeTotalScore(ctx, f, rw, enemyIdx, baseScore)
+        : baseScore;
+    if (rw.IsAoe && e.TargetValue < kHighValueTargetThreshold && total < kAoeSevereFfCeaseThreshold) {
+        return false;
+    }
+    outTotalScore = total;
+    outShotDmg = shotDmg;
     return true;
 }
 
@@ -510,17 +691,35 @@ TargetChoiceResult SelectBestTargetForFriend(
     TargetChoiceResult res{};
     const int curIdx = f.CurEnemyIdx;
 
-    // Evaluate current target validity & score (force invalid if Step 4 lazy LOS probe detected cliff/wall block)
+    // Evaluate current target validity & score (force invalid if Step 2/4 detected cliff/wall LOS block)
     if (curIdx >= 0 && !f.CurTargetLosBlocked) {
         const EnemySnap& curE = ctx.Enemies[curIdx];
         if (curE.AlreadyLethal) {
             res.CurTargetInvalid = true;
+            // Even when current fodder target is already marked lethal, still check severe AOE friendly fire!
+            if (f.HasAoeWeapon && curE.TargetValue < kHighValueTargetThreshold) {
+                double fbScore = -1.0, fbDmg = 0.0;
+                int8_t fbWi = 0;
+                if (ScoreFriendVsEnemyBase(ctx, f, curE, true, fbScore, fbDmg, fbWi) &&
+                    f.Weapons[fbWi].IsAoe) {
+                    const double total = EvaluateAoeTotalScore(ctx, f, f.Weapons[fbWi], curIdx, fbScore);
+                    if (total < kAoeSevereFfCeaseThreshold) {
+                        res.MustClearCurrent = true;
+                    }
+                }
+            }
         } else if (!ScoreFriendVsEnemyBase(ctx, f, curE, false, res.CurScore, res.CurShotDmg, res.CurWpnIdx)) {
             res.CurTargetInvalid = true;
         } else {
             res.CurTargetInvalid = false;
             if (f.Weapons[res.CurWpnIdx].IsAoe) {
                 res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore);
+                if (curE.TargetValue < kHighValueTargetThreshold && res.CurScore < kAoeSevereFfCeaseThreshold) {
+                    // Decouple severe AOE friendly-fire veto from CandCount / hysteresis / Step 4 budget:
+                    // mark current target invalid and require clearing if no safe replacement succeeds.
+                    res.CurTargetInvalid = true;
+                    res.MustClearCurrent = true;
+                }
             }
         }
     } else {
@@ -545,6 +744,10 @@ TargetChoiceResult SelectBestTargetForFriend(
         for (int by = by0; by <= by1; ++by) {
             for (int bx = bx0; bx <= bx1; ++bx) {
                 for (int16_t eIdx = ctx.EnemyGrid.BucketHead(bx, by); eIdx >= 0; eIdx = ctx.EnemyGrid.NextItem(eIdx)) {
+                    if (f.IsEnemyLosMemoBlocked(eIdx)) {
+                        ++res.LosMemoSkips;
+                        continue;
+                    }
                     const EnemySnap& e = ctx.Enemies[eIdx];
                     if (e.AlreadyLethal) {
                         double fs = -1.0, fdmg = 0.0;
@@ -593,6 +796,10 @@ TargetChoiceResult SelectBestTargetForFriend(
                     if (f.CurTargetLosBlocked && eIdx == curIdx) {
                         continue; // Skip known cliff/wall-blocked current target
                     }
+                    if (f.IsEnemyLosMemoBlocked(eIdx)) {
+                        ++res.LosMemoSkips;
+                        continue;
+                    }
                     const EnemySnap& e = ctx.Enemies[eIdx];
                     if (e.AlreadyLethal) {
                         double fs = -1.0, fdmg = 0.0;
@@ -628,6 +835,10 @@ TargetChoiceResult SelectBestTargetForFriend(
             for (int bx = bx0; bx <= bx1; ++bx) {
                 for (int16_t eIdx = ctx.EnemyGrid.BucketHead(bx, by); eIdx >= 0; eIdx = ctx.EnemyGrid.NextItem(eIdx)) {
                     if (f.CurTargetLosBlocked && eIdx == curIdx) {
+                        continue;
+                    }
+                    if (f.IsEnemyLosMemoBlocked(eIdx)) {
+                        ++res.LosMemoSkips;
                         continue;
                     }
                     const EnemySnap& e = ctx.Enemies[eIdx];
@@ -691,11 +902,6 @@ TargetChoiceResult SelectBestTargetForFriend(
     }
 
     if (res.CandCount == 0) {
-        if (!res.CurTargetInvalid && curIdx >= 0 && f.Weapons[res.CurWpnIdx].IsAoe &&
-            ctx.Enemies[curIdx].TargetValue < kHighValueTargetThreshold &&
-            res.CurScore < kAoeSevereFfCeaseThreshold) {
-            res.ShouldCeaseSevereAoeFf = true;
-        }
         return res;
     }
 

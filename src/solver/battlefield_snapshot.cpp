@@ -17,6 +17,7 @@
 #include <WarheadTypeClass.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace sfc {
 namespace {
@@ -99,6 +100,24 @@ void PopulateRulesRangeParams(RulesRangeParams& rp, const RulesClass* pRules) no
     if (pRules->OverloadCount.Count > 0 && pRules->OverloadCount.Items[0] > 0) {
         rp.OverloadSafeCount = pRules->OverloadCount.Items[0];
     }
+    rp.RadSiteWarhead = pRules->RadSiteWarhead;
+    rp.RadLevelFactor = (pRules->RadLevelFactor > 0.0) ? pRules->RadLevelFactor : 0.2;
+
+    // Exact 32-level integer LUT mirroring TechnoClass::Elevation_Distance / Elevation_Range_Bonus (techno.cpp:1488-1517).
+    // Note: Direct weapons ALWAYS receive the 3D slant component sqrt(rangeBonus^2 + (104*lvl)^2) even when rangeBonus == 0.
+    for (int lvl = 0; lvl < kElevLutSize; ++lvl) {
+        int64_t rangeBonus = 0;
+        if (lvl > 0 && rp.ElevationIncrementBonus > 0.0 && rp.ElevationBonusCap > 0.0) {
+            const double rawBonus = static_cast<double>(lvl / rp.ElevationIncrement) * rp.ElevationIncrementBonus;
+            const double bonusCells = (rawBonus < rp.ElevationBonusCap) ? rawBonus : rp.ElevationBonusCap;
+            rangeBonus = static_cast<int64_t>(static_cast<int32_t>(bonusCells)) << 8;
+        }
+        rp.ElevBonusArcing[lvl] = static_cast<int32_t>(rangeBonus);
+        const int64_t h = static_cast<int64_t>(lvl) * kLevelLeptonHeight;
+        rp.ElevBonusDirect[lvl] = (lvl > 0)
+            ? static_cast<int32_t>(std::sqrt(static_cast<double>(rangeBonus * rangeBonus + h * h)))
+            : 0;
+    }
 }
 
 } // namespace
@@ -116,6 +135,8 @@ void BuildBattlefieldSnapshot(
 
     ctx.EnemyCount = 0;
     ctx.AllyCount = 0;
+    ctx.MaxBuildingRangeBonus = 0;
+    ctx.LowestGroundZ = 0x7FFFFFFF;
     ctx.SampleGroundEnemy = nullptr;
     ctx.SampleAirEnemy = nullptr;
     ctx.EnemyGrid.Clear();
@@ -203,19 +224,29 @@ void BuildBattlefieldSnapshot(
         const int16_t eIdx = static_cast<int16_t>(ctx.EnemyCount++);
         EnemySnap& e = ctx.Enemies[eIdx];
         e = EnemySnap{};
-        e.Ptr        = pT;
-        e.Type       = pType;
-        e.Coord      = pT->GetCoords();
-        e.ArmorIdx   = static_cast<uint32_t>(pType->Armor);
-        e.IsInAir    = pT->IsInAir();
-        e.IsBuilding = isBuilding;
-        e.IsArmed    = enemyIsArmed;
-        e.IsSuicide  = prof.IsSuicideUnit;
-        e.IsOrganic  = (rtti == AbstractType::Infantry) || pType->Organic;
+        e.Ptr          = pT;
+        e.Type         = pType;
+        e.Coord        = pT->GetCoords();
+        e.UniqueId     = static_cast<uint32_t>(pT->UniqueID);
+        e.ArmorIdx     = static_cast<uint32_t>(pType->Armor);
+        e.IsInAir      = pT->IsInAir();
+        e.IsBuilding   = isBuilding;
+        e.IsArmed      = enemyIsArmed;
+        e.IsSuicide    = prof.IsSuicideUnit;
+        e.IsOrganic    = pType->Organic;
+        e.IsUnnatural  = pType->Unnatural;
+        e.IsUnderwater = pType->Underwater;
+        e.IsHover      = (pType->SpeedType == SpeedType::Hover);
 
         if (!e.IsInAir) {
+            if (e.Coord.Z < ctx.LowestGroundZ) {
+                ctx.LowestGroundZ = e.Coord.Z;
+            }
             if (CellClass* pCell = pT->GetCell()) {
-                e.IsOnWater = (pCell->LandType == LandType::Water);
+                const int lvl = static_cast<int>(pCell->Level) + (pT->OnBridge ? CellClass::BridgeLevels : 0);
+                e.CellLevel = static_cast<int8_t>(std::clamp(lvl, 0, kElevLutSize - 1));
+                e.IsOnWater = !pT->OnBridge &&
+                    (pCell->LandType == LandType::Water || pCell->LandType == LandType::Beach);
             }
         }
         if (isBuilding) {
@@ -224,6 +255,9 @@ void BuildBattlefieldSnapshot(
                 e.BuildingRangeBonusLeptons =
                     (static_cast<int32_t>(pBld->Type->GetFoundationHeight(false)) +
                      static_cast<int32_t>(pBld->Type->GetFoundationWidth())) << 6;
+                if (e.BuildingRangeBonusLeptons > ctx.MaxBuildingRangeBonus) {
+                    ctx.MaxBuildingRangeBonus = e.BuildingRangeBonusLeptons;
+                }
             }
         }
 
@@ -399,8 +433,9 @@ void BuildBattlefieldSnapshot(
             }
         }
 
-        // Spawned free drones/missiles: discount when carrier is alive on field
-        if (e.Ptr->SpawnOwner != nullptr) {
+        // Spawned free drones: discount when carrier is alive on field.
+        // Skip Tier 0 critical threats and one-shot MissileSpawn rockets (V3/DMISL/CMISL retain SpawnOwner in flight!).
+        if (e.Tier != 0 && e.Ptr->SpawnOwner != nullptr && !(e.Type && e.Type->MissileSpawn)) {
             const int carrierIdx = ctx.FindEnemyIndexFast(e.Ptr->SpawnOwner);
             if (carrierIdx >= 0) {
                 roleMult *= 0.30;

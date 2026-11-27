@@ -47,21 +47,20 @@ inline double ComputeSpecialTurnFactor(const FriendSnap& f, const ResolvedWeapon
         diff = 65536.0 - diff;
     }
     const double norm = diff / 32768.0;
-    const double scale = (f.Profile && f.Profile->IsTurretlessSlowTurn) ? 0.45 : 0.18;
+    const double scale = f.IsTurretlessSlowTurn ? 0.45 : 0.18;
     return 1.0 - scale * norm;
 }
 
 // Channel M: MindControl scoring (inverted HP preference: full-HP high-value units, anti-collision, overload cap)
-bool ScoreMindControl(
+bool ScoreMindControlForWeapon(
     const SolverContext& ctx,
     const FriendSnap& f,
     const EnemySnap& e,
-    double& outScore,
-    int8_t& outWpnIdx) noexcept {
+    int8_t wi,
+    double& outScore) noexcept {
     outScore = -1.0;
-    outWpnIdx = 0;
 
-    if (f.WeaponCount == 0 || !e.IsMindControllable || e.IsHostage) {
+    if (wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount) || !e.IsMindControllable || e.IsHostage) {
         return false;
     }
 
@@ -76,7 +75,7 @@ bool ScoreMindControl(
         }
     }
 
-    const ResolvedWeapon& rw = f.Weapons[0];
+    const ResolvedWeapon& rw = f.Weapons[wi];
     if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead || !rw.IsMindControl) {
         return false;
     }
@@ -114,78 +113,21 @@ bool ScoreMindControl(
         return false;
     }
     outScore = score;
-    outWpnIdx = 0;
     return true;
 }
 
-// Channel C: Dedicated Control / ArmorShred / FirepowerSuppression / EMP scoring
-bool ScoreControlChannel(
+// Channel C: Dedicated Control / ArmorShred / FirepowerSuppression / EMP scoring for a specific weapon slot
+bool ScoreControlChannelForWeapon(
     const SolverContext& ctx,
     const FriendSnap& f,
     const EnemySnap& e,
-    double& outScore,
-    int8_t& outWpnIdx) noexcept {
+    int8_t wi,
+    const CachedVerses* preCv,
+    double& outScore) noexcept {
     outScore = -1.0;
-    outWpnIdx = 0;
 
-    if (f.WeaponCount == 0) {
+    if (wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount)) {
         return false;
-    }
-
-    // Zero-call dual-slot selection mirroring What_Weapon_Should_I_Use (techno.cpp:457-484):
-    // handles Gattling odd AA vs even ground, Land_Secondary, NavalTargeting, and Verses=0% fallback
-    // (critical for COON / RACC: Slot 0 RaccoonEMP 3% vs buildings / 0% vs tanks, Slot 1 RaccoonBeam 3% vs tanks).
-    int8_t wi = 0;
-    CachedVerses cv{};
-    bool haveCv = false;
-
-    if (f.WeaponCount == 2) {
-        const ResolvedWeapon& w0 = f.Weapons[0];
-        const ResolvedWeapon& w1 = f.Weapons[1];
-        if (f.IsGattling) {
-            wi = (e.IsInAir && w1.CanAA) ? 1 : 0;
-        } else if (e.IsInAir) {
-            if (w1.CanAA && w1.EvalWeapon && w1.EvalWeapon->Warhead) {
-                const CachedVerses cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
-                if (cv1.Valid && cv1.Verses > 0.001f) {
-                    wi = 1;
-                    cv = cv1;
-                    haveCv = true;
-                } else {
-                    wi = 0;
-                }
-            } else {
-                wi = 0;
-            }
-        } else if (!w0.CanAG) {
-            wi = 1;
-        } else if (f.PreferSecondaryOnGround ||
-                   (f.NavalTargeting == static_cast<uint8_t>(NavalTargetingType::Organic_Secondary) && e.IsOrganic && w1.CanAG) ||
-                   (f.NavalTargeting == static_cast<uint8_t>(NavalTargetingType::Underwater_Secondary) && e.IsOnWater && w1.CanAG)) {
-            if (w1.CanAG && w1.EvalWeapon && w1.EvalWeapon->Warhead) {
-                const CachedVerses cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
-                if (cv1.Valid && cv1.Verses > 0.001f) {
-                    wi = 1;
-                    cv = cv1;
-                    haveCv = true;
-                } else {
-                    wi = 0;
-                }
-            } else {
-                wi = 0;
-            }
-        } else if (w0.EvalWeapon && w0.EvalWeapon->Warhead) {
-            const CachedVerses cv0 = DamageMatrixCache::Query(w0.EvalWeapon->Warhead, e.ArmorIdx);
-            if (cv0.Valid && cv0.Verses > 0.001f) {
-                wi = 0;
-                cv = cv0;
-                haveCv = true;
-            } else {
-                wi = 1;
-            }
-        } else {
-            wi = 1;
-        }
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
@@ -199,9 +141,7 @@ bool ScoreControlChannel(
         return false;
     }
 
-    if (!haveCv) {
-        cv = DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
-    }
+    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
@@ -210,7 +150,7 @@ bool ScoreControlChannel(
     // and multi-stage shredders (CRYO Stages 1..6 ArmorShred) match the active slot's debuff semantics!
     const uint8_t effMask = (rw.ControlMask != ControlBits::None)
         ? rw.ControlMask
-        : (f.Profile ? f.Profile->ControlEffectMask : ControlBits::None);
+        : f.ProfileControlMask;
     const uint8_t existingAndPending = static_cast<uint8_t>(e.ControlStatusMask | e.PendingControlMask);
 
     double score = 0.0;
@@ -261,12 +201,10 @@ bool ScoreControlChannel(
         return false;
     }
     outScore = score;
-    outWpnIdx = wi;
     return true;
 }
 
-// Channel T: Temporal erasure scoring (encourages cooperative focus-fire stacking)
-bool ScoreTemporalChannel(
+bool ScoreControlChannel(
     const SolverContext& ctx,
     const FriendSnap& f,
     const EnemySnap& e,
@@ -275,10 +213,36 @@ bool ScoreTemporalChannel(
     outScore = -1.0;
     outWpnIdx = 0;
 
-    if (f.WeaponCount == 0 || !e.IsWarpable) {
+    if (f.WeaponCount == 0) {
         return false;
     }
-    const ResolvedWeapon& rw = f.Weapons[0];
+
+    CachedVerses cv{};
+    bool haveCv = false;
+    const int8_t wi = PredictDualWeaponIndex(f, e, cv, haveCv);
+    if (wi < 0) {
+        return false;
+    }
+    if (!ScoreControlChannelForWeapon(ctx, f, e, wi, haveCv ? &cv : nullptr, outScore)) {
+        return false;
+    }
+    outWpnIdx = wi;
+    return true;
+}
+
+// Channel T: Temporal erasure scoring (encourages cooperative focus-fire stacking)
+bool ScoreTemporalChannelForWeapon(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    const EnemySnap& e,
+    int8_t wi,
+    double& outScore) noexcept {
+    outScore = -1.0;
+
+    if (wi < 0 || wi >= static_cast<int8_t>(f.WeaponCount) || !e.IsWarpable) {
+        return false;
+    }
+    const ResolvedWeapon& rw = f.Weapons[wi];
     if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead || !rw.IsTemporal) {
         return false;
     }
@@ -316,7 +280,6 @@ bool ScoreTemporalChannel(
         return false;
     }
     outScore = score;
-    outWpnIdx = 0;
     return true;
 }
 
@@ -328,17 +291,42 @@ bool ScoreSpecialByChannel(
     int8_t& outWpnIdx) noexcept {
     switch (f.ActiveChannel) {
     case ChannelBits::MindControl:
-        return ScoreMindControl(ctx, f, e, outScore, outWpnIdx);
+        outWpnIdx = 0;
+        return ScoreMindControlForWeapon(ctx, f, e, 0, outScore);
     case ChannelBits::Control:
         return ScoreControlChannel(ctx, f, e, outScore, outWpnIdx);
     case ChannelBits::Temporal:
-        return ScoreTemporalChannel(ctx, f, e, outScore, outWpnIdx);
+        outWpnIdx = 0;
+        return ScoreTemporalChannelForWeapon(ctx, f, e, 0, outScore);
     default:
         return false;
     }
 }
 
 } // namespace
+
+bool ReevaluateSpecialCandidateForWeapon(
+    const SolverContext& ctx,
+    const FriendSnap& f,
+    int enemyIdx,
+    int8_t wi,
+    double& outScore) noexcept {
+    outScore = -1.0;
+    if (enemyIdx < 0 || enemyIdx >= ctx.EnemyCount) {
+        return false;
+    }
+    const EnemySnap& e = ctx.Enemies[enemyIdx];
+    switch (f.ActiveChannel) {
+    case ChannelBits::MindControl:
+        return ScoreMindControlForWeapon(ctx, f, e, wi, outScore);
+    case ChannelBits::Control:
+        return ScoreControlChannelForWeapon(ctx, f, e, wi, nullptr, outScore);
+    case ChannelBits::Temporal:
+        return ScoreTemporalChannelForWeapon(ctx, f, e, wi, outScore);
+    default:
+        return false;
+    }
+}
 
 TargetChoiceResult SelectBestTargetForSpecialChannel(
     const SolverContext& ctx,
@@ -357,6 +345,16 @@ TargetChoiceResult SelectBestTargetForSpecialChannel(
         res.CurTargetInvalid = true;
     }
 
+    // For MIND at overload threshold (e.g. 3/3) holding an invalid cheap/out-of-snapshot target,
+    // decouple MustClearCurrent from CandCount so a failed Step 4 replacement still clears the fodder target!
+    if (f.ActiveChannel == ChannelBits::MindControl &&
+        f.InfiniteMindControl &&
+        f.CurControlNodes >= ctx.RangeParams.OverloadSafeCount &&
+        f.HasCurrentTarget &&
+        res.CurTargetInvalid) {
+        res.MustClearCurrent = true;
+    }
+
     int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
     ctx.EnemyGrid.ComputeQueryRange(f.Coord.X, f.Coord.Y, f.MaxQueryRadius, bx0, bx1, by0, by1);
 
@@ -365,6 +363,10 @@ TargetChoiceResult SelectBestTargetForSpecialChannel(
         for (int bx = bx0; bx <= bx1; ++bx) {
             for (int16_t eIdx = ctx.EnemyGrid.BucketHead(bx, by); eIdx >= 0; eIdx = ctx.EnemyGrid.NextItem(eIdx)) {
                 if (f.CurTargetLosBlocked && eIdx == curIdx) {
+                    continue;
+                }
+                if (f.IsEnemyLosMemoBlocked(eIdx)) {
+                    ++res.LosMemoSkips;
                     continue;
                 }
                 double s = -1.0;
@@ -377,14 +379,6 @@ TargetChoiceResult SelectBestTargetForSpecialChannel(
     }
 
     if (res.CandCount == 0) {
-        // For MIND at overload threshold (e.g. 3/3) when no high-value 4th target exists,
-        // silence any vanilla auto-acquired cheap target so it doesn't overload on fodder!
-        if (f.ActiveChannel == ChannelBits::MindControl &&
-            f.InfiniteMindControl &&
-            f.CurControlNodes >= ctx.RangeParams.OverloadSafeCount &&
-            curIdx >= 0 && res.CurTargetInvalid) {
-            res.ShouldCeaseSpecialGuard = true;
-        }
         return res;
     }
 
@@ -424,8 +418,8 @@ void CommitSpecialChannelTarget(
         if (weaponIdx >= 0 && weaponIdx < static_cast<int8_t>(f.WeaponCount)) {
             mask = f.Weapons[weaponIdx].ControlMask;
         }
-        if (mask == ControlBits::None && f.Profile) {
-            mask = f.Profile->ControlEffectMask;
+        if (mask == ControlBits::None) {
+            mask = f.ProfileControlMask;
         }
         e.PendingControlMask |= (mask != ControlBits::None) ? mask : ControlBits::ArmorShred;
         break;

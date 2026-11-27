@@ -8,9 +8,11 @@
 #include <TechnoClass.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 class TechnoTypeClass;
+class WarheadTypeClass;
 class WeaponTypeClass;
 
 namespace sfc {
@@ -23,53 +25,81 @@ constexpr int kMaxFriends             = 512;
 constexpr int kUnarmedBuildingSoftCap = 384; // Reserve last 128 slots for armed defenses & mobile units
 constexpr int kPtrMapSize             = 1024;
 constexpr int kPtrMapMask             = kPtrMapSize - 1;
+constexpr int kLosMemoTableSize       = 512;
+constexpr int kLosMemoTableMask       = kLosMemoTableSize - 1;
+constexpr int kElevLutSize            = 32;
 
-// Hyperparameters (aligned with docs/03-algorithm-design.md §5.3 + Step 4A/4B findings)
-constexpr int     kDefaultRangeMarginLeptons = 80;
-constexpr int     kBuildingQueryPadLeptons   = 640;  // 2.5 cells pad so large buildings near max range enter spatial query
-constexpr int     kAoeMinRadiusLeptons       = 128;  // 0.5 cells
-constexpr int     kAoeTopK                   = 5;
-constexpr int     kFallbackTopK              = 3;    // Max candidates handed to Step 4 for obstacle LOS fallback
-constexpr int     kMaxLosChecksPerCycle      = 32;   // Hard per-cycle budget for heavy cliff/wall/arcing LOS raycasts
-constexpr int32_t kLevelLeptonHeight         = 104;  // YR LEVEL_LEPTON_H
-constexpr int32_t kRescueRadiusLeptons       = 3584; // 14 cells mind-control master rescue proximity
-constexpr double  kInvulnArmorThreshold      = 5.0;
-constexpr double  kTier0MinRealHpRatio       = 0.85;
-constexpr double  kSafetyTier0               = 1.60;
-constexpr double  kSafetyTier1               = 1.12;
-constexpr double  kSafetyTier2               = 1.00;
-constexpr double  kHysteresisTier1           = 1.25;
-constexpr double  kHysteresisTier2           = 1.40;
-constexpr double  kSlowTurnPreFireHysteresis = 1.80;
-constexpr double  kBuildingDiscount          = 0.35;
-constexpr double  kArmedHostageMult          = 0.06;
-constexpr double  kUnarmedHostageMult        = 0.025;
-constexpr double  kOverkillExponent          = 0.75;
-constexpr double  kHighValueTargetThreshold  = 15.0;
-constexpr double  kFriendlyFirePenaltyScale  = 1.35;
-constexpr double  kAoeSplashDeductFactor     = 0.85;
-constexpr double  kAoeSevereFfCeaseThreshold = -0.50;
-constexpr double  kEmpBonusDirectMult        = 1.15; // Mild bonus for high-dmg EMP units (TTNK/VOLKOV) vs un-EMP'd threats
-constexpr double  kPi                        = 3.14159265358979323846;
+// Hyperparameters (aligned with docs/03-algorithm-design.md §5.3 + Step 4A/4B/4C findings)
+constexpr int     kDefaultRangeMarginLeptons   = 80;
+constexpr int     kBuildingQueryPadLeptons     = 640;  // Default 2.5 cells pad (dynamically expanded by ctx.MaxBuildingRangeBonus)
+constexpr int     kAoeMinRadiusLeptons         = 128;  // 0.5 cells
+constexpr int     kAoeTopK                     = 5;
+constexpr int     kFallbackTopK                = 3;    // Max candidates handed to Step 4 for obstacle LOS fallback
+constexpr int     kMaxLosChecksPerCycle        = 32;   // Hard per-cycle budget for heavy cliff/wall/arcing LOS raycasts
+constexpr int     kMaxLazyLosChecksPerCycle    = 12;   // Reserve at least 20 heavy LOS checks for Step 4 dispatch
+constexpr int     kMaxEngineProbesPerCycle     = 64;   // Total Step 4 engine probe cap (SelectWeapon/GetFireError/CanCapture)
+constexpr int32_t kLosMemoTtlFrames            = 75;   // ~2.5s cross-cycle LOS block memory per shooter (2 slots)
+constexpr int32_t kLosMemoMoveToleranceLeptons = 192;  // 0.75 cells movement invalidates cached cliff/wall block
+constexpr int32_t kLevelLeptonHeight           = 104;  // YR LEVEL_LEPTON_H
+constexpr int32_t kRescueRadiusLeptons         = 3584; // 14 cells mind-control master rescue proximity
+constexpr double  kInvulnArmorThreshold        = 5.0;
+constexpr double  kTier0MinRealHpRatio         = 0.85;
+constexpr double  kSafetyTier0                 = 1.60;
+constexpr double  kSafetyTier1                 = 1.12;
+constexpr double  kSafetyTier2                 = 1.00;
+constexpr double  kHysteresisTier1             = 1.25;
+constexpr double  kHysteresisTier2             = 1.40;
+constexpr double  kSlowTurnPreFireHysteresis   = 1.80;
+constexpr double  kBuildingDiscount            = 0.35;
+constexpr double  kArmedHostageMult            = 0.06;
+constexpr double  kUnarmedHostageMult          = 0.025;
+constexpr double  kMindPendingDirectMult       = 0.30; // Soft discount for Direct shooters vs non-Tier0 targets claimed by Channel M
+constexpr double  kOverkillExponent            = 0.75;
+constexpr double  kHighValueTargetThreshold    = 15.0;
+constexpr double  kFriendlyFirePenaltyScale    = 1.35;
+constexpr double  kAoeSplashDeductFactor       = 0.85;
+constexpr double  kAoeSevereFfCeaseThreshold   = -0.50;
+constexpr double  kEmpBonusDirectMult          = 1.15; // Mild bonus for high-dmg EMP units (TTNK/VOLKOV) vs un-EMP'd threats
+constexpr double  kPi                          = 3.14159265358979323846;
 
 // Channel M (MindControl) tactical parameters (user-approved Option B for MIND, vanilla-locked for fixed-slot MC)
-constexpr int     kMindSafeDefaultNodes      = 3;    // Fallback if Rules->OverloadCount unavailable
-constexpr float   kMindOverloadMinHpRatio    = 0.70f;
-constexpr float   kMindCeaseFireHpRatio      = 0.50f;
-constexpr double  kMindOverloadMinTargetCost = 1500.0;
+constexpr int     kMindSafeDefaultNodes        = 3;    // Fallback if Rules->OverloadCount unavailable
+constexpr float   kMindOverloadMinHpRatio      = 0.70f;
+constexpr float   kMindCeaseFireHpRatio        = 0.50f;
+constexpr double  kMindOverloadMinTargetCost   = 1500.0;
 
 } // namespace solver_cfg
 
-// Per-cycle scalar cache of RulesClass range/elevation constants (read once in Step 0, zero calls in Step 3)
+// Per-cycle scalar cache of RulesClass range/elevation/radiation constants (read once in Step 0, zero calls in Step 3)
 struct RulesRangeParams {
     int32_t ElevationIncrement = 1;
     double  ElevationIncrementBonus = 0.0;
     double  ElevationBonusCap = 0.0;
     int32_t MaxElevBonusLeptons = 0;
+    int32_t ElevBonusDirect[solver_cfg::kElevLutSize]{};
+    int32_t ElevBonusArcing[solver_cfg::kElevLutSize]{};
     int32_t BunkerRangeBonusLeptons = 512;
     int32_t OpenToppedRangeBonusLeptons = 0;
     float   OpenToppedDamageMult = 1.0f;
     int32_t OverloadSafeCount = solver_cfg::kMindSafeDefaultNodes;
+    WarheadTypeClass* RadSiteWarhead = nullptr;
+    double  RadLevelFactor = 0.2;
+};
+
+struct LosMemoSlot {
+    uint32_t TargetUid = 0;
+    int32_t  TargetX = 0;
+    int32_t  TargetY = 0;
+    int32_t  UntilFrame = -1;
+};
+
+struct LosMemoEntry {
+    uint32_t    ShooterUid = 0;
+    int32_t     ShooterX = 0;
+    int32_t     ShooterY = 0;
+    int32_t     LastTouchedFrame = -999;
+    uint8_t     NextSlot = 0;
+    LosMemoSlot Slots[2]{};
 };
 
 struct PtrMapEntry {
@@ -81,6 +111,7 @@ struct EnemySnap {
     TechnoClass* Ptr = nullptr;
     TechnoTypeClass* Type = nullptr;
     CoordStruct Coord{};
+    uint32_t UniqueId = 0;
     uint32_t ArmorIdx = 0;
 
     double EffectiveArmorMult = 1.0;
@@ -95,6 +126,7 @@ struct EnemySnap {
     int32_t BuildingRangeBonusLeptons = 0; // ((FoundationHeight(false) + FoundationWidth()) << 6) per techno.cpp:1581
     int32_t WarpRemaining = 0;             // Live TemporalTargetingMe->WarpRemaining or Strength * 10
     float   HealthRatio = 1.0f;            // Health / Strength clamped [0, 1]
+    int8_t  CellLevel = 0;                 // Ground cell elevation level (CellClass::GetLevel(), 0 if airborne)
 
     uint8_t Tier = 1;               // 0 = Critical/KillNow, 1 = Normal, 2 = Suppressed (Hostages/Spawns/Buildings)
     uint8_t ControlStatusMask = 0;  // Existing debuffs on enemy (ControlBits)
@@ -102,13 +134,16 @@ struct EnemySnap {
 
     bool AlreadyLethal = false;
     bool IsInAir = false;
-    bool IsOnWater = false;
+    bool IsOnWater = false;           // !IsInAir && !OnBridge && (LandType == Water || Beach) per techno.cpp:466
     bool IsBuilding = false;
     bool IsHostage = false;
     bool IsHostageMaster = false;
     bool IsArmed = false;
     bool IsSuicide = false;
-    bool IsOrganic = false;           // Infantry / organic armor hint for NavalTargeting / EMP filtering
+    bool IsOrganic = false;           // TechnoTypeClass::Organic (mirrors SelectNavalTargeting)
+    bool IsUnnatural = false;         // TechnoTypeClass::Unnatural (mirrors SelectNavalTargeting case 3)
+    bool IsUnderwater = false;        // TechnoTypeClass::Underwater (mirrors SelectNavalTargeting case 0/1/2)
+    bool IsHover = false;             // TechnoTypeClass::SpeedType == SpeedType::Hover (mirrors SelectNavalTargeting case 4)
     bool IsMindControllable = false;  // Pre-filtered scalar CaptureManager::CanCapture conditions
     bool IsWarpable = false;          // pType->Warpable && !IsIronCurtained
     bool IsBeingWarped = false;       // TemporalTargetingMe != nullptr (encourages Channel T focus stacking)
@@ -158,16 +193,17 @@ struct ResolvedWeapon {
 struct FriendSnap {
     TechnoClass* Ptr = nullptr;
     TechnoTypeClass* Type = nullptr;
-    const UnitProfile* Profile = nullptr;
     CoordStruct Coord{};
     uint32_t UniqueId = 0;
     uint16_t FacingRaw = 0;
 
     int16_t CurEnemyIdx = -1;
     int16_t RearmLeft = 0;
+    int16_t LosBlockedEnemyIdx[2] = { -1, -1 }; // Up to 2 cross-cycle cliff/wall-blocked targets for this shooter
     int32_t MaxQueryRadius = 0;
     int32_t AirRangeBonus = 0;
     int32_t ExtraRangeBonusLeptons = 0; // Bunker / OpenTopped bonus leptons
+    int8_t  CellLevel = 0;              // Ground cell elevation level (CellClass::GetLevel(), 0 if airborne)
 
     double PeakShotDmg = 0.0;
     double EffFirepowerMult = 1.0;
@@ -176,6 +212,7 @@ struct FriendSnap {
     uint8_t WeaponCount = 0;
     uint8_t ActiveChannel = ChannelBits::Direct; // Direct / Control / MindControl / Temporal
     uint8_t NavalTargeting = 0;                  // Cached TechnoTypeClass::NavalTargeting
+    uint8_t ProfileControlMask = ControlBits::None; // Copied from UnitProfile to decouple from cache eviction
 
     // MindControl live state (populated in Step 2 for Channel M)
     int16_t CurControlNodes = 0;
@@ -183,6 +220,10 @@ struct FriendSnap {
     float   SelfHealthRatio = 1.0f;
     bool    InfiniteMindControl = false;
 
+    bool IsTurretlessSlowTurn = false;  // Copied from UnitProfile to decouple from cache eviction
+    bool HasEmpEffect = false;          // Copied from UnitProfile to decouple from cache eviction
+    bool UsesPassengerWeapon = false;   // OpenTopped hull using passenger proxy weapon (skip hull SelectWeapon slot mismatch)
+    bool HasCurrentTarget = false;      // pUnit->Target != nullptr (covers targets outside enemy snapshot)
     bool IsInAir = false;
     bool IsMoving = false;
     bool HasTurret = true;
@@ -194,8 +235,12 @@ struct FriendSnap {
     bool NeedsObstacleFallback = false; // At least one weapon has SubjectToObstacles == true
     bool HardLocked = false;            // Gattling charge lock or Temporal beam lock
     bool CurTargetInvuln = false;
-    bool CurTargetLosBlocked = false;   // Set by Step 4 staggered lazy LOS probe when current target is cliff/wall blocked
+    bool CurTargetLosBlocked = false;   // Set by Step 2 LOS memo or Step 4 staggered lazy LOS probe
     bool IsInfantryFiring = false;
+
+    inline bool IsEnemyLosMemoBlocked(int eIdx) const noexcept {
+        return (eIdx >= 0) && (eIdx == LosBlockedEnemyIdx[0] || eIdx == LosBlockedEnemyIdx[1]);
+    }
 };
 
 struct AoeCand {
@@ -222,13 +267,180 @@ struct SolverContext {
     int         FriendCount = 0;
     int16_t     FriendOrder[solver_cfg::kMaxFriends]{};
 
+    int32_t     MaxBuildingRangeBonus = 0;
+    int32_t     LowestGroundZ = 0x7FFFFFFF;
+
     TechnoClass* SampleGroundEnemy = nullptr;
     TechnoClass* SampleAirEnemy = nullptr;
+
+    // Cross-cycle cliff/wall LOS block memory (persists across ticks; cleared only on ResetAll / match reset).
+    LosMemoEntry LosMemo[solver_cfg::kLosMemoTableSize]{};
 
     static inline uint32_t HashPtr(const TechnoClass* p) noexcept {
         uint32_t h = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)) >> 4;
         h ^= h >> 16;
         return h & solver_cfg::kPtrMapMask;
+    }
+
+    static inline uint32_t HashUid(uint32_t uid) noexcept {
+        return (uid * 2654435761u) >> 23;
+    }
+
+    static inline bool IsLosMemoSlotValid(const LosMemoSlot& s, int32_t currentFrame) noexcept {
+        if (s.TargetUid == 0 || currentFrame >= s.UntilFrame) {
+            return false;
+        }
+        // Protect against save/load frame wrap or rollback
+        const int32_t remaining = s.UntilFrame - currentFrame;
+        return remaining > 0 && remaining <= (solver_cfg::kLosMemoTtlFrames + 8);
+    }
+
+    inline void RecordLosBlocked(
+        uint32_t shooterUid,
+        const CoordStruct& shooterCoord,
+        uint32_t targetUid,
+        const CoordStruct& targetCoord,
+        int32_t currentFrame) noexcept {
+        if (shooterUid == 0 || targetUid == 0) {
+            return;
+        }
+        constexpr uint32_t kProbeSteps = 8u;
+        uint32_t idx = HashUid(shooterUid) & solver_cfg::kLosMemoTableMask;
+        uint32_t replaceIdx = idx;
+        int32_t oldestFrame = 0x7FFFFFFF;
+        LosMemoEntry* targetEntry = nullptr;
+
+        for (uint32_t p = 0; p < kProbeSteps; ++p) {
+            LosMemoEntry& e = LosMemo[idx];
+            if (e.ShooterUid == shooterUid) {
+                targetEntry = &e;
+                break;
+            }
+            if (e.ShooterUid == 0) {
+                e = LosMemoEntry{};
+                e.ShooterUid = shooterUid;
+                targetEntry = &e;
+                break;
+            }
+            const bool bothExpired =
+                !IsLosMemoSlotValid(e.Slots[0], currentFrame) &&
+                !IsLosMemoSlotValid(e.Slots[1], currentFrame);
+            if (bothExpired) {
+                e = LosMemoEntry{};
+                e.ShooterUid = shooterUid;
+                targetEntry = &e;
+                break;
+            }
+            if (e.LastTouchedFrame < oldestFrame) {
+                oldestFrame = e.LastTouchedFrame;
+                replaceIdx = idx;
+            }
+            idx = (idx + 1u) & solver_cfg::kLosMemoTableMask;
+        }
+
+        if (!targetEntry) {
+            LosMemoEntry& evicted = LosMemo[replaceIdx];
+            evicted = LosMemoEntry{};
+            evicted.ShooterUid = shooterUid;
+            targetEntry = &evicted;
+        }
+
+        const bool shooterMoved =
+            (targetEntry->LastTouchedFrame > -900) &&
+            (std::abs(shooterCoord.X - targetEntry->ShooterX) > solver_cfg::kLosMemoMoveToleranceLeptons ||
+             std::abs(shooterCoord.Y - targetEntry->ShooterY) > solver_cfg::kLosMemoMoveToleranceLeptons);
+        if (shooterMoved) {
+            targetEntry->Slots[0] = LosMemoSlot{};
+            targetEntry->Slots[1] = LosMemoSlot{};
+            targetEntry->NextSlot = 0;
+        }
+        targetEntry->ShooterX = shooterCoord.X;
+        targetEntry->ShooterY = shooterCoord.Y;
+        targetEntry->LastTouchedFrame = currentFrame;
+
+        const int32_t until = currentFrame + solver_cfg::kLosMemoTtlFrames;
+        for (int s = 0; s < 2; ++s) {
+            if (targetEntry->Slots[s].TargetUid == targetUid) {
+                targetEntry->Slots[s].TargetX = targetCoord.X;
+                targetEntry->Slots[s].TargetY = targetCoord.Y;
+                targetEntry->Slots[s].UntilFrame = until;
+                return;
+            }
+        }
+        int dst = -1;
+        for (int s = 0; s < 2; ++s) {
+            if (!IsLosMemoSlotValid(targetEntry->Slots[s], currentFrame)) {
+                dst = s;
+                break;
+            }
+        }
+        if (dst < 0) {
+            dst = static_cast<int>(targetEntry->NextSlot & 1u);
+            targetEntry->NextSlot ^= 1u;
+        }
+        targetEntry->Slots[dst] = LosMemoSlot{ targetUid, targetCoord.X, targetCoord.Y, until };
+    }
+
+    inline void ResolveLosBlockedForShooter(
+        uint32_t shooterUid,
+        const CoordStruct& shooterCoord,
+        int32_t currentFrame,
+        int16_t (&outIdx)[2]) noexcept {
+        outIdx[0] = -1;
+        outIdx[1] = -1;
+        if (shooterUid == 0 || EnemyCount == 0) {
+            return;
+        }
+        constexpr uint32_t kProbeSteps = 8u;
+        uint32_t idx = HashUid(shooterUid) & solver_cfg::kLosMemoTableMask;
+        LosMemoEntry* entry = nullptr;
+        for (uint32_t p = 0; p < kProbeSteps; ++p) {
+            LosMemoEntry& e = LosMemo[idx];
+            if (e.ShooterUid == shooterUid) {
+                entry = &e;
+                break;
+            }
+            if (e.ShooterUid == 0) {
+                return;
+            }
+            idx = (idx + 1u) & solver_cfg::kLosMemoTableMask;
+        }
+        if (!entry) {
+            return;
+        }
+
+        if (std::abs(shooterCoord.X - entry->ShooterX) > solver_cfg::kLosMemoMoveToleranceLeptons ||
+            std::abs(shooterCoord.Y - entry->ShooterY) > solver_cfg::kLosMemoMoveToleranceLeptons) {
+            entry->Slots[0] = LosMemoSlot{};
+            entry->Slots[1] = LosMemoSlot{};
+            return;
+        }
+
+        int outCount = 0;
+        for (int s = 0; s < 2; ++s) {
+            LosMemoSlot& slot = entry->Slots[s];
+            if (!IsLosMemoSlotValid(slot, currentFrame)) {
+                slot.TargetUid = 0;
+                continue;
+            }
+            int foundIdx = -1;
+            for (int ei = 0; ei < EnemyCount; ++ei) {
+                if (Enemies[ei].UniqueId == slot.TargetUid) {
+                    foundIdx = ei;
+                    break;
+                }
+            }
+            if (foundIdx < 0) {
+                continue;
+            }
+            const EnemySnap& e = Enemies[foundIdx];
+            if (std::abs(e.Coord.X - slot.TargetX) > solver_cfg::kLosMemoMoveToleranceLeptons ||
+                std::abs(e.Coord.Y - slot.TargetY) > solver_cfg::kLosMemoMoveToleranceLeptons) {
+                slot.TargetUid = 0;
+                continue;
+            }
+            outIdx[outCount++] = static_cast<int16_t>(foundIdx);
+        }
     }
 
     inline void ClearEnemyPtrMap() noexcept {
@@ -273,11 +485,14 @@ struct SolverContext {
         EnemyCount = 0;
         AllyCount = 0;
         FriendCount = 0;
+        MaxBuildingRangeBonus = 0;
+        LowestGroundZ = 0x7FFFFFFF;
         SampleGroundEnemy = nullptr;
         SampleAirEnemy = nullptr;
         EnemyGrid.Clear();
         AllyGrid.Clear();
         ClearEnemyPtrMap();
+        std::memset(LosMemo, 0, sizeof(LosMemo));
     }
 };
 
@@ -301,9 +516,7 @@ inline void DeductEnemyAllocHp(EnemySnap& e, double shotDmg) noexcept {
     e.AllocHp -= shotDmg;
     if (e.AllocHp <= 0.0) {
         e.AllocHp = 0.0;
-        if (e.Tier >= 1) {
-            e.AlreadyLethal = true;
-        }
+        e.AlreadyLethal = true;
     }
 }
 

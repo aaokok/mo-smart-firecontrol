@@ -8,9 +8,11 @@
 #include <BuildingClass.h>
 #include <BulletTypeClass.h>
 #include <CaptureManagerClass.h>
+#include <CellClass.h>
 #include <FootClass.h>
 #include <InfantryClass.h>
 #include <Interfaces.h>
+#include <ObjectClass.h>
 #include <RulesClass.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
@@ -131,6 +133,10 @@ void FillWeaponProjectileAndRange(
         rw.IsArcing           = false;
         rw.SubjectToElevation = false;
         rw.SubjectToObstacles = false;
+    }
+    if (pRangeWpn != pEvalWpn && pRangeWpn->Projectile != nullptr) {
+        const BulletTypeClass* pRngProj = pRangeWpn->Projectile;
+        rw.SubjectToObstacles = rw.SubjectToObstacles || pRngProj->SubjectToCliffs || pRngProj->SubjectToWalls || pRngProj->Arcing;
     }
 }
 
@@ -274,6 +280,32 @@ int ChannelSortPriority(uint8_t ch) noexcept {
     }
 }
 
+bool HasNonFiringOpenToppedPassenger(TechnoClass* pUnit, const TechnoTypeClass* pType, HouseClass* pPlayer, bool& outShouldCease) noexcept {
+    outShouldCease = false;
+    if (!pType || !pType->OpenTopped || pUnit->Passengers.NumPassengers <= 0) {
+        return false;
+    }
+    bool anyNeg = false;
+    bool anyHostileTarget = false;
+    if (auto* pHullTgt = pUnit->Target ? abstract_cast<TechnoClass*>(pUnit->Target) : nullptr) {
+        anyHostileTarget = IsHostileToPlayer(pHullTgt, pPlayer);
+    }
+    for (FootClass* pPass = pUnit->Passengers.GetFirstPassenger();
+         pPass != nullptr;
+         pPass = abstract_cast<FootClass*>(pPass->NextObject)) {
+        if (pPass->FirepowerMultiplier <= 0.0) {
+            anyNeg = true;
+        }
+        if (!anyHostileTarget && pPass->Target != nullptr) {
+            if (auto* pPassTgt = abstract_cast<TechnoClass*>(pPass->Target)) {
+                anyHostileTarget = IsHostileToPlayer(pPassTgt, pPlayer);
+            }
+        }
+    }
+    outShouldCease = anyNeg && anyHostileTarget;
+    return anyNeg;
+}
+
 } // namespace
 
 ShooterBuildSummary BuildFriendShootersAndSort(
@@ -283,25 +315,25 @@ ShooterBuildSummary BuildFriendShootersAndSort(
     int currentFrame,
     FireControlMode mode) noexcept {
     ShooterBuildSummary summary{};
-    const auto& technos = TechnoClass::Array;
-
     ctx.FriendCount = 0;
 
-    for (int i = 0; i < technos.Count && ctx.FriendCount < kMaxFriends; ++i) {
-        TechnoClass* pUnit = technos.Items[i];
+    auto processUnit = [&](TechnoClass* pUnit) noexcept {
+        if (ctx.FriendCount >= kMaxFriends) {
+            return;
+        }
         if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo || pUnit->Health <= 0) {
-            continue;
+            return;
         }
         if (pUnit->Owner != pPlayer) {
-            continue;
+            return;
         }
         if (mode == FireControlMode::SelectedOnly && !pUnit->IsSelected) {
-            continue;
+            return;
         }
 
         // Negative firepower already ceased silently by RunFastCeaseFireGuard
         if (pUnit->FirepowerMultiplier <= 0.0) {
-            continue;
+            return;
         }
 
         const AbstractType rtti = pUnit->WhatAmI();
@@ -309,51 +341,67 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         // Skip disabled / controlled / spawned / aircraft (AirportBound aircraft kept on native logic per user policy)
         if (pUnit->EMPLockRemaining > 0 || pUnit->Deactivated || pUnit->BeingWarpedOut ||
             pUnit->SpawnOwner != nullptr || rtti == AbstractType::Aircraft) {
-            continue;
+            return;
         }
 
         // Garrisoned civilian/bunker buildings cycle heterogeneous Occupants[FiringOccupantIndex]; preserve native behavior.
         if (rtti == AbstractType::Building && static_cast<BuildingClass*>(pUnit)->Occupants.Count > 0) {
-            continue;
+            return;
         }
 
         const auto aresExt = AresInterop::ReadTechnoExt(pUnit);
         if (aresExt.Valid && (aresExt.DisableWeaponRemaining > 0 || aresExt.DriverKilled)) {
-            continue;
+            return;
         }
 
         TechnoTypeClass* pType = pUnit->GetTechnoType();
         if (!pType) {
-            continue;
+            return;
+        }
+
+        // OpenTopped negative-firepower passenger veto: keep consistent with 1-frame Guard so
+        // full-solve ticks never re-assign targets to a transport holding a reversed/disarmed passenger.
+        bool ceaseNegTransport = false;
+        if (HasNonFiringOpenToppedPassenger(pUnit, pType, pPlayer, ceaseNegTransport)) {
+            if (ceaseNegTransport) {
+                OrderDispatcher::CeaseFireSilent(pUnit);
+            }
+            return;
         }
 
         const UnitProfile& prof = UnitProfileCache::GetOrBuild(pType);
         if (prof.OptOutAuto) {
-            continue;
+            return;
         }
 
         // Fast AA-only pruning: LandTargeting == Land_Not_OK (e.g., AERO2) cannot engage ground targets at all.
         const bool isLandNotOk = (pType->LandTargeting == LandTargetingType::Land_Not_OK);
         if (isLandNotOk && ctx.SampleAirEnemy == nullptr) {
-            continue;
+            return;
         }
 
         if (IsMissionBlockedForAuto(pUnit->CurrentMission)) {
-            continue;
+            return;
         }
 
         const uint32_t uid = static_cast<uint32_t>(pUnit->UniqueID);
         if (FireControlState::IsUnderManualOverride(uid, currentFrame)) {
             ++summary.SkippedManualCount;
-            continue;
+            return;
         }
 
-        // Indefinitely yield if player force-attacked a friendly/neutral object or ground cell (Ctrl+Click)
+        // Yield indefinitely if player force-attacked a friendly/neutral/ground target (Ctrl+Click)
+        // OR if player right-clicked a specific hostile target and the unit is still executing Mission::Attack on it.
         if (pUnit->Target != nullptr) {
             auto* pCurTgtTech = abstract_cast<TechnoClass*>(pUnit->Target);
             if (!pCurTgtTech || !IsHostileToPlayer(pCurTgtTech, pPlayer)) {
                 ++summary.SkippedManualCount;
-                continue;
+                return;
+            }
+            if (pUnit->CurrentMission == Mission::Attack &&
+                FireControlState::IsManualTargetLocked(uid, static_cast<uint32_t>(pCurTgtTech->UniqueID), currentFrame)) {
+                ++summary.SkippedManualCount;
+                return;
             }
         }
 
@@ -361,7 +409,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         bool isMoving = false;
         if (auto* pFoot = abstract_cast<FootClass*>(pUnit)) {
             if (pFoot->PlanningPathIdx != -1) {
-                continue;
+                return;
             }
             // Engine quirk (unit.cpp:3813 & jumpjet.cpp:409,816): BalloonHover JumpJets (CRYO, SCHP, ZEP, SENT)
             // enter HOVERING state without clearing FootClass::Destination when holding a target; UnitClass::Can_Fire
@@ -373,11 +421,11 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             }
             if (isMoving) {
                 if (!pType->OpportunityFire) {
-                    continue;
+                    return;
                 }
                 if (auto* pUnitType = abstract_cast<UnitTypeClass*>(pType)) {
                     if (pUnitType->DeployToFire) {
-                        continue;
+                        return;
                     }
                 }
                 ++summary.MovingFireCount;
@@ -403,7 +451,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                 // Fixed-slot MC (YURI/YURIPR/YURIX/YAPSYT): strictly mirror vanilla CannotControlAnyMore().
                 // Never auto-switch when slots are full so captured units pulled back to base never betray the player!
                 if (curCtrlNodes >= maxCtrlNodes) {
-                    continue;
+                    return;
                 }
             } else {
                 // Infinite MC (MIND - user-approved Option B):
@@ -418,7 +466,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                     if (pUnit->Target != nullptr) {
                         OrderDispatcher::CeaseFireSilent(pUnit);
                     }
-                    continue;
+                    return;
                 }
             }
             activeChannel = ChannelBits::MindControl;
@@ -427,7 +475,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         } else if (prof.PreferControlChannel) {
             activeChannel = ChannelBits::Control;
         } else if (!prof.HasDirectDamage && !prof.IsOpenTopped && !prof.IsGunner) {
-            continue;
+            return;
         }
 
         TechnoClass* pCurTgt = pUnit->Target ? abstract_cast<TechnoClass*>(pUnit->Target) : nullptr;
@@ -443,28 +491,44 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         const double effFp = ComputeEffFirepower(pUnit, pRules);
         FriendSnap& f = ctx.Friends[ctx.FriendCount];
         f = FriendSnap{};
-        f.Ptr                   = pUnit;
-        f.Type                  = pType;
-        f.Profile               = &prof;
-        f.Coord                 = pUnit->GetCoords();
-        f.UniqueId              = uid;
-        f.FacingRaw             = pUnit->PrimaryFacing.Current().Raw;
-        f.CurEnemyIdx           = static_cast<int16_t>(curEnemyIdx);
-        f.RearmLeft             = static_cast<int16_t>(pUnit->RearmTimer.GetTimeLeft());
-        f.AirRangeBonus         = pType->AirRangeBonus;
-        f.EffFirepowerMult      = effFp;
-        f.ActiveChannel         = activeChannel;
-        f.NavalTargeting        = static_cast<uint8_t>(pType->NavalTargeting);
-        f.CurControlNodes       = curCtrlNodes;
-        f.MaxControlNodes       = maxCtrlNodes;
-        f.SelfHealthRatio       = selfHpRatio;
-        f.InfiniteMindControl   = infMc;
-        f.IsInAir               = pUnit->IsInAir();
-        f.IsMoving              = isMoving;
-        f.HasTurret             = pUnit->HasTurret();
-        f.IsGattling            = pType->IsGattling;
+        f.Ptr                     = pUnit;
+        f.Type                    = pType;
+        f.Coord                   = pUnit->GetCoords();
+        f.UniqueId                = uid;
+        f.FacingRaw               = pUnit->PrimaryFacing.Current().Raw;
+        f.CurEnemyIdx             = static_cast<int16_t>(curEnemyIdx);
+        f.RearmLeft               = static_cast<int16_t>(pUnit->RearmTimer.GetTimeLeft());
+        f.AirRangeBonus           = pType->AirRangeBonus;
+        f.EffFirepowerMult        = effFp;
+        f.ActiveChannel           = activeChannel;
+        f.NavalTargeting          = static_cast<uint8_t>(pType->NavalTargeting);
+        f.ProfileControlMask      = prof.ControlEffectMask;
+        f.CurControlNodes         = curCtrlNodes;
+        f.MaxControlNodes         = maxCtrlNodes;
+        f.SelfHealthRatio         = selfHpRatio;
+        f.InfiniteMindControl     = infMc;
+        f.IsTurretlessSlowTurn    = prof.IsTurretlessSlowTurn;
+        f.HasEmpEffect            = prof.HasEmpEffect;
+        f.HasCurrentTarget        = (pUnit->Target != nullptr);
+        f.IsInAir                 = pUnit->IsInAir();
+        f.IsMoving                = isMoving;
+        f.HasTurret               = pUnit->HasTurret();
+        f.IsGattling              = pType->IsGattling;
         f.PreferSecondaryOnGround = (pType->LandTargeting == LandTargetingType::Land_Secondary);
-        f.CurTargetInvuln       = curTargetInvuln;
+        f.CurTargetInvuln         = curTargetInvuln;
+
+        if (!f.IsInAir) {
+            if (CellClass* pCell = pUnit->GetCell()) {
+                const int lvl = static_cast<int>(pCell->Level) + (pUnit->OnBridge ? CellClass::BridgeLevels : 0);
+                f.CellLevel = static_cast<int8_t>(std::clamp(lvl, 0, kElevLutSize - 1));
+            }
+        }
+
+        // Resolve cross-cycle cliff/wall LOS block memory for this shooter (O(1) per shooter, zero Step 3 hash lookup)
+        ctx.ResolveLosBlockedForShooter(uid, f.Coord, currentFrame, f.LosBlockedEnemyIdx);
+        if (curEnemyIdx >= 0 && f.IsEnemyLosMemoBlocked(curEnemyIdx)) {
+            f.CurTargetLosBlocked = true;
+        }
 
         if (rtti == AbstractType::Infantry) {
             f.IsInfantryFiring = static_cast<InfantryClass*>(pUnit)->IsFiring;
@@ -486,14 +550,18 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             f.Weapons[f.WeaponCount++] = rw;
 
             int32_t queryRadius = rw.EffMaxRange + f.ExtraRangeBonusLeptons;
-            if (rw.CanAG && !rw.IsArcing) {
-                queryRadius += kBuildingQueryPadLeptons;
+            if (rw.CanAG && !rw.IsArcing && ctx.MaxBuildingRangeBonus > 0) {
+                queryRadius += ctx.MaxBuildingRangeBonus;
             }
             if (rw.CanAA && hasAnyAirEnemy && f.AirRangeBonus > 0) {
                 queryRadius += f.AirRangeBonus;
             }
-            if (rw.SubjectToElevation && !f.IsInAir && f.Coord.Z > 0 && ctx.RangeParams.MaxElevBonusLeptons > 0) {
-                queryRadius += ctx.RangeParams.MaxElevBonusLeptons;
+            if (rw.SubjectToElevation && !f.IsInAir && ctx.LowestGroundZ < f.Coord.Z) {
+                const int32_t drop = f.Coord.Z - ctx.LowestGroundZ;
+                const int32_t lvlDiff = std::clamp((drop / kLevelLeptonHeight) + 1, 1, kElevLutSize - 1);
+                queryRadius += rw.IsArcing
+                    ? ctx.RangeParams.ElevBonusArcing[lvlDiff]
+                    : ctx.RangeParams.ElevBonusDirect[lvlDiff];
             }
             if (queryRadius > f.MaxQueryRadius) {
                 f.MaxQueryRadius = queryRadius;
@@ -569,7 +637,8 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                     ? pSlot0->WeaponType
                     : prof.ControlWeapon;
                 if (pWpn) {
-                    addSpecialWeapon(pWpn, pWpn, 0);
+                    const int8_t tempSlot = (pSlot0 && pSlot0->WeaponType == pWpn) ? 0 : prof.ControlWeaponIdx;
+                    addSpecialWeapon(pWpn, pWpn, tempSlot);
                 }
             }
         } else if (activeChannel == ChannelBits::Control) {
@@ -642,10 +711,12 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             }
         } else if (rtti == AbstractType::Infantry && pType->DeployFire) {
             TechnoClass* pProbeTgt = pCurTgt ? pCurTgt : (ctx.SampleGroundEnemy ? ctx.SampleGroundEnemy : ctx.SampleAirEnemy);
-            const int wIdx = pUnit->SelectWeapon(pProbeTgt);
-            if (wIdx >= 0) {
-                if (WeaponStruct* pSlot = pUnit->GetWeapon(wIdx)) {
-                    addDirectWeapon(pSlot->WeaponType, pSlot->WeaponType, static_cast<int8_t>(wIdx));
+            if (pProbeTgt) {
+                const int wIdx = pUnit->SelectWeapon(pProbeTgt);
+                if (wIdx >= 0) {
+                    if (WeaponStruct* pSlot = pUnit->GetWeapon(wIdx)) {
+                        addDirectWeapon(pSlot->WeaponType, pSlot->WeaponType, static_cast<int8_t>(wIdx));
+                    }
                 }
             }
         } else if (rtti == AbstractType::Unit && pType->DeployFire && static_cast<UnitClass*>(pUnit)->Deployed) {
@@ -731,6 +802,9 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                 const AresTechnoExtInfo passExt = AresInterop::ReadTechnoExt(pBestPass);
                 const bool passLandNotOk = (pBestPassType->LandTargeting == LandTargetingType::Land_Not_OK);
                 addDirectWeaponFor(pBestPassWpn, pBestPassWpn, bestPassSlot, pBestPass, pBestPassType, passFp, passLandNotOk, passExt);
+                if (f.WeaponCount > 0) {
+                    f.UsesPassengerWeapon = true;
+                }
             }
         }
 
@@ -738,7 +812,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             if (curTargetInvuln) {
                 OrderDispatcher::CeaseFireSilent(pUnit);
             }
-            continue;
+            return;
         }
 
         const int readyWindow = std::max(15, std::min(24, static_cast<int>(minEffRof * 0.25)));
@@ -768,13 +842,27 @@ ShooterBuildSummary BuildFriendShootersAndSort(
 
         ctx.FriendOrder[ctx.FriendCount] = static_cast<int16_t>(ctx.FriendCount);
         ++ctx.FriendCount;
+    };
+
+    if (mode == FireControlMode::SelectedOnly) {
+        const auto& selected = ObjectClass::CurrentObjects;
+        for (int i = 0; i < selected.Count && ctx.FriendCount < kMaxFriends; ++i) {
+            if (auto* pUnit = abstract_cast<TechnoClass*>(selected.Items[i])) {
+                processUnit(pUnit);
+            }
+        }
+    } else {
+        const auto& technos = TechnoClass::Array;
+        for (int i = 0; i < technos.Count && ctx.FriendCount < kMaxFriends; ++i) {
+            processUnit(technos.Items[i]);
+        }
     }
 
     // Priority Sort (aligned with docs/03-algorithm-design.md §3):
     //   1. HardLocked first (reserve active Gattling / Temporal targets)
     //   2. Special Utility Channels (MindControl > Control > Temporal) BEFORE Direct
     //   3. ReadySoon BEFORE Cooling
-    //   4. Within each tier, descending by PeakShotDmg
+    //   4. Within each tier, descending by PeakShotDmg, deterministic tie-break by UniqueId
     std::sort(ctx.FriendOrder, ctx.FriendOrder + ctx.FriendCount, [&](int16_t a, int16_t b) {
         const FriendSnap& fa = ctx.Friends[a];
         const FriendSnap& fb = ctx.Friends[b];
@@ -789,7 +877,10 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         if (fa.IsReadySoon != fb.IsReadySoon) {
             return fa.IsReadySoon > fb.IsReadySoon;
         }
-        return fa.PeakShotDmg > fb.PeakShotDmg;
+        if (fa.PeakShotDmg != fb.PeakShotDmg) {
+            return fa.PeakShotDmg > fb.PeakShotDmg;
+        }
+        return fa.UniqueId < fb.UniqueId;
     });
 
     return summary;

@@ -13,6 +13,7 @@
 
 #include <CaptureManagerClass.h>
 #include <HouseClass.h>
+#include <ObjectClass.h>
 #include <RulesClass.h>
 #include <SessionClass.h>
 #include <TechnoClass.h>
@@ -56,6 +57,19 @@ bool IsFireErrorHardBlocked(FireError fe) noexcept {
     return fe == FireError::RANGE || fe == FireError::ILLEGAL || fe == FireError::CANT;
 }
 
+// Maps an engine SelectWeapon slot back to f.Weapons[0..WeaponCount-1], preserving passenger proxy semantics.
+int8_t ResolveNativeWeaponIndex(const FriendSnap& f, int nativeSlot) noexcept {
+    if (f.UsesPassengerWeapon) {
+        return (f.WeaponCount > 0) ? 0 : -1;
+    }
+    for (uint8_t i = 0; i < f.WeaponCount; ++i) {
+        if (f.Weapons[i].SlotIdx == nativeSlot) {
+            return static_cast<int8_t>(i);
+        }
+    }
+    return -1;
+}
+
 // Single-target native Step 4 safety verification for special channels (never called inside Step 3!)
 bool VerifySpecialChannelNativeGate(const FriendSnap& f, TechnoClass* pCand) noexcept {
     if (!pCand) {
@@ -68,6 +82,17 @@ bool VerifySpecialChannelNativeGate(const FriendSnap& f, TechnoClass* pCand) noe
         return !f.Ptr->TemporalImUsing || f.Ptr->TemporalImUsing->CanWarpTarget(pCand);
     }
     return true;
+}
+
+int LatencyHistBucket(double us) noexcept {
+    if (us < 50.0)   return 0;
+    if (us < 100.0)  return 1;
+    if (us < 200.0)  return 2;
+    if (us < 400.0)  return 3;
+    if (us < 800.0)  return 4;
+    if (us < 1600.0) return 5;
+    if (us < 3200.0) return 6;
+    return 7;
 }
 
 } // namespace
@@ -85,6 +110,17 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
     }
     const FireControlMode mode = FireControlState::GetMode();
     if (mode == FireControlMode::Off) {
+        return;
+    }
+
+    // SelectedOnly empty-selection fast early exit (keeps HUD fresh & avoids scanning battlefield when idle)
+    if (mode == FireControlMode::SelectedOnly && ObjectClass::CurrentObjects.Count == 0) {
+        auto& st = FireControlState::Stats();
+        st.LastCycleFrame = currentFrame;
+        st.LastCycleManaged = 0;
+        st.LastCycleMovingFire = 0;
+        st.LastCycleSkippedManual = 0;
+        st.LastCycleUs = 0.0;
         return;
     }
 
@@ -113,17 +149,38 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
     }
     g_lastSolveFrame = currentFrame;
 
-    // High-load stale entry compaction (O(1) scalar skip under normal load)
-    FireControlState::MaybePruneStaleEntries(currentFrame);
-
+    // Include state-table compaction inside QPC measurement so periodic maintenance spikes are observable
     LARGE_INTEGER t0{}, t1{};
     QueryPerformanceCounter(&t0);
+
+    FireControlState::MaybePruneStaleEntries(currentFrame);
 
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
     RulesClass* pRules = RulesClass::Instance;
 
     // Step 0 & Step 1: Battlefield snapshot, in-flight bullet ledger, enemy tiering & AllocHp init
     BuildBattlefieldSnapshot(g_ctx, pPlayer, pRules);
+
+    // No visible non-invulnerable enemies: early exit (1-frame Guard already handled invulnerable shells above)
+    if (g_ctx.EnemyCount == 0) {
+        QueryPerformanceCounter(&t1);
+        auto& st = FireControlState::Stats();
+        st.LastCycleFrame = currentFrame;
+        st.LastCycleManaged = 0;
+        st.LastCycleMovingFire = 0;
+        st.LastCycleSkippedManual = 0;
+        if (g_qpcFreq.QuadPart > 0) {
+            const double cycleUs =
+                static_cast<double>(t1.QuadPart - t0.QuadPart) * 1e6 / static_cast<double>(g_qpcFreq.QuadPart);
+            st.LastCycleUs = cycleUs;
+            ++st.TotalSolveCycles;
+            st.TotalSolveUs += cycleUs;
+            if (cycleUs > st.MaxSolveUs) {
+                st.MaxSolveUs = cycleUs;
+            }
+        }
+        return;
+    }
 
     // Step 2: Shooter filtering, channel routing, weapon pre-resolution, HardLock & priority sort
     const ShooterBuildSummary buildSummary =
@@ -132,8 +189,12 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
     // Step 3 & Step 4: Pure-data scoring (Direct + Special Channels), budgeted LOS + fallback & silent dispatch
     int retargetsThisCycle = 0;
     int losChecksThisCycle = 0;
+    int lazyLosChecksThisCycle = 0;
+    int engineProbesThisCycle = 0;
+    bool budgetHitThisCycle = false;
     uint32_t cycleLosChecks = 0;
     uint32_t cycleLosBlocked = 0;
+    uint32_t cycleLosMemoSkips = 0;
     uint32_t cycleSpecialOrders = 0;
     const uint32_t staggerBucket = static_cast<uint32_t>(currentFrame >> 2) % 3u;
 
@@ -143,41 +204,51 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         const bool isDirect = (f.ActiveChannel == ChannelBits::Direct);
 
         // Hard-locked units keep their target and reserve their volley / control slot
+        // (except severe friendly fire against low-value fodder on an AOE charge weapon).
         if (f.HardLocked) {
             if (curIdx >= 0) {
                 if (isDirect) {
                     double s = 0.0, dmg = 0.0;
                     int8_t wi = 0;
                     if (ScoreFriendVsEnemyBase(g_ctx, f, g_ctx.Enemies[curIdx], false, s, dmg, wi)) {
-                        DeductEnemyAllocHp(g_ctx.Enemies[curIdx], dmg);
-                        if (f.Weapons[wi].IsAoe) {
-                            DeductAoeSplashAllocHp(g_ctx, f.Weapons[wi], curIdx);
+                        if (IsSevereAoeFriendlyFire(g_ctx, f, curIdx, wi, s)) {
+                            OrderDispatcher::CeaseFireSilent(f.Ptr);
+                        } else {
+                            DeductEnemyAllocHp(g_ctx.Enemies[curIdx], dmg);
+                            if (f.Weapons[wi].IsAoe) {
+                                DeductAoeSplashAllocHp(g_ctx, f.Weapons[wi], curIdx);
+                            }
                         }
                     }
                 } else {
-                    const EnemySnap& curE = g_ctx.Enemies[curIdx];
-                    int8_t lockWi = 0;
-                    if (f.WeaponCount == 2 && (curE.IsInAir ? f.Weapons[1].CanAA : (!f.Weapons[0].CanAG && f.Weapons[1].CanAG))) {
-                        lockWi = 1;
-                    }
-                    CommitSpecialChannelTarget(g_ctx, f, curIdx, lockWi);
+                    CachedVerses tmpCv{};
+                    bool tmpHaveCv = false;
+                    const int8_t lockWi = (f.ActiveChannel == ChannelBits::Control)
+                        ? PredictDualWeaponIndex(f, g_ctx.Enemies[curIdx], tmpCv, tmpHaveCv)
+                        : 0;
+                    CommitSpecialChannelTarget(g_ctx, f, curIdx, (lockWi >= 0) ? lockWi : 0);
                 }
             }
             continue;
         }
 
         // Staggered lazy LOS probe on current target to break cliff/wall firing deadlocks
-        if (curIdx >= 0 && f.NeedsObstacleFallback && f.RearmLeft == 0 && !f.IsMoving &&
+        if (curIdx >= 0 && f.NeedsObstacleFallback && f.RearmLeft == 0 && !f.IsMoving && !f.CurTargetLosBlocked &&
+            lazyLosChecksThisCycle < solver_cfg::kMaxLazyLosChecksPerCycle &&
             losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
+            engineProbesThisCycle < solver_cfg::kMaxEngineProbesPerCycle &&
             ((f.UniqueId & 0xFFu) % 3u) == staggerBucket) {
-            TechnoClass* pCurPtr = g_ctx.Enemies[curIdx].Ptr;
-            const int curWpnIdx = f.Ptr->SelectWeapon(pCurPtr);
-            const FireError curFe = f.Ptr->GetFireError(pCurPtr, curWpnIdx, true);
+            const EnemySnap& curE = g_ctx.Enemies[curIdx];
+            const int curWpnIdx = f.Ptr->SelectWeapon(curE.Ptr);
+            const FireError curFe = f.Ptr->GetFireError(curE.Ptr, curWpnIdx, true);
+            ++lazyLosChecksThisCycle;
             ++losChecksThisCycle;
+            ++engineProbesThisCycle;
             ++cycleLosChecks;
             if (IsFireErrorHardBlocked(curFe)) {
                 f.CurTargetLosBlocked = true;
                 ++cycleLosBlocked;
+                g_ctx.RecordLosBlocked(f.UniqueId, f.Coord, curE.UniqueId, curE.Coord, currentFrame);
             }
         }
 
@@ -185,9 +256,10 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         const TargetChoiceResult choice = isDirect
             ? SelectBestTargetForFriend(g_ctx, f, inAutoCooldown)
             : SelectBestTargetForSpecialChannel(g_ctx, f, inAutoCooldown);
+        cycleLosMemoSkips += choice.LosMemoSkips;
 
         if (choice.CandCount == 0) {
-            if (f.CurTargetInvuln || choice.ShouldCeaseSevereAoeFf || choice.ShouldCeaseSpecialGuard || f.CurTargetLosBlocked) {
+            if (f.CurTargetInvuln || choice.MustClearCurrent || f.CurTargetLosBlocked) {
                 OrderDispatcher::CeaseFireSilent(f.Ptr);
             } else if (!choice.CurTargetInvalid && curIdx >= 0) {
                 if (isDirect && choice.CurShotDmg > 0.0 && f.IsReadySoon) {
@@ -202,41 +274,119 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
             continue;
         }
 
-        // Step 4: Budgeted GetFireError(..., true) verification with Top-3 fallback + silent dispatch
+        // Step 4: Budgeted GetFireError(..., true) + REARM-piercing IsCloseEnough verification with Top-3 fallback
         int committedIdx = -1;
         double committedDmg = 0.0;
         int8_t committedWpnIdx = 0;
 
-        if (choice.Cands[0].EnemyIdx == curIdx && !f.CurTargetLosBlocked) {
+        if (choice.Cands[0].EnemyIdx == curIdx && !f.CurTargetLosBlocked && !choice.MustClearCurrent) {
             committedIdx = curIdx;
             committedDmg = choice.Cands[0].ShotDmg;
             committedWpnIdx = choice.Cands[0].WeaponIdx;
         } else {
             bool dispatched = false;
+            int unitHeavyLosUsed = 0;
             if (retargetsThisCycle < OrderDispatcher::kMaxOrdersPerFrame) {
                 for (int ci = 0; ci < choice.CandCount; ++ci) {
                     const TargetCand& cand = choice.Cands[ci];
-                    if (cand.EnemyIdx == curIdx && !f.CurTargetLosBlocked) {
+                    // Always allow keeping a valid current target with zero engine calls
+                    if (cand.EnemyIdx == curIdx && !f.CurTargetLosBlocked && !choice.MustClearCurrent) {
                         committedIdx = curIdx;
                         committedDmg = cand.ShotDmg;
                         committedWpnIdx = cand.WeaponIdx;
                         dispatched = true;
                         break;
                     }
-                    TechnoClass* pCandPtr = g_ctx.Enemies[cand.EnemyIdx].Ptr;
-                    if (!isDirect && !VerifySpecialChannelNativeGate(f, pCandPtr)) {
-                        continue;
-                    }
-                    const bool heavyLos = f.Weapons[cand.WeaponIdx].SubjectToObstacles;
-                    if (heavyLos && losChecksThisCycle >= solver_cfg::kMaxLosChecksPerCycle) {
+
+                    if (engineProbesThisCycle >= solver_cfg::kMaxEngineProbesPerCycle) {
+                        budgetHitThisCycle = true;
                         break;
                     }
-                    const int wIdx = f.Ptr->SelectWeapon(pCandPtr);
-                    const FireError fe = f.Ptr->GetFireError(pCandPtr, wIdx, true);
-                    if (heavyLos) {
+
+                    const bool predHeavyLos = f.Weapons[cand.WeaponIdx].SubjectToObstacles;
+                    if (predHeavyLos) {
+                        const bool heavyExhausted = (losChecksThisCycle >= solver_cfg::kMaxLosChecksPerCycle);
+                        const bool unitFairCap =
+                            (losChecksThisCycle >= (solver_cfg::kMaxLosChecksPerCycle / 2)) &&
+                            (unitHeavyLosUsed >= 1);
+                        if (heavyExhausted || unitFairCap) {
+                            budgetHitThisCycle = true;
+                            continue; // Continue so subsequent non-obstacle candidates or current target can still pass
+                        }
+                    }
+
+                    const EnemySnap& candE = g_ctx.Enemies[cand.EnemyIdx];
+                    TechnoClass* pCandPtr = candE.Ptr;
+                    if (!isDirect) {
+                        ++engineProbesThisCycle;
+                        if (!VerifySpecialChannelNativeGate(f, pCandPtr)) {
+                            continue;
+                        }
+                    }
+
+                    const int nativeSlot = f.Ptr->SelectWeapon(pCandPtr);
+                    const int8_t actualWi = ResolveNativeWeaponIndex(f, nativeSlot);
+                    if (actualWi < 0) {
+                        continue;
+                    }
+
+                    double effShotDmg = cand.ShotDmg;
+                    if (actualWi != cand.WeaponIdx) {
+                        double reScore = -1.0;
+                        bool reValid = false;
+                        if (isDirect) {
+                            reValid = ReevaluateDirectCandidateForWeapon(
+                                g_ctx, f, cand.EnemyIdx, actualWi, candE.AlreadyLethal, reScore, effShotDmg);
+                        } else {
+                            reValid = ReevaluateSpecialCandidateForWeapon(
+                                g_ctx, f, cand.EnemyIdx, actualWi, reScore);
+                        }
+                        if (!reValid) {
+                            continue;
+                        }
+                        if (!choice.CurTargetInvalid && curIdx >= 0 && reScore < choice.CurScore) {
+                            continue;
+                        }
+                    }
+
+                    const bool actualHeavyLos = f.Weapons[actualWi].SubjectToObstacles;
+                    if (actualHeavyLos) {
+                        const bool heavyExhausted = (losChecksThisCycle >= solver_cfg::kMaxLosChecksPerCycle);
+                        const bool unitFairCap =
+                            (losChecksThisCycle >= (solver_cfg::kMaxLosChecksPerCycle / 2)) &&
+                            (unitHeavyLosUsed >= 1);
+                        if (heavyExhausted || unitFairCap) {
+                            budgetHitThisCycle = true;
+                            continue;
+                        }
+                    }
+
+                    FireError fe = f.Ptr->GetFireError(pCandPtr, nativeSlot, true);
+                    ++engineProbesThisCycle;
+                    if (actualHeavyLos) {
                         ++losChecksThisCycle;
                         ++cycleLosChecks;
+                        ++unitHeavyLosUsed;
                     }
+
+                    // Engine fact (techno.cpp:3069): Can_Fire returns REARM/BUSY BEFORE In_Range & cliff LOS raycast!
+                    // For obstacle-sensitive weapons in cooldown, pierce REARM/BUSY with native IsCloseEnough()
+                    // (which invokes In_Range + FindFirstImpenetrableObstacle directly without REARM short-circuit).
+                    if (actualHeavyLos &&
+                        (fe == FireError::REARM || fe == FireError::BUSY) &&
+                        !f.UsesPassengerWeapon &&
+                        losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
+                        engineProbesThisCycle < solver_cfg::kMaxEngineProbesPerCycle) {
+                        const bool inRangeAndLos = f.Ptr->IsCloseEnough(pCandPtr, nativeSlot);
+                        ++engineProbesThisCycle;
+                        ++losChecksThisCycle;
+                        ++cycleLosChecks;
+                        ++unitHeavyLosUsed;
+                        if (!inRangeAndLos) {
+                            fe = FireError::RANGE;
+                        }
+                    }
+
                     if (IsFireErrorAcceptable(fe, f.IsMoving)) {
                         if (OrderDispatcher::AssignTargetSilent(f.Ptr, pCandPtr, f.IsMoving)) {
                             FireControlState::RecordAutoRetarget(f.UniqueId, currentFrame);
@@ -245,19 +395,20 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
                                 ++cycleSpecialOrders;
                             }
                             committedIdx = cand.EnemyIdx;
-                            committedDmg = cand.ShotDmg;
-                            committedWpnIdx = cand.WeaponIdx;
+                            committedDmg = effShotDmg;
+                            committedWpnIdx = actualWi;
                             dispatched = true;
                             break;
                         }
-                    } else if (heavyLos && IsFireErrorHardBlocked(fe)) {
+                    } else if (actualHeavyLos && IsFireErrorHardBlocked(fe)) {
                         ++cycleLosBlocked;
+                        g_ctx.RecordLosBlocked(f.UniqueId, f.Coord, candE.UniqueId, candE.Coord, currentFrame);
                     }
                 }
             }
 
             if (!dispatched) {
-                if (f.CurTargetInvuln || f.CurTargetLosBlocked || choice.ShouldCeaseSpecialGuard) {
+                if (f.CurTargetInvuln || f.CurTargetLosBlocked || choice.MustClearCurrent) {
                     OrderDispatcher::CeaseFireSilent(f.Ptr);
                 } else if (!choice.CurTargetInvalid && curIdx >= 0) {
                     committedIdx = curIdx;
@@ -289,6 +440,11 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
     st.LastCycleSkippedManual = buildSummary.SkippedManualCount;
     st.TotalLosChecks += cycleLosChecks;
     st.TotalLosBlocked += cycleLosBlocked;
+    st.TotalEngineProbes += static_cast<uint32_t>(engineProbesThisCycle);
+    if (budgetHitThisCycle) {
+        ++st.EngineBudgetHitCycles;
+    }
+    st.TotalLosMemoSkips += cycleLosMemoSkips;
     st.TotalSpecialChannelOrders += cycleSpecialOrders;
     if (g_qpcFreq.QuadPart > 0) {
         const double cycleUs =
@@ -305,6 +461,7 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
             if (cycleUs > st.ActiveMaxSolveUs) {
                 st.ActiveMaxSolveUs = cycleUs;
             }
+            ++st.SolveHist[LatencyHistBucket(cycleUs)];
         }
     }
 }
