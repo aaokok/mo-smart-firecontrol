@@ -66,12 +66,13 @@
   - **智能火控（`Mode=2 ALL`）**：30 秒（`F=903`）完胜，终局残存 **`20 ABRM + 4 近满血 PROME`**（`\$39,600`，残存 **68.0%**，残存作战资产 **8.25×**）；
   - **性能**：单帧求解 **`20.3–91.7 μs`**（< 0.1 ms），`DamageMatrixCache` 命中率 **`99.9%`**，零崩溃无报错。（*当前阶段持续多场复测以排除偶然方差。*）
 
-### Step 4：MO 特色机制 V2（待多场复测后启动）
-- **核心任务**：
-  1. **Channel C（0 伤控制/EMP/破甲通道）** + `PendingControlMask` 防多人重复控制同一目标，及 0 伤蓄能武器（如 `PROME` Stage 0 `PrometheusCharge`）前瞻优化。
-  2. **Channel M（心控通道）**（`CaptureManager::CanCapture` + 反向血量偏好）与 **Channel T（超时空通道）**（`TemporalClass::CanWarpTarget` + 集火加速抹除）。
-  3. **Two-Stage Top-3 AOE 溅射评估 + 友伤惩罚**（`FriendlyFirePenaltyScale = 2.0`）。
-  4. **`AircraftClass` 空军支持**（弹药/返航管理）与外部配置 **`smart_fire_overrides.ini`**。
+### Step 4：MO 特色机制 V2 与三方审计加固（✅ Step 4A / 4B / 4B.1 已实机验收；Step 4C 整合基线已编译待实机回归）
+- **已完成交付**：
+  1. **Step 4A / 4B / 4B.1**（详见 [09](09-v2-audit-review-and-solver-refactor.md)、[10](10-step4b-v2-hardening-and-special-channels.md)）：`src/solver/` 模块拆解、`64×64` L1 空间网格、预算制地形 LOS 与高地射程、多态容器（`Gunner` / `OpenTopped` / 驻军建筑）、Two-Stage Top-5 AOE 溅射与友伤惩罚、以及特种三通道（Channel C / M / T，含 `CRYO` / `COON` / `MIND` 专项适配）；300+ 单位压测稳态 `104~151 μs`。
+  2. **Step 4C 三方审计择优整合**（详见 [11](11-v2-tri-audit-integration.md)）：基于 `ra2-decomp` / `Antares` / `rulesmo.ini.orig` 底层真值，完成 Tier 0 饱和、飞弹 `SpawnOwner` 保护、敞篷车全链路停火、AOE/MIND `MustClearCurrent` 解耦、1 帧 MIND 过载硬线、手动长程锁靶、双武器 Ares 3.0 真值对齐、每射手 2 槽 LOS 记忆 + `REARM` 穿透 `IsCloseEnough`、32 级高地 LUT 与轻量 `[SOLVER-JITTER]` 观测。
+- **既定边界与后续可选**：
+  - **`AircraftClass`**：51 种机场战机按既定产品决策维持原版逻辑，不新增专用分支（见 `10`）。
+  - **外部配置 `smart_fire_overrides.ini`**：保留为后续按需扩展项。
 
 ### Step 5（可选扩展）：局部战术微操 V3
 - **核心任务**：基于现有空间网格叠加威胁热力图，逐步按需开启残血后撤、长手装填期风筝（自动跳过 `IsSelfRootOnFire` 单位）、慢弹规避。

@@ -33,6 +33,7 @@
 | [08-code-review-and-fix-plan.md](docs/08-code-review-and-fix-plan.md) | Step 4A 外部代码审查问题清单与原始修复提案（实机复核纠偏与落地状态见 `09`） |
 | [09-v2-audit-review-and-solver-refactor.md](docs/09-v2-audit-review-and-solver-refactor.md) | `fix/v2-core-audit` 实机与性能复核结论、已合入零风险项、`src/solver/` 模块拆解基线与后续待讨论专题 |
 | [10-step4b-v2-hardening-and-special-channels.md](docs/10-step4b-v2-hardening-and-special-channels.md) | Step 4B / 4B.1 落地与 300+ 单位压测记录：V2 底座加固（预算制 LOS、高地射程、`64×64` 网格、多态容器）与特种三通道（Channel C / M / T，含 `CRYO` / `COON` 专项适配） |
+| [11-v2-tri-audit-integration.md](docs/11-v2-tri-audit-integration.md) | Step 4C 三方静态审计交叉核验与择优整合记录：底层引擎真值实查、确定性 Bug 与状态机闭环修复（A1~A10）、跨周期 LOS 防抖与轻量优化（B1~B5）及回归清单 |
 | [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
 
 ---
@@ -43,7 +44,7 @@
 mo-smart-firecontrol/
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 构建配置
-├── docs/                           # 按主题拆分的独立设计、核验、压测与重构记录文档（01~10）
+├── docs/                           # 按主题拆分的独立设计、核验、压测与重构记录文档（01~11）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
