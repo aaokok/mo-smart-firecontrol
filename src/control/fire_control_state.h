@@ -26,6 +26,9 @@ struct SolverRuntimeStats {
     uint32_t TotalCeaseFireBreaks = 0;
     uint32_t TotalLosChecks = 0;
     uint32_t TotalLosBlocked = 0;
+    uint32_t TotalEngineProbes = 0;
+    uint32_t EngineBudgetHitCycles = 0;
+    uint32_t TotalLosMemoSkips = 0;
     uint32_t TotalSpecialChannelOrders = 0;
 
     int32_t LastCycleFrame = -1;
@@ -40,6 +43,8 @@ struct SolverRuntimeStats {
     uint32_t ActiveSolveCycles = 0;
     double ActiveSolveUs = 0.0;
     double ActiveMaxSolveUs = 0.0;
+    // Active solve latency histogram buckets (us): <50, <100, <200, <400, <800, <1600, <3200, >=3200
+    uint32_t SolveHist[8]{};
 
     uint32_t GuardTicks = 0;
     double TotalGuardUs = 0.0;
@@ -67,9 +72,11 @@ public:
     static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    static void ClearManualOverrideOnActiveOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
 
     // Query override / cooldown state for a unit.
     static bool IsUnderManualOverride(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    static bool IsManualTargetLocked(uint32_t uniqueId, uint32_t currentTargetUniqueId, int32_t currentFrame) noexcept;
     static bool IsInAutoRetargetCooldown(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static void RecordAutoRetarget(uint32_t uniqueId, int32_t currentFrame) noexcept;
 
@@ -84,6 +91,7 @@ private:
     static constexpr uint32_t kTableMask = kTableSize - 1;
 
     static UnitControlEntry* FindOrInsert(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    static UnitControlEntry* FindMutable(uint32_t uniqueId) noexcept;
     static const UnitControlEntry* Find(uint32_t uniqueId) noexcept;
 };
 

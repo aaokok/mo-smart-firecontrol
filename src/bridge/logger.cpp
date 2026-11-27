@@ -36,7 +36,7 @@ void Logger::Init(const char* filename) {
             GetLocalTime(&st);
             std::fprintf(g_logFile,
                 "\n============================================================\n"
-                " SmartFireControl Runtime Log (Step 4A V2 Core)\n"
+                " SmartFireControl Runtime Log (Step 4C V2)\n"
                 " Started: %04u-%02u-%02u %02u:%02u:%02u.%03u (PID=%lu)\n"
                 "============================================================\n",
                 st.wYear, st.wMonth, st.wDay,

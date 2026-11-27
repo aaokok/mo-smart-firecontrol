@@ -81,13 +81,13 @@ const wchar_t* FireControlState::GetModeDisplayName(FireControlMode mode) noexce
     }
 }
 
-const UnitControlEntry* FireControlState::Find(uint32_t uniqueId) noexcept {
+UnitControlEntry* FireControlState::FindMutable(uint32_t uniqueId) noexcept {
     if (uniqueId == 0) {
         return nullptr;
     }
     uint32_t idx = HashUniqueId(uniqueId) & kTableMask;
     for (uint32_t probe = 0; probe < kProbeLimit; ++probe) {
-        const auto& e = g_entries[idx];
+        auto& e = g_entries[idx];
         if (e.UniqueId == uniqueId) {
             return &e;
         }
@@ -99,13 +99,21 @@ const UnitControlEntry* FireControlState::Find(uint32_t uniqueId) noexcept {
     return nullptr;
 }
 
+const UnitControlEntry* FireControlState::Find(uint32_t uniqueId) noexcept {
+    return FindMutable(uniqueId);
+}
+
 UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t currentFrame) noexcept {
     if (uniqueId == 0) {
         return nullptr;
     }
     uint32_t idx = HashUniqueId(uniqueId) & kTableMask;
+    constexpr uint32_t kInvalidSlot = ~0u;
+    uint32_t firstExpiredIdx = kInvalidSlot;
     uint32_t oldestIdx = idx;
     int32_t oldestFrame = 0x7FFFFFFF;
+    uint32_t oldestNonManualIdx = kInvalidSlot;
+    int32_t oldestNonManualFrame = 0x7FFFFFFF;
 
     for (uint32_t probe = 0; probe < kProbeLimit; ++probe) {
         auto& e = g_entries[idx];
@@ -114,21 +122,42 @@ UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t curr
             return &e;
         }
         if (e.UniqueId == 0) {
+            if (firstExpiredIdx != kInvalidSlot) {
+                auto& reused = g_entries[firstExpiredIdx];
+                reused = UnitControlEntry{};
+                reused.UniqueId = uniqueId;
+                reused.LastTouchedFrame = currentFrame;
+                return &reused;
+            }
             e = UnitControlEntry{};
             e.UniqueId = uniqueId;
             e.LastTouchedFrame = currentFrame;
             ++g_activeCount;
             return &e;
         }
+        if (firstExpiredIdx == kInvalidSlot && IsEntryExpired(e, currentFrame)) {
+            firstExpiredIdx = idx;
+        }
         if (e.LastTouchedFrame < oldestFrame) {
             oldestFrame = e.LastTouchedFrame;
             oldestIdx = idx;
         }
+        const bool manualActive =
+            (currentFrame < e.ManualAttackUntilFrame) ||
+            (currentFrame < e.ManualHoldUntilFrame) ||
+            (e.ManualTargetUniqueId != 0 && (currentFrame - e.LastTouchedFrame) < kEntryStaleAge);
+        if (!manualActive && e.LastTouchedFrame < oldestNonManualFrame) {
+            oldestNonManualFrame = e.LastTouchedFrame;
+            oldestNonManualIdx = idx;
+        }
         idx = (idx + 1) & kTableMask;
     }
 
-    // Evict stalest entry in probe window (zero heap allocation, bounded O(1))
-    auto& evicted = g_entries[oldestIdx];
+    // Evict expired slot first, else stalest non-manual slot, else stalest overall (zero heap alloc, bounded O(1))
+    const uint32_t evictIdx = (firstExpiredIdx != kInvalidSlot)
+        ? firstExpiredIdx
+        : ((oldestNonManualIdx != kInvalidSlot) ? oldestNonManualIdx : oldestIdx);
+    auto& evicted = g_entries[evictIdx];
     evicted = UnitControlEntry{};
     evicted.UniqueId = uniqueId;
     evicted.LastTouchedFrame = currentFrame;
@@ -141,6 +170,7 @@ void FireControlState::RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame
         if (until > e->ManualAttackUntilFrame) {
             e->ManualAttackUntilFrame = until;
         }
+        e->ManualHoldUntilFrame = -1;
         e->ManualTargetUniqueId = targetUniqueId;
     }
 }
@@ -151,6 +181,7 @@ void FireControlState::RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) 
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
+        e->ManualAttackUntilFrame = -1;
         e->ManualTargetUniqueId = 0;
     }
 }
@@ -173,7 +204,17 @@ void FireControlState::RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentF
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
+        e->ManualAttackUntilFrame = -1;
         e->ManualTargetUniqueId = 0;
+    }
+}
+
+void FireControlState::ClearManualOverrideOnActiveOrder(uint32_t uniqueId, int32_t currentFrame) noexcept {
+    if (auto* e = FindMutable(uniqueId)) {
+        e->ManualAttackUntilFrame = -1;
+        e->ManualHoldUntilFrame = -1;
+        e->ManualTargetUniqueId = 0;
+        e->LastTouchedFrame = currentFrame;
     }
 }
 
@@ -183,6 +224,21 @@ bool FireControlState::IsUnderManualOverride(uint32_t uniqueId, int32_t currentF
         return false;
     }
     return (currentFrame < e->ManualAttackUntilFrame) || (currentFrame < e->ManualHoldUntilFrame);
+}
+
+bool FireControlState::IsManualTargetLocked(
+    uint32_t uniqueId,
+    uint32_t currentTargetUniqueId,
+    int32_t currentFrame) noexcept {
+    if (uniqueId == 0 || currentTargetUniqueId == 0) {
+        return false;
+    }
+    auto* e = FindMutable(uniqueId);
+    if (!e || e->ManualTargetUniqueId == 0 || e->ManualTargetUniqueId != currentTargetUniqueId) {
+        return false;
+    }
+    e->LastTouchedFrame = currentFrame;
+    return true;
 }
 
 bool FireControlState::IsInAutoRetargetCooldown(uint32_t uniqueId, int32_t currentFrame) noexcept {

@@ -425,6 +425,12 @@ void DumpDetailedProbeSnapshot(const char* trigger) {
         st2.ActiveMaxSolveUs,
         guardAvgUs,
         st2.MaxGuardUs);
+    Logger::Log("  [SOLVER-JITTER] Probes=%u BudgetHit=%u LosMemoSkips=%u | Hist(<50,<100,<200,<400,<800,<1600,<3200,>=3200)=%u,%u,%u,%u,%u,%u,%u,%u",
+        st2.TotalEngineProbes,
+        st2.EngineBudgetHitCycles,
+        st2.TotalLosMemoSkips,
+        st2.SolveHist[0], st2.SolveHist[1], st2.SolveHist[2], st2.SolveHist[3],
+        st2.SolveHist[4], st2.SolveHist[5], st2.SolveHist[6], st2.SolveHist[7]);
 
     wchar_t msg[160]{};
     std::swprintf(msg, 160,
@@ -572,9 +578,19 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
                 }
             }
             sfc::FireControlState::RecordHumanAttack(uid, frame, targetUid);
+        } else {
+            sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
         }
         break;
     }
+    case Mission::Move:
+    case Mission::QMove:
+    case Mission::AttackMove:
+    case Mission::Guard:
+    case Mission::Area_Guard:
+    case Mission::Hunt:
+        sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
+        break;
     case Mission::Unload:
         sfc::FireControlState::RecordHumanDeploy(uid, frame);
         break;
@@ -633,6 +649,9 @@ DEFINE_HOOK(0x006FFE00, SFC_HookC2_Techno_ClickedEvent, 0x6) {
     case EventType::Idle:
         sfc::FireControlState::RecordHumanStop(uid, frame);
         break;
+    case EventType::Scatter:
+        sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
+        break;
     case EventType::Deploy:
         sfc::FireControlState::RecordHumanDeploy(uid, frame);
         break;
@@ -673,7 +692,7 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         sfc::AresInterop::RunVersesSelfTest();
         wchar_t initMsg[160]{};
         std::swprintf(initMsg, 160,
-            L"[智能火控 Step4B] 已激活 [%ls] | F7:显隐HUD  F8:切换模式  F9:抓日志",
+            L"[智能火控 Step4C] 已激活 [%ls] | F7:显隐HUD  F8:切换模式  F9:抓日志",
             sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
         MessageListClass::Instance.PrintMessage(initMsg, 180);
     }
@@ -739,7 +758,7 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     wchar_t line2[224]{};
 
     std::swprintf(line1, 224,
-        L"智能火控 Step4B [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(特:%u) 熔断:%u | %.1f us",
+        L"智能火控 Step4C [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(特:%u) 熔断:%u | %.1f us",
         sfc::FireControlState::GetModeDisplayName(mode),
         st2.LastCycleManaged,
         st2.LastCycleMovingFire,

@@ -37,7 +37,7 @@ SYRINGE_HANDSHAKE(pInfo) {
 
     if (pInfo->Message && pInfo->cchMessage > 0) {
         std::snprintf(pInfo->Message, static_cast<size_t>(pInfo->cchMessage),
-            "SmartFireControl Step3 V1 Solver (MO 3.3.6 / Ares 3.0)");
+            "SmartFireControl Step4C V2 Solver (MO 3.3.6 / Ares 3.0)");
     }
 
     return S_OK;

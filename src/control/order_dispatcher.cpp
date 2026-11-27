@@ -48,8 +48,25 @@ bool OrderDispatcher::AssignTargetSilent(
     }
 
     if (auto* pType = pUnit->GetTechnoType()) {
-        if (pType->OpenTopped) {
-            pUnit->SetTargetForPassengers(pTarget);
+        if (pType->OpenTopped && pUnit->Passengers.NumPassengers > 0) {
+            for (FootClass* pPass = pUnit->Passengers.GetFirstPassenger();
+                 pPass != nullptr;
+                 pPass = abstract_cast<FootClass*>(pPass->NextObject)) {
+                if (pPass->FirepowerMultiplier <= 0.0) {
+                    if (pPass->Target != nullptr) {
+                        pPass->SetTarget(nullptr);
+                    }
+                    if (pPass->TargetingTimer.GetTimeLeft() < 16) {
+                        pPass->TargetingTimer.Start(16);
+                    }
+                } else {
+                    pPass->SetTarget(pTarget);
+                    pPass->ShouldLoseTargetNow = 1;
+                    if (pPass->TargetingTimer.GetTimeLeft() < 12) {
+                        pPass->TargetingTimer.Start(12);
+                    }
+                }
+            }
         }
     }
     if (pUnit->SpawnManager) {
@@ -77,8 +94,17 @@ bool OrderDispatcher::CeaseFireSilent(TechnoClass* pUnit) noexcept {
     if (pUnit->Passengers.NumPassengers > 0) {
         if (auto* pType = pUnit->GetTechnoType()) {
             if (pType->OpenTopped) {
-                pUnit->SetTargetForPassengers(nullptr);
-                acted = true;
+                for (FootClass* pPass = pUnit->Passengers.GetFirstPassenger();
+                     pPass != nullptr;
+                     pPass = abstract_cast<FootClass*>(pPass->NextObject)) {
+                    if (pPass->Target != nullptr) {
+                        pPass->SetTarget(nullptr);
+                        acted = true;
+                    }
+                    if (pPass->TargetingTimer.GetTimeLeft() < 16) {
+                        pPass->TargetingTimer.Start(16);
+                    }
+                }
             }
         }
     }
