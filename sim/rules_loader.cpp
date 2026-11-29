@@ -385,16 +385,19 @@ struct RulesMoDb::Impl {
 
         // Compute realistic burst timing using Unit's BurstDelay0..3 (or YR 4f default)
         int interShotSum = 0;
+        for (int b = 0; b < 4; ++b) {
+            out.BurstDelays[b] = 4;
+            if (unitSec) {
+                char key[32];
+                std::snprintf(key, sizeof(key), "burstdelay%d", b);
+                const int v = unitSec->GetInt(key, -1);
+                if (v >= 0) out.BurstDelays[b] = v;
+            }
+        }
         if (out.Burst > 1) {
             for (int b = 0; b < out.Burst - 1; ++b) {
-                int d = 4;
-                if (unitSec && b < 4) {
-                    char key[32];
-                    std::snprintf(key, sizeof(key), "burstdelay%d", b);
-                    const int v = unitSec->GetInt(key, -1);
-                    if (v >= 0) d = v;
-                }
-                interShotSum += d;
+                const int idx = (b < 4) ? b : 3;
+                interShotSum += out.BurstDelays[idx];
             }
         }
         out.EffROF = std::max(1.0, static_cast<double>(out.ROF + interShotSum));

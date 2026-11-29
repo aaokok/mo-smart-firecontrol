@@ -15,6 +15,7 @@ struct RealWeaponDef {
     uint32_t    WarheadId = 0u;
     double      Damage = 0.0;             // Base per-shot damage
     int32_t     Burst = 1;
+    int32_t     BurstDelays[4] = { 4, 4, 4, 4 }; // YR BurstDelay0..3 (default 4f)
     double      VolleyDamage = 0.0;       // Damage * Burst
     int32_t     ROF = 30;                 // Frames between bursts
     double      EffROF = 30.0;            // Including burst inter-shot delay

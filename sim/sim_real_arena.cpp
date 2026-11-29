@@ -11,6 +11,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 namespace sfc::sim {
 namespace {
@@ -31,6 +36,8 @@ struct RealSimUnit {
     double             Hp = 100.0;
     double             MaxHp = 100.0;
     int                Rearm = 0;
+    int                BurstIndex = 0;
+    int8_t             BurstWpnIdx = 0;
     int                Ammo = -1;
     int                ReloadTimer = 0;
     int                TargetIdx = -1;
@@ -55,7 +62,7 @@ struct RealSimBullet {
     int                  ShooterIdx = -1;
     int                  TargetIdx = -1;
     const RealWeaponDef* Wpn = nullptr;
-    double               FirepowerMult = 1.0;
+    double               ShotDamage = 0.0;
     int                  FramesLeft = 0;
     bool                 Active = false;
 };
@@ -75,15 +82,17 @@ struct RealArenaWorld {
     RealCliffWall    Cliff{};
     SolverContext    Ctx{};
     uint32_t         RngState = 1337u;
+    int              ControlledTeam = 0; // 0 = Blue, 1 = Red
 
-    // Telemetry
-    double   BlueTotalDmg = 0.0;
-    double   BlueOverkillDmg = 0.0;
-    double   BlueFfDmg = 0.0;
-    uint64_t BlueRetargets = 0;
-    uint64_t BlueCeaseFires = 0;
-    uint64_t BlueLosBlocked = 0;
-    uint64_t BlueLosMemoSkips = 0;
+    // Telemetry for ControlledTeam
+    double   OwnTotalDmg = 0.0;
+    double   OwnOverkillDmg = 0.0;
+    double   OwnFfDmg = 0.0;
+    uint64_t OwnRetargets = 0;
+    uint64_t OwnCeaseFires = 0;
+    uint64_t OwnLosChecks = 0;
+    uint64_t OwnLosBlocked = 0;
+    uint64_t OwnLosMemoSkips = 0;
     uint64_t SolveCycles = 0;
     double   TotalSolveUs = 0.0;
 
@@ -254,13 +263,13 @@ void ApplyRealDamage(
     const double effDmg = (rawDmg * static_cast<double>(cv.Verses)) / arm;
     if (effDmg <= 0.0) return;
 
-    if (attackerTeam == 0) {
-        if (v.Team == 0) {
-            w.BlueFfDmg += (effDmg < v.Hp) ? effDmg : v.Hp;
+    if (attackerTeam == w.ControlledTeam) {
+        if (v.Team == w.ControlledTeam) {
+            w.OwnFfDmg += (effDmg < v.Hp) ? effDmg : v.Hp;
         } else {
-            w.BlueTotalDmg += effDmg;
+            w.OwnTotalDmg += effDmg;
             if (effDmg > v.Hp) {
-                w.BlueOverkillDmg += (effDmg - v.Hp);
+                w.OwnOverkillDmg += (effDmg - v.Hp);
             }
         }
     }
@@ -277,15 +286,19 @@ void DetonateRealPayload(
     int shooterIdx,
     int centerIdx,
     const RealWeaponDef& wp,
-    double fpMult) noexcept {
+    double shotDmg) noexcept {
     const double cx = w.Units[centerIdx].X;
     const double cy = w.Units[centerIdx].Y;
     const bool centerAir = w.Units[centerIdx].Def->IsInAir;
-    const double volleyDmg = std::max(0.0, wp.VolleyDamage * fpMult);
+    const double dmg = std::max(0.0, shotDmg);
 
-    // Direct hit
+    // Direct hit: honor Warhead AffectsAllies / AffectsEnemies and shooter DamageSelf
     if (w.Units[centerIdx].Alive) {
-        ApplyRealDamage(w, attackerTeam, centerIdx, wp.WarheadId, volleyDmg, &wp);
+        const bool isAlly = (w.Units[centerIdx].Team == attackerTeam);
+        const bool skipSelf = (centerIdx == shooterIdx && !w.Units[centerIdx].Def->DamageSelf);
+        if ((!isAlly && wp.AffectsEnemies) || (isAlly && wp.AffectsAllies && !skipSelf)) {
+            ApplyRealDamage(w, attackerTeam, centerIdx, wp.WarheadId, dmg, &wp);
+        }
     }
 
     // Radiation burst (mirrors target_scoring.cpp:197-201 for EMPR/DESO)
@@ -299,9 +312,11 @@ void DetonateRealPayload(
         for (int i = 0; i < w.UnitCount; ++i) {
             if (!w.Units[i].Alive) continue;
             if (w.Units[i].Def->IsInAir != centerAir) continue;
+            const bool isAlly = (w.Units[i].Team == attackerTeam);
+            const bool skipSelf = (i == shooterIdx && !w.Units[i].Def->DamageSelf);
             if (i == centerIdx) {
                 // Still apply radiation to center ground target
-                if (wp.RadLevel > 0 && radWhId > 0u && !centerAir) {
+                if (wp.RadLevel > 0 && radWhId > 0u && !centerAir && !skipSelf) {
                     const double radDmg = static_cast<double>(wp.RadLevel) * radFactor * 3.0;
                     ApplyRealDamage(w, attackerTeam, i, radWhId, radDmg, nullptr);
                 }
@@ -311,11 +326,9 @@ void DetonateRealPayload(
             if (d > static_cast<double>(splashR)) continue;
             const double falloff = std::max(0.05, 1.0 - falloffSpan * (d * invR));
 
-            const bool isAlly = (w.Units[i].Team == attackerTeam);
-            const bool skipSelf = (i == shooterIdx && !w.Units[i].Def->DamageSelf);
             if (wp.SplashRadiusLeptons >= 32 && d <= static_cast<double>(wp.SplashRadiusLeptons)) {
                 if ((!isAlly && wp.AffectsEnemies) || (isAlly && wp.AffectsAllies && !skipSelf)) {
-                    ApplyRealDamage(w, attackerTeam, i, wp.WarheadId, volleyDmg * falloff, &wp);
+                    ApplyRealDamage(w, attackerTeam, i, wp.WarheadId, dmg * falloff, &wp);
                 }
             }
             if (wp.RadLevel > 0 && radWhId > 0u && !w.Units[i].Def->IsInAir && !skipSelf) {
@@ -332,27 +345,40 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
     const RealUnitDef& sd = *s.Def;
     const RealWeaponDef& wp = sd.Weapons[wpnIdx];
 
-    s.Rearm = static_cast<int>(std::lround(wp.EffROF));
-    if (sd.MaxAmmo > 0 && s.Ammo > 0) {
-        --s.Ammo;
-        if (s.ReloadTimer <= 0 && sd.ReloadFrames > 0) {
-            s.ReloadTimer = sd.ReloadFrames;
-        }
+    if (s.BurstWpnIdx != wpnIdx) {
+        s.BurstIndex = 0;
+        s.BurstWpnIdx = wpnIdx;
     }
 
+    auto consumeAmmo = [&]() {
+        if (sd.MaxAmmo > 0 && s.Ammo > 0) {
+            --s.Ammo;
+            if (s.ReloadTimer <= 0 && sd.ReloadFrames > 0) {
+                s.ReloadTimer = sd.ReloadFrames;
+            }
+        }
+    };
+
     if (wp.IsSuicide || sd.IsSuicide) {
-        DetonateRealPayload(w, s.Team, shooterIdx, targetIdx, wp, 1.0);
+        s.BurstIndex = 0;
+        s.Rearm = std::max(1, wp.ROF);
+        consumeAmmo();
+        DetonateRealPayload(w, s.Team, shooterIdx, targetIdx, wp, wp.Damage);
         KillRealUnit(w, shooterIdx);
         return;
     }
 
     if (wp.IsMindControl) {
+        s.BurstIndex = 0;
+        s.Rearm = std::max(1, wp.ROF);
+        consumeAmmo();
         const bool canCap = t.Def->IsMindControllable && t.MasterUnitIdx < 0 && t.Team != s.Team;
         const bool hasSlot = sd.InfiniteMindControl || (s.ControlledCount < sd.MaxControlNodes);
         if (canCap && hasSlot) {
             t.Team = s.Team;
             t.MasterUnitIdx = shooterIdx;
             t.TargetIdx = -1;
+            t.BurstIndex = 0;
             ++s.ControlledCount;
             if (sd.InfiniteMindControl && s.ControlledCount > w.Ctx.RangeParams.OverloadSafeCount) {
                 s.Hp -= 120.0;
@@ -365,10 +391,13 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
     }
 
     if (wp.IsTemporal) {
+        s.BurstIndex = 0;
+        s.Rearm = std::max(1, wp.ROF);
+        consumeAmmo();
         if (t.Def->IsWarpable) {
             const CachedVerses cv = QueryVersesFull(wp.WarheadId, t.Def->ArmorIdx);
             const double v = (cv.Valid && cv.Verses > 0.0f) ? static_cast<double>(cv.Verses) : 0.0;
-            const int step = std::max(15, static_cast<int>(wp.VolleyDamage * v * 45.0));
+            const int step = std::max(15, static_cast<int>(wp.Damage * v * 45.0));
             t.BeingWarped = true;
             t.WarpRemaining -= step;
             if (t.WarpRemaining <= 0) {
@@ -378,8 +407,22 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
         return;
     }
 
+    // Per-shot Burst scheduling (matches YR BurstDelay0..3 + ROF after final burst shot)
+    const int shotNum = s.BurstIndex;
+    const bool moreInBurst = (wp.Burst > 1) && (shotNum + 1 < wp.Burst);
+    if (moreInBurst) {
+        const int dIdx = (shotNum < 4) ? shotNum : 3;
+        s.Rearm = std::max(1, wp.BurstDelays[dIdx]);
+        ++s.BurstIndex;
+    } else {
+        s.BurstIndex = 0;
+        s.Rearm = std::max(1, wp.ROF);
+        consumeAmmo();
+    }
+
+    const double shotDmg = std::max(0.0, wp.Damage * s.FirepowerMult);
     if (wp.ProjectileSpeed <= 0) {
-        DetonateRealPayload(w, s.Team, shooterIdx, targetIdx, wp, s.FirepowerMult);
+        DetonateRealPayload(w, s.Team, shooterIdx, targetIdx, wp, shotDmg);
     } else {
         const double dist = Dist2D(s.X, s.Y, t.X, t.Y);
         const int flight = std::max(1, static_cast<int>(std::ceil(dist / static_cast<double>(wp.ProjectileSpeed))));
@@ -390,7 +433,7 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
                 b.ShooterIdx = shooterIdx;
                 b.TargetIdx = targetIdx;
                 b.Wpn = &wp;
-                b.FirepowerMult = s.FirepowerMult;
+                b.ShotDamage = shotDmg;
                 b.FramesLeft = flight;
                 b.Active = true;
                 break;
@@ -447,8 +490,11 @@ void RunRealVanillaAI(RealArenaWorld& w, int team) noexcept {
                 bestWpn = static_cast<int8_t>(wi);
             }
         }
-        if (bestIdx != u.TargetIdx && team == 0 && bestIdx >= 0) {
-            ++w.BlueRetargets;
+        if (bestIdx != u.TargetIdx && team == w.ControlledTeam && bestIdx >= 0) {
+            ++w.OwnRetargets;
+        }
+        if (bestIdx != u.TargetIdx) {
+            u.BurstIndex = 0;
         }
         u.TargetIdx = bestIdx;
         u.TargetWpnIdx = bestWpn;
@@ -472,12 +518,18 @@ struct RealArenaEngineOps {
         return PickRealWeaponIndex(su, eu);
     }
 
+    // Mirrors YR TechnoClass::CanFire (techno.cpp:3069):
+    // Checks ILLEGAL/EMP/AMMO/REARM *before* In_Range & cliff LOS raycast!
+    // This genuinely exercises solver_pipeline.h's IsCloseEnough() REARM-piercing branch.
     FireError GetFireError(const FriendSnap& f, const EnemySnap& e, int nativeSlot) const noexcept {
         const RealSimUnit& su = W->Units[FindUnitFromFriend(f)];
         const RealSimUnit& eu = W->Units[FindUnitFromEnemy(e)];
         if (nativeSlot < 0 || nativeSlot >= su.Def->WeaponCount) return FireError::ILLEGAL;
+        if (su.EmpFrames > 0 || su.DisableWeaponFrames > 0) return FireError::CANT;
         const RealWeaponDef& wp = su.Def->Weapons[nativeSlot];
         if (eu.Def->IsInAir ? !wp.CanAA : !wp.CanAG) return FireError::ILLEGAL;
+        if (su.Def->MaxAmmo > 0 && su.Ammo <= 0) return FireError::AMMO;
+        if (su.Rearm > 0) return FireError::REARM;
 
         const double d = Dist2D(su.X, su.Y, eu.X, eu.Y);
         const int elevDiff = (!su.Def->IsInAir && !eu.Def->IsInAir && su.CellLevel > eu.CellLevel)
@@ -493,7 +545,6 @@ struct RealArenaEngineOps {
             SegmentHitsCliff(W->Cliff, su.X, su.Y, eu.X, eu.Y)) {
             return FireError::RANGE;
         }
-        if (su.Rearm > 0) return FireError::REARM;
         return FireError::OK;
     }
 
@@ -534,6 +585,9 @@ struct RealArenaEngineOps {
 
     bool AssignTarget(const FriendSnap& f, const EnemySnap& /*e*/, int enemyIdx, int8_t weaponIdx) const noexcept {
         const int uIdx = FindUnitFromFriend(f);
+        if (W->Units[uIdx].TargetIdx != EnemyToUnit[enemyIdx] || W->Units[uIdx].TargetWpnIdx != weaponIdx) {
+            W->Units[uIdx].BurstIndex = 0;
+        }
         W->Units[uIdx].TargetIdx = EnemyToUnit[enemyIdx];
         W->Units[uIdx].TargetWpnIdx = weaponIdx;
         return true;
@@ -542,10 +596,11 @@ struct RealArenaEngineOps {
     void CeaseFire(const FriendSnap& f) const noexcept {
         const int uIdx = FindUnitFromFriend(f);
         W->Units[uIdx].TargetIdx = -1;
+        W->Units[uIdx].BurstIndex = 0;
     }
 };
 
-void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
+void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept {
     const auto t0 = std::chrono::steady_clock::now();
 
     SolverContext& ctx = w.Ctx;
@@ -571,7 +626,7 @@ void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
         const RealSimUnit& u = w.Units[i];
         if (!u.Alive) continue;
         const RealUnitDef& d = *u.Def;
-        if (u.Team == 0) {
+        if (u.Team == team) {
             const int aIdx = ctx.AllyCount++;
             AllySnap& al = ctx.Allies[aIdx];
             al = AllySnap{};
@@ -606,7 +661,7 @@ void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
             e.IsBuilding = d.IsBuilding;
             e.IsArmed = (d.StaticThreatDps > 0.0);
             e.IsSuicide = d.IsSuicide;
-            e.IsHostage = (u.OriginalTeam == 0 && u.MasterUnitIdx >= 0);
+            e.IsHostage = (u.OriginalTeam == team && u.MasterUnitIdx >= 0);
             e.IsMindControllable = d.IsMindControllable && (u.MasterUnitIdx < 0);
             e.IsWarpable = d.IsWarpable;
             e.IsBeingWarped = u.BeingWarped;
@@ -628,7 +683,7 @@ void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
         }
     }
 
-    // Step 0b: In-flight bullet ledger
+    // Step 0b: In-flight bullet ledger (exact per-shot damage in flight)
     for (int bi = 0; bi < kRealMaxBullets; ++bi) {
         const RealSimBullet& b = w.Bullets[bi];
         if (!b.Active || !b.Wpn || b.TargetIdx < 0 || b.TargetIdx >= w.UnitCount) continue;
@@ -636,18 +691,19 @@ void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
         if (eIdx < 0) continue;
         const CachedVerses cv = QueryVersesFull(b.Wpn->WarheadId, ctx.Enemies[eIdx].ArmorIdx);
         if (cv.Valid && cv.Verses > 0.0f) {
-            ctx.Enemies[eIdx].IncomingRawDmg += (b.Wpn->VolleyDamage * b.FirepowerMult) * static_cast<double>(cv.Verses);
+            ctx.Enemies[eIdx].IncomingRawDmg += b.ShotDamage * static_cast<double>(cv.Verses);
         }
     }
 
     // Step 1: Production pure-data semantic preprocessing
     RunEnemySemanticPreprocess(ctx);
 
-    // Step 2: Build Blue shooters
+    // Step 2: Build controlled team shooters
     for (int i = 0; i < w.UnitCount; ++i) {
         const RealSimUnit& u = w.Units[i];
-        if (!u.Alive || u.Team != 0 || u.Def->WeaponCount == 0) continue;
+        if (!u.Alive || u.Team != team || u.Def->WeaponCount == 0) continue;
         if (u.Def->IsSuicide || u.EmpFrames > 0 || u.DisableWeaponFrames > 0) continue;
+        if (u.Def->MaxAmmo > 0 && u.Ammo <= 0) continue;
         // Fixed-slot MC unit (YURI) already holding max nodes is skipped by Step 2
         if (u.Def->Channel == ChannelBits::MindControl &&
             !u.Def->InfiniteMindControl && u.ControlledCount >= u.Def->MaxControlNodes) {
@@ -712,10 +768,11 @@ void RunRealSmartFireV2ForBlue(RealArenaWorld& w, int frame) noexcept {
     const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
     ++w.SolveCycles;
     w.TotalSolveUs += us;
-    w.BlueRetargets += static_cast<uint64_t>(tel.Retargets);
-    w.BlueCeaseFires += static_cast<uint64_t>(tel.CeaseFires);
-    w.BlueLosBlocked += static_cast<uint64_t>(tel.LosBlocked);
-    w.BlueLosMemoSkips += static_cast<uint64_t>(tel.LosMemoSkips);
+    w.OwnRetargets += static_cast<uint64_t>(tel.Retargets);
+    w.OwnCeaseFires += static_cast<uint64_t>(tel.CeaseFires);
+    w.OwnLosChecks += static_cast<uint64_t>(tel.LosChecks);
+    w.OwnLosBlocked += static_cast<uint64_t>(tel.LosBlocked);
+    w.OwnLosMemoSkips += static_cast<uint64_t>(tel.LosMemoSkips);
 }
 
 // ============================================================================
@@ -836,6 +893,41 @@ void SetupRealScenario(RealArenaWorld& w, int scenarioIdx) noexcept {
     }
 }
 
+FILE* OpenUtf8FileForWrite(const char* path) noexcept {
+    if (!path || !path[0]) return nullptr;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+    if (wlen > 0) {
+        std::vector<wchar_t> wbuf(static_cast<size_t>(wlen));
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wbuf.data(), wlen);
+        FILE* f = _wfopen(wbuf.data(), L"wb");
+        if (f) return f;
+    }
+#endif
+    return std::fopen(path, "wb");
+}
+
+void WriteCsvRow(FILE* f, const ArenaResult& r) noexcept {
+    if (!f) return;
+    const double netEcon = r.BlueRemainingCost - r.RedRemainingCost;
+    const double okPct = (r.BlueTotalDmgDealt > 1.0)
+        ? (100.0 * r.BlueOverkillDmg / r.BlueTotalDmgDealt) : 0.0;
+    const char* outcome = r.BlueWon ? "WIN" : (r.Draw ? "DRAW" : "LOSS");
+    const char* pol = (r.Policy == BluePolicy::SmartFireV2) ? "SmartFireV2" : "VanillaNearest";
+    const char* side = (r.ControlledTeam == 0) ? "Blue" : "Red";
+    std::fprintf(f, "%s,%u,%s,%s,%s,%d,%.0f,%.0f,%.0f,%.0f,%.0f,%.2f,%.1f,%llu,%llu,%llu,%llu,%llu,%.2f\n",
+                 r.ScenarioName, r.Seed, side, pol, outcome, r.DurationFrames,
+                 r.BlueInitialCost, r.RedInitialCost,
+                 r.BlueRemainingCost, r.RedRemainingCost,
+                 netEcon, okPct, r.BlueFriendlyFireDmg,
+                 static_cast<unsigned long long>(r.BlueRetargets),
+                 static_cast<unsigned long long>(r.BlueCeaseFires),
+                 static_cast<unsigned long long>(r.BlueLosChecks),
+                 static_cast<unsigned long long>(r.BlueLosBlocked),
+                 static_cast<unsigned long long>(r.BlueLosMemoSkips),
+                 r.AvgSolveUs);
+}
+
 } // namespace
 
 int GetRealScenarioCount() noexcept {
@@ -847,10 +939,19 @@ const char* GetRealScenarioName(int index) noexcept {
     return kRealScenarioNames[index];
 }
 
-ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy policy, uint32_t seed) noexcept {
+ArenaResult RunRealArenaScenario(
+    RulesMoDb& db,
+    int scenarioIdx,
+    BluePolicy policy,
+    uint32_t seed,
+    int controlledTeam) noexcept {
+    const int ownTeam = (controlledTeam == 1) ? 1 : 0;
+    const int oppTeam = 1 - ownTeam;
+
     g_rworld = RealArenaWorld{};
     g_rworld.Db = &db;
     g_rworld.RngState = (seed != 0u) ? seed : 1337u;
+    g_rworld.ControlledTeam = ownTeam;
     g_rworld.Ctx.ResetAll();
     g_rworld.Ctx.RangeParams = db.RangeParams();
     db.ApplyToOfflineStub();
@@ -861,8 +962,10 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
     ArenaResult res{};
     res.ScenarioName = GetRealScenarioName(scenarioIdx);
     res.Policy = policy;
+    res.Seed = (seed != 0u) ? seed : 1337u;
+    res.ControlledTeam = ownTeam;
     for (int i = 0; i < g_rworld.UnitCount; ++i) {
-        if (g_rworld.Units[i].Team == 0) {
+        if (g_rworld.Units[i].Team == ownTeam) {
             ++res.BlueInitialCount;
             res.BlueInitialCost += g_rworld.Units[i].Def->Cost;
         } else {
@@ -873,13 +976,13 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
 
     int finalFrame = kRealMaxFrames;
     for (int frame = 0; frame < kRealMaxFrames; ++frame) {
-        int blueAlive = 0;
-        int redAlive = 0;
+        int ownAlive = 0;
+        int oppAlive = 0;
         for (int i = 0; i < g_rworld.UnitCount; ++i) {
             RealSimUnit& u = g_rworld.Units[i];
             if (!u.Alive) continue;
-            if (u.Team == 0) ++blueAlive;
-            else ++redAlive;
+            if (u.Team == ownTeam) ++ownAlive;
+            else ++oppAlive;
 
             if (u.Rearm > 0) --u.Rearm;
             if (u.Def->MaxAmmo > 0 && u.Ammo < u.Def->MaxAmmo) {
@@ -904,12 +1007,12 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
             u.BeingWarped = false;
         }
 
-        if (blueAlive == 0 || redAlive == 0) {
+        if (ownAlive == 0 || oppAlive == 0) {
             finalFrame = frame;
             break;
         }
 
-        // Step in-flight bullets
+        // Step in-flight bullets (exact per-shot damage)
         for (int bi = 0; bi < kRealMaxBullets; ++bi) {
             RealSimBullet& b = g_rworld.Bullets[bi];
             if (!b.Active) continue;
@@ -917,7 +1020,7 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
             if (b.FramesLeft <= 0) {
                 b.Active = false;
                 if (b.Wpn && b.TargetIdx >= 0 && b.TargetIdx < g_rworld.UnitCount) {
-                    DetonateRealPayload(g_rworld, b.Team, b.ShooterIdx, b.TargetIdx, *b.Wpn, b.FirepowerMult);
+                    DetonateRealPayload(g_rworld, b.Team, b.ShooterIdx, b.TargetIdx, *b.Wpn, b.ShotDamage);
                 }
             }
         }
@@ -927,16 +1030,17 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
             if (policy == BluePolicy::SmartFireV2) {
                 for (int i = 0; i < g_rworld.UnitCount; ++i) {
                     RealSimUnit& u = g_rworld.Units[i];
-                    if (!u.Alive || u.Team != 0) continue;
-                    if (u.TargetIdx >= 0 && (!g_rworld.Units[u.TargetIdx].Alive || g_rworld.Units[u.TargetIdx].Team == 0)) {
+                    if (!u.Alive || u.Team != ownTeam) continue;
+                    if (u.TargetIdx >= 0 && (!g_rworld.Units[u.TargetIdx].Alive || g_rworld.Units[u.TargetIdx].Team == ownTeam)) {
                         u.TargetIdx = -1;
+                        u.BurstIndex = 0;
                     }
                 }
-                RunRealSmartFireV2ForBlue(g_rworld, frame);
+                RunRealSmartFireV2ForTeam(g_rworld, ownTeam, frame);
             } else {
-                RunRealVanillaAI(g_rworld, 0);
+                RunRealVanillaAI(g_rworld, ownTeam);
             }
-            RunRealVanillaAI(g_rworld, 1);
+            RunRealVanillaAI(g_rworld, oppTeam);
         }
 
         // Attack-Move & Firing execution
@@ -947,6 +1051,7 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
             int moveGoalIdx = u.TargetIdx;
             if (moveGoalIdx < 0 || !g_rworld.Units[moveGoalIdx].Alive || g_rworld.Units[moveGoalIdx].Team == u.Team) {
                 u.TargetIdx = -1;
+                u.BurstIndex = 0;
                 double bestD = 1e18;
                 for (int j = 0; j < g_rworld.UnitCount; ++j) {
                     const RealSimUnit& e = g_rworld.Units[j];
@@ -1020,7 +1125,7 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
     for (int i = 0; i < g_rworld.UnitCount; ++i) {
         const RealSimUnit& u = g_rworld.Units[i];
         if (!u.Alive) continue;
-        if (u.Team == 0) {
+        if (u.Team == ownTeam) {
             ++res.BlueAliveCount;
             res.BlueRemainingCost += u.Def->Cost;
         } else {
@@ -1030,108 +1135,195 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
     }
     res.BlueWon = (res.BlueAliveCount > 0 && res.RedAliveCount == 0);
     res.Draw = (res.BlueAliveCount > 0 && res.RedAliveCount > 0) || (res.BlueAliveCount == 0 && res.RedAliveCount == 0);
-    res.BlueTotalDmgDealt = g_rworld.BlueTotalDmg;
-    res.BlueOverkillDmg = g_rworld.BlueOverkillDmg;
-    res.BlueFriendlyFireDmg = g_rworld.BlueFfDmg;
-    res.BlueRetargets = g_rworld.BlueRetargets;
-    res.BlueCeaseFires = g_rworld.BlueCeaseFires;
-    res.BlueLosBlocked = g_rworld.BlueLosBlocked;
-    res.BlueLosMemoSkips = g_rworld.BlueLosMemoSkips;
+    res.BlueTotalDmgDealt = g_rworld.OwnTotalDmg;
+    res.BlueOverkillDmg = g_rworld.OwnOverkillDmg;
+    res.BlueFriendlyFireDmg = g_rworld.OwnFfDmg;
+    res.BlueRetargets = g_rworld.OwnRetargets;
+    res.BlueCeaseFires = g_rworld.OwnCeaseFires;
+    res.BlueLosChecks = g_rworld.OwnLosChecks;
+    res.BlueLosBlocked = g_rworld.OwnLosBlocked;
+    res.BlueLosMemoSkips = g_rworld.OwnLosMemoSkips;
     res.AvgSolveUs = (g_rworld.SolveCycles > 0)
         ? (g_rworld.TotalSolveUs / static_cast<double>(g_rworld.SolveCycles))
         : 0.0;
     return res;
 }
 
-void RunAllRealArenaComparisons(RulesMoDb& db, const char* filterName, uint32_t seed) noexcept {
-    std::printf("====================================================================\n");
-    std::printf(" [LEVEL 2 - REAL MO 3.3.6] 30 FPS Arena (rulesmo.ini.orig 734x249)\n");
-    std::printf("====================================================================\n");
+void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept {
+    const int seedCount = std::max(1, cfg.SeedCount);
+    const int sideCount = cfg.SwapSides ? 2 : 1;
 
-    double totalCostDelta = 0.0;
-    double totalOverkillBase = 0.0;
-    double totalOverkillV2 = 0.0;
-    double totalDmgBase = 0.0;
-    double totalDmgV2 = 0.0;
-    double totalFfBase = 0.0;
-    double totalFfV2 = 0.0;
+    FILE* csvFile = nullptr;
+    if (cfg.CsvOutputPath && cfg.CsvOutputPath[0] != '\0') {
+        csvFile = OpenUtf8FileForWrite(cfg.CsvOutputPath);
+        if (csvFile) {
+            std::fprintf(csvFile,
+                "scenario,seed,side,policy,outcome,duration_frames,own_init_cost,opp_init_cost,"
+                "own_rem_cost,opp_rem_cost,net_econ,overkill_pct,ff_dmg,retargets,cease_fires,"
+                "los_checks,los_blocked,los_memo_skips,avg_solve_us\n");
+        } else {
+            std::printf("[WARN] Could not open CSV output path '%s'\n", cfg.CsvOutputPath);
+        }
+    }
+
+    std::printf("========================================================================\n");
+    std::printf(" [LEVEL 2 - REAL MO 3.3.6] 30 FPS Paired Arena (seeds=%d, sideSwap=%s)\n",
+                seedCount, cfg.SwapSides ? "ON" : "OFF");
+    std::printf("   NOTE: Paired against offline VanillaNearest baseline; use for trend\n");
+    std::printf("         & structural defect detection, verify finalists in live game.\n");
+    std::printf("========================================================================\n");
+
+    double grandEconGain = 0.0;
+    double grandOkBase = 0.0, grandOkV2 = 0.0;
+    double grandDmgBase = 0.0, grandDmgV2 = 0.0;
+    double grandFfBase = 0.0, grandFfV2 = 0.0;
+    int grandRuns = 0;
+    int grandBaseWins = 0;
+    int grandV2Wins = 0;
+    int grandGainPositive = 0;
     int scenariosRun = 0;
-    int baseWins = 0;
-    int v2Wins = 0;
 
     for (int si = 0; si < GetRealScenarioCount(); ++si) {
         const char* name = GetRealScenarioName(si);
-        if (filterName && filterName[0] != '\0' && std::strstr(name, filterName) == nullptr) {
+        if (cfg.FilterName && cfg.FilterName[0] != '\0' && std::strstr(name, cfg.FilterName) == nullptr) {
             continue;
         }
         ++scenariosRun;
 
-        const ArenaResult base = RunRealArenaScenario(db, si, BluePolicy::VanillaNearest, seed);
-        const ArenaResult v2   = RunRealArenaScenario(db, si, BluePolicy::SmartFireV2, seed);
+        int scRuns = 0;
+        int scBaseWins = 0, scV2Wins = 0;
+        int scBlueBaseWins = 0, scBlueV2Wins = 0;
+        int scRedBaseWins = 0, scRedV2Wins = 0;
+        int scGainPositive = 0;
+        double scBaseNet = 0.0, scV2Net = 0.0;
+        double scBlueGain = 0.0, scRedGain = 0.0;
+        double scOkBase = 0.0, scOkV2 = 0.0;
+        double scDmgBase = 0.0, scDmgV2 = 0.0;
+        double scFfBase = 0.0, scFfV2 = 0.0;
+        uint64_t scRetBase = 0, scRetV2 = 0;
+        uint64_t scCeaseV2 = 0, scLosChkV2 = 0, scLosBlkV2 = 0, scLosSkipV2 = 0;
+        double scSolveUsSum = 0.0;
+        double initBlueCost = 0.0, initRedCost = 0.0;
+        int initBlueCnt = 0, initRedCnt = 0;
 
-        if (base.BlueWon) ++baseWins;
-        if (v2.BlueWon) ++v2Wins;
+        for (int k = 0; k < seedCount; ++k) {
+            const uint32_t seed = cfg.BaseSeed + static_cast<uint32_t>(k) * 7919u;
+            for (int side = 0; side < sideCount; ++side) {
+                const ArenaResult base = RunRealArenaScenario(db, si, BluePolicy::VanillaNearest, seed, side);
+                const ArenaResult v2   = RunRealArenaScenario(db, si, BluePolicy::SmartFireV2, seed, side);
+                WriteCsvRow(csvFile, base);
+                WriteCsvRow(csvFile, v2);
 
-        const double baseNetWorth = base.BlueRemainingCost - base.RedRemainingCost;
-        const double v2NetWorth   = v2.BlueRemainingCost - v2.RedRemainingCost;
-        const double worthGain    = v2NetWorth - baseNetWorth;
-        totalCostDelta += worthGain;
+                if (k == 0 && side == 0) {
+                    initBlueCnt = base.BlueInitialCount;
+                    initBlueCost = base.BlueInitialCost;
+                    initRedCnt = base.RedInitialCount;
+                    initRedCost = base.RedInitialCost;
+                }
 
-        const double baseOkPct = (base.BlueTotalDmgDealt > 1.0)
-            ? (100.0 * base.BlueOverkillDmg / base.BlueTotalDmgDealt) : 0.0;
-        const double v2OkPct = (v2.BlueTotalDmgDealt > 1.0)
-            ? (100.0 * v2.BlueOverkillDmg / v2.BlueTotalDmgDealt) : 0.0;
-        totalOverkillBase += base.BlueOverkillDmg;
-        totalOverkillV2   += v2.BlueOverkillDmg;
-        totalDmgBase      += base.BlueTotalDmgDealt;
-        totalDmgV2        += v2.BlueTotalDmgDealt;
-        totalFfBase       += base.BlueFriendlyFireDmg;
-        totalFfV2         += v2.BlueFriendlyFireDmg;
+                ++scRuns;
+                ++grandRuns;
+                if (base.BlueWon) ++scBaseWins;
+                if (v2.BlueWon)   ++scV2Wins;
+                if (side == 0) {
+                    if (base.BlueWon) ++scBlueBaseWins;
+                    if (v2.BlueWon)   ++scBlueV2Wins;
+                } else {
+                    if (base.BlueWon) ++scRedBaseWins;
+                    if (v2.BlueWon)   ++scRedV2Wins;
+                }
 
-        auto outcomeStr = [](const ArenaResult& r) {
-            if (r.BlueWon) return "WIN ";
-            if (r.Draw)    return "DRAW";
-            return "LOSS";
-        };
+                const double bNet = base.BlueRemainingCost - base.RedRemainingCost;
+                const double vNet = v2.BlueRemainingCost - v2.RedRemainingCost;
+                const double gain = vNet - bNet;
+                scBaseNet += bNet;
+                scV2Net   += vNet;
+                if (side == 0) scBlueGain += gain;
+                else           scRedGain  += gain;
+                if (gain > 0.0) {
+                    ++scGainPositive;
+                    ++grandGainPositive;
+                }
 
-        std::printf("\nScenario: %s (Blue %d/$%.0f vs Red %d/$%.0f, seed=%u)\n",
-                    name, base.BlueInitialCount, base.BlueInitialCost,
-                    base.RedInitialCount, base.RedInitialCost, seed);
-        std::printf("  %-14s | %-4s | Time | BlueAlive   | RedAlive    | NetCostDelta | Overkill%% | FF_Dmg | Retgt | SolveUs\n",
-                    "Policy", "Res");
-        std::printf("  ---------------+------+------+-------------+-------------+--------------+-----------+--------+-------+--------\n");
-        std::printf("  %-14s | %s | %3ds | %2d/$%7.0f | %2d/$%7.0f | %+11.0f |   %5.1f%%  | %6.0f | %5llu |   N/A\n",
-                    "VanillaNearest", outcomeStr(base), base.DurationFrames / 30,
-                    base.BlueAliveCount, base.BlueRemainingCost,
-                    base.RedAliveCount, base.RedRemainingCost,
-                    baseNetWorth, baseOkPct, base.BlueFriendlyFireDmg,
-                    static_cast<unsigned long long>(base.BlueRetargets));
-        std::printf("  %-14s | %s | %3ds | %2d/$%7.0f | %2d/$%7.0f | %+11.0f |   %5.1f%%  | %6.0f | %5llu | %6.1f\n",
-                    "SmartFire_V2", outcomeStr(v2), v2.DurationFrames / 30,
-                    v2.BlueAliveCount, v2.BlueRemainingCost,
-                    v2.RedAliveCount, v2.RedRemainingCost,
-                    v2NetWorth, v2OkPct, v2.BlueFriendlyFireDmg,
-                    static_cast<unsigned long long>(v2.BlueRetargets),
-                    v2.AvgSolveUs);
-        std::printf("  => Delta vs Vanilla: NetEconomy %+.0f | Overkill %+.1f%% | FF %+.0f | Cease=%llu LosSkips=%llu\n",
-                    worthGain, (v2OkPct - baseOkPct),
-                    (v2.BlueFriendlyFireDmg - base.BlueFriendlyFireDmg),
-                    static_cast<unsigned long long>(v2.BlueCeaseFires),
-                    static_cast<unsigned long long>(v2.BlueLosMemoSkips));
+                scOkBase  += base.BlueOverkillDmg;
+                scOkV2    += v2.BlueOverkillDmg;
+                scDmgBase += base.BlueTotalDmgDealt;
+                scDmgV2   += v2.BlueTotalDmgDealt;
+                scFfBase  += base.BlueFriendlyFireDmg;
+                scFfV2    += v2.BlueFriendlyFireDmg;
+                scRetBase += base.BlueRetargets;
+                scRetV2   += v2.BlueRetargets;
+                scCeaseV2 += v2.BlueCeaseFires;
+                scLosChkV2 += v2.BlueLosChecks;
+                scLosBlkV2 += v2.BlueLosBlocked;
+                scLosSkipV2 += v2.BlueLosMemoSkips;
+                scSolveUsSum += v2.AvgSolveUs;
+            }
+        }
+
+        grandBaseWins += scBaseWins;
+        grandV2Wins   += scV2Wins;
+        grandEconGain += (scV2Net - scBaseNet);
+        grandOkBase   += scOkBase;
+        grandOkV2     += scOkV2;
+        grandDmgBase  += scDmgBase;
+        grandDmgV2    += scDmgV2;
+        grandFfBase   += scFfBase;
+        grandFfV2     += scFfV2;
+
+        const double invRuns = 1.0 / static_cast<double>(scRuns);
+        const double avgBaseNet = scBaseNet * invRuns;
+        const double avgV2Net   = scV2Net * invRuns;
+        const double avgGain    = avgV2Net - avgBaseNet;
+        const double baseOkPct  = (scDmgBase > 1.0) ? (100.0 * scOkBase / scDmgBase) : 0.0;
+        const double v2OkPct    = (scDmgV2 > 1.0)   ? (100.0 * scOkV2 / scDmgV2)     : 0.0;
+
+        std::printf("\nScenario: %s (Blue %d/$%.0f vs Red %d/$%.0f | %d paired runs)\n",
+                    name, initBlueCnt, initBlueCost, initRedCnt, initRedCost, scRuns);
+        std::printf("  %-14s | WinRate     | AvgNetEcon | Overkill%% | AvgFF  | AvgRetgt | AvgSolveUs\n",
+                    "Policy");
+        std::printf("  ---------------+-------------+------------+-----------+--------+----------+-----------\n");
+        std::printf("  %-14s | %2d/%-2d (%3.0f%%) | %+10.0f |   %5.1f%%  | %6.0f |   %6.1f |     N/A\n",
+                    "VanillaNearest", scBaseWins, scRuns, 100.0 * scBaseWins * invRuns,
+                    avgBaseNet, baseOkPct, scFfBase * invRuns, scRetBase * invRuns);
+        std::printf("  %-14s | %2d/%-2d (%3.0f%%) | %+10.0f |   %5.1f%%  | %6.0f |   %6.1f |  %6.1f us\n",
+                    "SmartFire_V2", scV2Wins, scRuns, 100.0 * scV2Wins * invRuns,
+                    avgV2Net, v2OkPct, scFfV2 * invRuns, scRetV2 * invRuns, scSolveUsSum * invRuns);
+        std::printf("  => Delta: AvgEcon %+.0f (V2 better %d/%d) | Overkill %+.1f%% | AvgFF %+.0f | Cease=%.1f LOS(chk=%.0f blk=%.1f skip=%.1f)\n",
+                    avgGain, scGainPositive, scRuns, (v2OkPct - baseOkPct),
+                    (scFfV2 - scFfBase) * invRuns,
+                    scCeaseV2 * invRuns, scLosChkV2 * invRuns, scLosBlkV2 * invRuns, scLosSkipV2 * invRuns);
+        if (cfg.SwapSides) {
+            const double invSeeds = 1.0 / static_cast<double>(seedCount);
+            std::printf("     Sides: Blue-as-V2 Win %d/%d->%d/%d (AvgGain %+.0f) | Red-as-V2 Win %d/%d->%d/%d (AvgGain %+.0f)\n",
+                        scBlueBaseWins, seedCount, scBlueV2Wins, seedCount, scBlueGain * invSeeds,
+                        scRedBaseWins, seedCount, scRedV2Wins, seedCount, scRedGain * invSeeds);
+        }
     }
 
-    if (scenariosRun > 0) {
-        const double avgOkBase = (totalDmgBase > 1.0) ? (100.0 * totalOverkillBase / totalDmgBase) : 0.0;
-        const double avgOkV2   = (totalDmgV2 > 1.0) ? (100.0 * totalOverkillV2 / totalDmgV2) : 0.0;
-        std::printf("\n====================================================================\n");
-        std::printf(" [REAL MO 3.3.6 SUMMARY] Scenarios=%d | Wins: Vanilla %d/%d vs SmartFireV2 %d/%d\n",
-                    scenariosRun, baseWins, scenariosRun, v2Wins, scenariosRun);
-        std::printf("   Total Net Economy Gain : %+.0f credits\n", totalCostDelta);
+    if (csvFile) {
+        std::fclose(csvFile);
+        std::printf("\n[CSV] Wrote paired arena metrics to '%s'\n", cfg.CsvOutputPath);
+    }
+
+    if (scenariosRun > 0 && grandRuns > 0) {
+        const double invGrand = 1.0 / static_cast<double>(grandRuns);
+        const double avgOkBase = (grandDmgBase > 1.0) ? (100.0 * grandOkBase / grandDmgBase) : 0.0;
+        const double avgOkV2   = (grandDmgV2 > 1.0)   ? (100.0 * grandOkV2 / grandDmgV2)     : 0.0;
+        std::printf("\n========================================================================\n");
+        std::printf(" [REAL MO 3.3.6 PAIRED SUMMARY] Scenarios=%d | PairedRuns=%d (seeds=%d, swap=%s)\n",
+                    scenariosRun, grandRuns, seedCount, cfg.SwapSides ? "ON" : "OFF");
+        std::printf("   Win Rate               : Vanilla %d/%d (%.1f%%) -> SmartFireV2 %d/%d (%.1f%%)\n",
+                    grandBaseWins, grandRuns, 100.0 * grandBaseWins * invGrand,
+                    grandV2Wins, grandRuns, 100.0 * grandV2Wins * invGrand);
+        std::printf("   Avg Net Economy Gain   : %+.0f credits/run (V2 ahead in %d/%d runs)\n",
+                    grandEconGain * invGrand, grandGainPositive, grandRuns);
         std::printf("   Aggregate Overkill Rate: Vanilla %.1f%% -> SmartFireV2 %.1f%% (%+.1f%%)\n",
                     avgOkBase, avgOkV2, avgOkV2 - avgOkBase);
-        std::printf("   Total Friendly Fire Dmg: Vanilla %.0f -> SmartFireV2 %.0f (%+.0f)\n",
-                    totalFfBase, totalFfV2, totalFfV2 - totalFfBase);
-        std::printf("====================================================================\n");
+        std::printf("   Avg Friendly Fire Dmg  : Vanilla %.0f -> SmartFireV2 %.0f (%+.0f / %.1f%%)\n",
+                    grandFfBase * invGrand, grandFfV2 * invGrand, (grandFfV2 - grandFfBase) * invGrand,
+                    (grandFfBase > 1.0) ? (100.0 * (grandFfV2 - grandFfBase) / grandFfBase) : 0.0);
+        std::printf("========================================================================\n");
     }
 }
 

@@ -12,14 +12,16 @@ enum class BluePolicy : int {
 struct ArenaResult {
     const char* ScenarioName = "";
     BluePolicy  Policy = BluePolicy::VanillaNearest;
+    uint32_t    Seed = 1337u;
+    int         ControlledTeam = 0; // 0 = Blue side controlled, 1 = Red side controlled (side-swap)
 
     int      DurationFrames = 0;
-    bool     BlueWon = false;
+    bool     BlueWon = false;       // Controlled side won
     bool     Draw = false;
 
-    int      BlueInitialCount = 0;
+    int      BlueInitialCount = 0;  // Controlled side initial count
     int      BlueAliveCount = 0;
-    int      RedInitialCount = 0;
+    int      RedInitialCount = 0;   // Opponent side initial count
     int      RedAliveCount = 0;
 
     double   BlueInitialCost = 0.0;
@@ -33,6 +35,7 @@ struct ArenaResult {
 
     uint64_t BlueRetargets = 0;
     uint64_t BlueCeaseFires = 0;
+    uint64_t BlueLosChecks = 0;
     uint64_t BlueLosBlocked = 0;
     uint64_t BlueLosMemoSkips = 0;
     double   AvgSolveUs = 0.0;
