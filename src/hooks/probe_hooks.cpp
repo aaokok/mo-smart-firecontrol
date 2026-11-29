@@ -35,6 +35,10 @@
 #include <cstring>
 #include <windows.h>
 
+#ifndef SFC_AUTO_EDITION
+#define SFC_AUTO_EDITION 0
+#endif
+
 namespace sfc {
 namespace {
 
@@ -470,12 +474,16 @@ void HandleCycleMode(const char* source) {
         // and transparently announce the mode change to all peers & observers.
         MpB3Transport::BroadcastModeStatus(nextMode);
     } else {
+#if !SFC_AUTO_EDITION
         Config::SaveDefaultMode(nextMode);
+#endif
     }
+#if !SFC_AUTO_EDITION
     wchar_t msg[128]{};
     std::swprintf(msg, 128, L"[智能火控] 模式切换 -> [%ls]",
         FireControlState::GetModeDisplayName(nextMode));
     MessageListClass::Instance.PrintMessage(msg, 120);
+#endif
     Logger::Log("[MODE] Source=%s Frame=%d IsMP=%d Mode=%d",
         source, Unsorted::CurrentFrame, SessionClass::IsMultiplayer() ? 1 : 0, static_cast<int>(nextMode));
 }
@@ -743,6 +751,14 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         sfc::g_state.SelfTestDoneThisMatch = true;
         sfc::AresInterop::Initialize();
 
+#if SFC_AUTO_EDITION
+        // Auto Clean Edition: always start directly in AllUnits with zero top-left HUD / popup banners.
+        sfc::g_state.HudEnabled = true;
+        sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
+        if (SessionClass::IsMultiplayer()) {
+            sfc::MpB3Transport::BroadcastModeStatus(sfc::FireControlMode::AllUnits);
+        }
+#else
         if (SessionClass::IsMultiplayer()) {
             // Multiplayer matches always start Off (explicit opt-in via F8 for fair ON vs OFF / BOTH ON testing).
             sfc::FireControlState::SetMode(sfc::FireControlMode::Off);
@@ -760,16 +776,22 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
                 sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
             MessageListClass::Instance.PrintMessage(initMsg, 180);
         }
+#endif
     }
 
     // Convenience edge-triggered hotkeys (only when game window has focus)
     if (Game::IsFocused) {
         const bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
         const bool f8Down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+#if !SFC_AUTO_EDITION
         const bool f9Down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+#endif
 
         if (f7Down && !sfc::g_state.PrevF7Down) {
             sfc::SyncConfigStateOnce();
+#if SFC_AUTO_EDITION
+            sfc::g_state.HudEnabled = !sfc::g_state.HudEnabled;
+#else
             const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             if (shiftDown) {
                 sfc::g_state.HudEnabled = true;
@@ -784,17 +806,20 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
                 MessageListClass::Instance.PrintMessage(
                     sfc::g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
             }
+#endif
         }
         if (f8Down && !sfc::g_state.PrevF8Down) {
             sfc::HandleCycleMode("F8_Hotkey");
         }
+#if !SFC_AUTO_EDITION
         if (f9Down && !sfc::g_state.PrevF9Down) {
             sfc::DumpDetailedProbeSnapshot("F9_Hotkey");
         }
+        sfc::g_state.PrevF9Down = f9Down;
+#endif
 
         sfc::g_state.PrevF7Down = f7Down;
         sfc::g_state.PrevF8Down = f8Down;
-        sfc::g_state.PrevF9Down = f9Down;
     }
 
     // Step 3 V1 smart fire-control solver tick (4-frame cadence, strict compliance & manual override guards)
@@ -811,6 +836,45 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     if (!sfc::g_state.HudEnabled) {
         return 0;
     }
+#if SFC_AUTO_EDITION
+    // Auto Clean Edition: zero top-left telemetry; only a subtle bottom-left reminder above MO's bottom toolbar.
+    const bool isMp = SessionClass::IsMultiplayer();
+    const bool isSp = SessionClass::IsSingleplayer();
+    if (!isMp && !isSp) {
+        return 0;
+    }
+    const bool isObs = isMp && HouseClass::IsCurrentPlayerObserver();
+    if (!isObs && !sfc::IsAllowedSession()) {
+        return 0;
+    }
+    DSurface* pSurface = DSurface::Composite;
+    if (!pSurface) {
+        return 0;
+    }
+
+    RectangleStruct rect = pSurface->GetRect();
+    const int badgeY = (rect.Height > 64) ? (rect.Height - 52) : 10;
+    Point2D pos{ 12, badgeY };
+
+    COLORREF col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 155));
+    const wchar_t* text = L"智能火控: 全军自动";
+    if (isObs) {
+        col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
+        text = L"智能火控: 观战同步";
+    } else {
+        const auto mode = sfc::FireControlState::GetMode();
+        if (mode == sfc::FireControlMode::Off) {
+            col = static_cast<COLORREF>(Drawing::RGB_To_Int(175, 175, 175));
+            text = L"智能火控: 已关闭";
+        } else if (mode == sfc::FireControlMode::SelectedOnly) {
+            col = static_cast<COLORREF>(Drawing::RGB_To_Int(120, 230, 255));
+            text = L"智能火控: 仅选中";
+        }
+    }
+
+    pSurface->DrawText(text, &rect, &pos, col, 0, TextPrintType::UseGradPal | TextPrintType::Background);
+    return 0;
+#else
     if (SessionClass::IsMultiplayer()) {
         sfc::MpB3Transport::DrawMultiplayerHud(
             sfc::g_state.HudCompact,
@@ -882,4 +946,5 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     pSurface->DrawText(line2, &rect, &pos2, colLine2, 0, TextPrintType::UseGradPal | TextPrintType::Background);
 
     return 0;
+#endif
 }

@@ -30,6 +30,10 @@
 #include <cstring>
 #include <windows.h>
 
+#ifndef SFC_AUTO_EDITION
+#define SFC_AUTO_EDITION 0
+#endif
+
 namespace sfc {
 namespace {
 
@@ -429,6 +433,7 @@ void HandleRxModeStatus(const EventClass* pEvent, HouseClass* pSenderHouse, int 
         (pSenderHouse && pSenderHouse->PlainName[0]) ? pSenderHouse->PlainName : "?",
         static_cast<unsigned>(protoVer), static_cast<unsigned>(rawMode));
 
+#if !SFC_AUTO_EDITION
     // Avoid duplicate local toast for sender (sender already got immediate F8 toast),
     // while opponent and observers always see transparent status changes!
     if (pSenderHouse != HouseClass::CurrentPlayer) {
@@ -439,6 +444,7 @@ void HandleRxModeStatus(const EventClass* pEvent, HouseClass* pSenderHouse, int 
             who, FireControlState::GetModeDisplayName(mode));
         MessageListClass::Instance.PrintMessage(msg, 150);
     }
+#endif
 }
 
 void HandleRxSilentRetarget(const EventClass* pEvent, HouseClass* pSenderHouse, int houseIdx) noexcept {
@@ -689,11 +695,13 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
             ares.VersionLabel, ares.PeTimestamp);
 
         if (isObs) {
+#if !SFC_AUTO_EDITION
             wchar_t initMsg[180]{};
             std::swprintf(initMsg, 180,
                 L"[智能火控 B3] 观战同步模式已就绪 (%S | 延迟:%df) | 自动同步双方火控指令 | F7:显隐HUD",
                 GameModeName(sess.GameMode), sess.MaxAhead);
             MessageListClass::Instance.PrintMessage(initMsg, 210);
+#endif
         }
     }
 
@@ -720,6 +728,9 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
     if (isObs) {
         const bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
         if (f7Down && !g_mp.PrevObsF7Down) {
+#if SFC_AUTO_EDITION
+            hudEnabled = !hudEnabled;
+#else
             const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             if (shiftDown) {
                 hudEnabled = true;
@@ -730,11 +741,13 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
                 hudEnabled = !hudEnabled;
                 Config::SaveHudVisible(hudEnabled);
             }
+#endif
         }
         g_mp.PrevObsF7Down = f7Down;
         return;
     }
 
+#if !SFC_AUTO_EDITION
     // Optional Shift+F12 manual sync diagnostic ping for active MP players (zero accidental F12 triggers)
     if (pPlayer) {
         const bool shiftF12Down =
@@ -745,6 +758,7 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
         }
         g_mp.PrevShiftF12Down = shiftF12Down;
     }
+#endif
 }
 
 void MpB3Transport::OnEventExecute(EventClass* pEvent) noexcept {

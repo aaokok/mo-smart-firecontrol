@@ -41,9 +41,19 @@
 | `SFC_HookA_MainLoop_PreQueueAI` | `0x0055DE3A` | `0x6` | `89 0D 64 B5 A8 00` | `Logic.AI()` 后、`Queue_AI()` 前主循环 | 零重叠 |
 | `SFC_HookD_GScreen_DrawText` | `0x004F4583` | `0x6` | `8B 0D 40 76 88 00` | 顶层屏幕文字 HUD 渲染 | 零重叠 |
 
+## 双版本产物说明（100% 联机互通）
+
+一次编译（`cmd /c scripts\build_x86.bat`）同时产出两个版本，均使用同一套 B3 协议（选手与裁判/OB 可自由混用，零不同步）：
+
+| 版本 | 编译宏 | 产出位置（已重命名为标准名防冲突） | 特性与适用对象 |
+| :--- | :---: | :--- | :--- |
+| **调试版（Debug Edition）** | `SFC_AUTO_EDITION=0` | `build/release/debug/SmartFireControl.dll` | 联机开局默认 `Off`；左上角极简/详细遥测 HUD（`F7` / `Shift+F7`）、`F8` 切模式广播、`Shift+F12` 同步检测、`F9` 快照导出。适合开发者、OB 观战与排障。 |
+| **自动纯净版（Auto Clean Edition）** | `SFC_AUTO_EDITION=1` | `build/release/auto/SmartFireControl.dll` | **开局默认全军自动（`AllUnits`）**；零左上角 HUD、零开局/弹窗遮挡；仅在**左下角底部工具栏上方**挂一条极简状态提醒（`智能火控: 全军自动`）；保留 `F8` 随时开关与 `F7` 隐藏提醒。适合比赛选手实战测试。 |
+
 > **常用构建与部署命令**（在仓库根目录执行）：
-> - 编译 + 四方 Hook 校验：`cmd /c scripts\build_x86.bat`
+> - 一键编译双版本 + 四方 Hook 校验：`cmd /c scripts\build_x86.bat`
 > - 离线求解器回归测试：`.\build\x86-release\sfc_sim.exe --test`
-> - 部署到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install`
+> - 部署调试版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition debug`
+> - 部署自动纯净版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition auto`
 > - 收集日志：`.\scripts\deploy_local_test.ps1 -Action collect-log`
 > - 干净卸载：`.\scripts\deploy_local_test.ps1 -Action uninstall`
