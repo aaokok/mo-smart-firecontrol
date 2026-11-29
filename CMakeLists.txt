@@ -124,6 +124,7 @@ if(SFC_BUILD_SIM)
         sim/sim_unit_tests.cpp
         sim/sim_arena.cpp
         sim/sim_real_arena.cpp
+        sim/snapshot_replay.cpp
         sim/main.cpp
     )
 

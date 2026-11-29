@@ -432,6 +432,9 @@ void DumpDetailedProbeSnapshot(const char* trigger) {
         st2.SolveHist[0], st2.SolveHist[1], st2.SolveHist[2], st2.SolveHist[3],
         st2.SolveHist[4], st2.SolveHist[5], st2.SolveHist[6], st2.SolveHist[7]);
 
+    // Export machine-readable decision snapshot (zero new hooks, zero gameplay side effects)
+    FireControlSolver::ExportDecisionSnapshot(trigger, frame);
+
     wchar_t msg[160]{};
     std::swprintf(msg, 160,
         L"[智能火控] 战况 我:%d(HP:%d) 敌:%d(HP:%d) | 切靶:%u(移:%u) 耗时:%.0fus",

@@ -1,10 +1,13 @@
 #include "solver/fire_control_solver.h"
 
+#include "bridge/ares_interop.h"
+#include "bridge/logger.h"
 #include "control/fire_control_state.h"
 #include "control/order_dispatcher.h"
 #include "solver/battlefield_snapshot.h"
 #include "solver/cease_fire_guard.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/decision_snapshot.h"
 #include "solver/shooter_builder.h"
 #include "solver/solver_context.h"
 #include "solver/solver_pipeline.h"
@@ -18,14 +21,20 @@
 #include <RulesClass.h>
 #include <SessionClass.h>
 #include <TechnoClass.h>
+#include <TechnoTypeClass.h>
 #include <TemporalClass.h>
+#include <WarheadTypeClass.h>
 
+#include <cstdio>
+#include <cstring>
 #include <windows.h>
 
 namespace sfc {
 namespace {
 
 SolverContext g_ctx{};
+SolverContext g_snapCtx{};
+SnapshotBuffer g_snapBuf{};
 int           g_lastSolveFrame = -999;
 LARGE_INTEGER g_qpcFreq{};
 
@@ -212,6 +221,87 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
             ++st.SolveHist[LatencyHistBucket(cycleUs)];
         }
     }
+}
+
+bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentFrame) noexcept {
+    if (!IsAllowedSingleplayer()) {
+        return false;
+    }
+    HouseClass* pPlayer = HouseClass::CurrentPlayer;
+    RulesClass* pRules = RulesClass::Instance;
+    if (!pPlayer || !pRules) {
+        return false;
+    }
+
+    // Export using AllUnits if mode is Off so F9 always captures actionable battlefield decisions
+    const FireControlMode liveMode = FireControlState::GetMode();
+    const FireControlMode snapMode = (liveMode == FireControlMode::Off) ? FireControlMode::AllUnits : liveMode;
+
+    g_snapCtx.ResetAll();
+    std::memcpy(g_snapCtx.LosMemo, g_ctx.LosMemo, sizeof(g_snapCtx.LosMemo));
+    g_snapBuf.Reset();
+    g_snapBuf.Frame = currentFrame;
+    g_snapBuf.MaxOrdersPerFrame = OrderDispatcher::kMaxOrdersPerFrame;
+    std::strncpy(g_snapBuf.Trigger, trigger ? trigger : "F9", sizeof(g_snapBuf.Trigger) - 1);
+    const auto& ares = AresInterop::GetStatus();
+    std::snprintf(g_snapBuf.RulesLabel, sizeof(g_snapBuf.RulesLabel), "Live_%s_0x%08X",
+                  ares.VersionLabel ? ares.VersionLabel : "Ares", ares.PeTimestamp);
+
+    BuildBattlefieldSnapshot(g_snapCtx, pPlayer, pRules);
+    if (g_snapCtx.EnemyCount == 0) {
+        Logger::Log("[SNAPSHOT] Skipped at Frame=%d (no visible enemies).", currentFrame);
+        return false;
+    }
+    BuildFriendShootersAndSort(g_snapCtx, pPlayer, pRules, currentFrame, snapMode);
+
+    // Record warhead dictionary, unit names, SelfAllyIdx, InAutoCooldown & pre-Step-4 CurTargetLosBlocked
+    if (g_snapCtx.RangeParams.RadSiteWarhead) {
+        g_snapBuf.RegisterWarhead(g_snapCtx.RangeParams.RadSiteWarhead, g_snapCtx.RangeParams.RadSiteWarhead->ID);
+    }
+    for (int i = 0; i < g_snapCtx.EnemyCount; ++i) {
+        const EnemySnap& e = g_snapCtx.Enemies[i];
+        const char* id = (e.Type && e.Type->ID[0]) ? e.Type->ID : "ENEMY";
+        std::strncpy(g_snapBuf.EnemyNames[i], id, sizeof(g_snapBuf.EnemyNames[i]) - 1);
+    }
+    for (int i = 0; i < g_snapCtx.FriendCount; ++i) {
+        const FriendSnap& f = g_snapCtx.Friends[i];
+        const char* id = (f.Type && f.Type->ID[0]) ? f.Type->ID : "FRIEND";
+        std::strncpy(g_snapBuf.FriendNames[i], id, sizeof(g_snapBuf.FriendNames[i]) - 1);
+        g_snapBuf.InAutoCooldown[i] = FireControlState::IsInAutoRetargetCooldown(f.UniqueId, currentFrame);
+        g_snapBuf.PreCurTargetLosBlocked[i] = f.CurTargetLosBlocked;
+        g_snapBuf.SelfAllyIdx[i] = -1;
+        for (int ai = 0; ai < g_snapCtx.AllyCount; ++ai) {
+            if (g_snapCtx.Allies[ai].Ptr == f.Ptr) {
+                g_snapBuf.SelfAllyIdx[i] = static_cast<int16_t>(ai);
+                break;
+            }
+        }
+        for (uint8_t wi = 0; wi < f.WeaponCount && wi < 2; ++wi) {
+            if (f.Weapons[wi].Warhead) {
+                g_snapBuf.RegisterWarhead(f.Weapons[wi].Warhead, f.Weapons[wi].Warhead->ID);
+            }
+        }
+    }
+    g_snapBuf.CollectVersesTable(g_snapCtx);
+
+    // Dry-run Step 3+4 with read-only engine queries (ZERO gameplay orders, recordAutoCooldown=false)
+    RecordingDryRunOps<LiveEngineOps> recOps{ &g_snapCtx, &g_snapBuf, LiveEngineOps{} };
+    RunSolveAndDispatch(g_snapCtx, currentFrame, g_snapBuf.MaxOrdersPerFrame, recOps, g_snapBuf.Telemetry, false);
+
+    char outName[128]{};
+    std::snprintf(outName, sizeof(outName), "SmartFireControl_snapshot_f%d.json", currentFrame);
+    FILE* fp = std::fopen(outName, "wb");
+    if (!fp) {
+        Logger::Log("[SNAPSHOT] Failed to open '%s' for writing.", outName);
+        return false;
+    }
+    const bool ok = WriteDecisionSnapshotJson(fp, g_snapCtx, g_snapBuf);
+    std::fclose(fp);
+    Logger::Log("[SNAPSHOT] Exported '%s' (Friends=%d Enemies=%d Allies=%d Warheads=%d Verses=%d Probes=%d Retargets=%d Cease=%d)",
+                outName, g_snapCtx.FriendCount, g_snapCtx.EnemyCount, g_snapCtx.AllyCount,
+                g_snapBuf.WarheadCount, g_snapBuf.VersesCount, g_snapBuf.ProbeCount,
+                g_snapBuf.Telemetry.Retargets, g_snapBuf.Telemetry.CeaseFires);
+    return ok;
 }
 
 } // namespace sfc

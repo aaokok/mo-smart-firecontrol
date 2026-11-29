@@ -2,6 +2,7 @@
 #include "sim_arena.h"
 #include "sim_real_arena.h"
 #include "sim_unit_tests.h"
+#include "snapshot_replay.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -11,10 +12,15 @@ int main(int argc, char** argv) {
     bool runTests = true;
     bool runArena = true;
     bool forceSynthetic = false;
+    bool swapSides = true;
     const char* rulesPath = sfc::sim::RulesMoDb::kDefaultMoRulesPath;
     const char* filterScenario = nullptr;
     const char* dumpUnitId = nullptr;
+    const char* csvOutputPath = nullptr;
+    const char* replayPath = nullptr;
+    int explainFriendIdx = -1; // -1 = none, -2 = all/diffs, >=0 = specific friend index
     uint32_t seed = 1337u;
+    int seedCount = 5;
 
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--tests-only") == 0) {
@@ -23,32 +29,66 @@ int main(int argc, char** argv) {
             runTests = false;
         } else if (std::strcmp(argv[i], "--synthetic") == 0) {
             forceSynthetic = true;
+        } else if (std::strcmp(argv[i], "--swap") == 0) {
+            swapSides = true;
+        } else if (std::strcmp(argv[i], "--no-swap") == 0) {
+            swapSides = false;
         } else if (std::strcmp(argv[i], "--rules") == 0 && (i + 1) < argc) {
             rulesPath = argv[++i];
         } else if (std::strcmp(argv[i], "--scenario") == 0 && (i + 1) < argc) {
             filterScenario = argv[++i];
         } else if (std::strcmp(argv[i], "--dump-unit") == 0 && (i + 1) < argc) {
             dumpUnitId = argv[++i];
+        } else if (std::strcmp(argv[i], "--csv") == 0 && (i + 1) < argc) {
+            csvOutputPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--replay") == 0 && (i + 1) < argc) {
+            replayPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--explain") == 0 && (i + 1) < argc) {
+            const char* arg = argv[++i];
+            if (std::strcmp(arg, "all") == 0) {
+                explainFriendIdx = -2;
+            } else {
+                explainFriendIdx = std::atoi(arg);
+            }
         } else if (std::strcmp(argv[i], "--seed") == 0 && (i + 1) < argc) {
             seed = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else if (std::strcmp(argv[i], "--seeds") == 0 && (i + 1) < argc) {
+            seedCount = std::atoi(argv[++i]);
+            if (seedCount < 1) seedCount = 1;
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             std::printf("SmartFireControl Offline Simulator (Single Source of Truth)\n");
             std::printf("Usage: sfc_sim.exe [options]\n");
             std::printf("  --rules <path>      Path to MO 3.3.6 rulesmo.ini (default: %s)\n",
                         sfc::sim::RulesMoDb::kDefaultMoRulesPath);
+            std::printf("  --replay <json>     Replay a live F9 decision snapshot JSON & check parity/diffs\n");
+            std::printf("  --explain <all|N>   With --replay, print Top-3 candidate score breakdown\n");
             std::printf("  --synthetic         Run built-in synthetic scenarios instead of real MO rules\n");
             std::printf("  --tests-only        Run Level 1 deterministic regression tests only\n");
             std::printf("  --arena-only        Run Level 2 30 FPS A/B combat arena only\n");
             std::printf("  --scenario <substr> Filter scenarios by substring (e.g. R1, R4, S3)\n");
             std::printf("  --dump-unit <ID>    Print resolved MO 3.3.6 unit profile from rulesmo.ini\n");
-            std::printf("  --seed <u32>        Deterministic RNG seed (default: 1337)\n");
+            std::printf("  --seed <u32>        Base deterministic RNG seed (default: 1337)\n");
+            std::printf("  --seeds <N>         Number of paired seeds per scenario (default: 5)\n");
+            std::printf("  --swap / --no-swap  Enable/disable Blue<->Red side swap (default: --swap)\n");
+            std::printf("  --csv <path>        Export per-run paired arena metrics to CSV\n");
             return 0;
         }
     }
 
     int exitCode = 0;
 
-    // Level 1 unit tests always run first with clean synthetic fixtures
+    // Dedicated snapshot replay mode (Microscope)
+    if (replayPath) {
+        sfc::sim::RulesMoDb db;
+        sfc::sim::RulesMoDb* dbPtr = nullptr;
+        if (!forceSynthetic && db.LoadFromIni(rulesPath)) {
+            dbPtr = &db;
+        }
+        const auto rs = sfc::sim::ReplayDecisionSnapshot(replayPath, dbPtr, explainFriendIdx, false);
+        return rs.Loaded ? 0 : 1;
+    }
+
+    // Level 1 synthetic unit tests always run first
     if (runTests) {
         const auto sum = sfc::sim::RunOfflineUnitTests();
         if (sum.Failed > 0) {
@@ -66,18 +106,45 @@ int main(int argc, char** argv) {
         return exitCode;
     }
 
-    if (runArena) {
-        if (!forceSynthetic) {
-            sfc::sim::RulesMoDb db;
-            if (db.LoadFromIni(rulesPath)) {
-                db.PrintLoadSummary();
-                sfc::sim::RunAllRealArenaComparisons(db, filterScenario, seed);
-                return exitCode;
-            }
-            std::printf("[INFO] Real rulesmo.ini not found at '%s'; falling back to synthetic arena.\n\n",
+    // Load real MO 3.3.6 rules once if available
+    sfc::sim::RulesMoDb db;
+    bool realLoaded = false;
+    if (!forceSynthetic) {
+        realLoaded = db.LoadFromIni(rulesPath);
+        if (realLoaded) {
+            db.PrintLoadSummary();
+        } else {
+            std::printf("[INFO] Real rulesmo.ini not found at '%s'; falling back to synthetic mode.\n\n",
                         rulesPath);
         }
-        sfc::sim::RunAllArenaComparisons(filterScenario, seed);
+    }
+
+    // Level 1B real-rules deterministic boundary tests + snapshot export/replay round-trip self-test
+    if (runTests && realLoaded) {
+        const auto rsum = sfc::sim::RunRealRulesUnitTests(db);
+        if (rsum.Failed > 0) {
+            exitCode = 1;
+        }
+        const bool rtOk = sfc::sim::RunSnapshotRoundTripSelfTest(db);
+        std::printf("  [%s] R_T6_DecisionSnapshotExportReplayRoundTrip (100%% parity + Verses calib)\n\n",
+                    rtOk ? "PASS" : "FAIL");
+        if (!rtOk) {
+            exitCode = 1;
+        }
+    }
+
+    if (runArena) {
+        if (realLoaded) {
+            sfc::sim::RealArenaRunConfig cfg{};
+            cfg.FilterName = filterScenario;
+            cfg.BaseSeed = seed;
+            cfg.SeedCount = seedCount;
+            cfg.SwapSides = swapSides;
+            cfg.CsvOutputPath = csvOutputPath;
+            sfc::sim::RunAllRealArenaComparisons(db, cfg);
+        } else {
+            sfc::sim::RunAllArenaComparisons(filterScenario, seed);
+        }
     }
 
     return exitCode;

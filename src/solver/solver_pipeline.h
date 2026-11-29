@@ -97,6 +97,8 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
 
         double roleMult = 1.0;
         e.Tier = 1;
+        e.IsHostageMaster = false;
+        e.PendingControlMask = ControlBits::None;
 
         if (e.IsBuilding && !e.IsArmed) {
             roleMult = kBuildingDiscount;
@@ -218,7 +220,8 @@ inline void RunSolveAndDispatch(
     int currentFrame,
     int maxOrdersPerFrame,
     EngineOps&& ops,
-    SolveCycleTelemetry& outTel) noexcept {
+    SolveCycleTelemetry& outTel,
+    bool recordAutoCooldown = true) noexcept {
     outTel = SolveCycleTelemetry{};
     int losChecksThisCycle = 0;
     int lazyLosChecksThisCycle = 0;
@@ -416,7 +419,9 @@ inline void RunSolveAndDispatch(
 
                     if (IsFireErrorAcceptable(fe, f.IsMoving)) {
                         if (ops.AssignTarget(f, candE, cand.EnemyIdx, actualWi)) {
-                            FireControlState::RecordAutoRetarget(f.UniqueId, currentFrame);
+                            if (recordAutoCooldown) {
+                                FireControlState::RecordAutoRetarget(f.UniqueId, currentFrame);
+                            }
                             ++outTel.Retargets;
                             if (!isDirect) {
                                 ++outTel.SpecialOrders;
