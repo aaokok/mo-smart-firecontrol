@@ -19,6 +19,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
     HouseClass* pPlayer,
     RulesClass* pRules,
     int currentFrame,
-    FireControlMode mode) noexcept;
+    FireControlMode mode,
+    bool allowSideEffects = true) noexcept;
 
 } // namespace sfc

@@ -38,8 +38,10 @@ SnapshotBuffer g_snapBuf{};
 int           g_lastSolveFrame = -999;
 LARGE_INTEGER g_qpcFreq{};
 
-bool IsAllowedSingleplayer() noexcept {
-    if (!SessionClass::IsSingleplayer()) {
+bool IsAllowedActivePlayerSession() noexcept {
+    // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
+    // Observers NEVER run local solver or transmit packets (they still execute Hook E in sync).
+    if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
         return false;
     }
     if (!HouseClass::CurrentPlayer || HouseClass::IsCurrentPlayerObserver()) {
@@ -76,10 +78,11 @@ struct LiveEngineOps {
         return VerifySpecialChannelNativeGate(f, e.Ptr);
     }
     bool AssignTarget(const FriendSnap& f, const EnemySnap& e, int /*enemyIdx*/, int8_t /*weaponIdx*/) const noexcept {
-        return OrderDispatcher::AssignTargetSilent(f.Ptr, e.Ptr, f.IsMoving);
+        const bool isSpecial = (f.ActiveChannel != ChannelBits::Direct);
+        return OrderDispatcher::AssignTargetSilent(f.Ptr, e.Ptr, f.IsMoving, isSpecial);
     }
     void CeaseFire(const FriendSnap& f) const noexcept {
-        OrderDispatcher::CeaseFireSilent(f.Ptr);
+        OrderDispatcher::CeaseFireSilent(f.Ptr, CeaseFireReason::SolverClear);
     }
 };
 
@@ -104,7 +107,7 @@ void FireControlSolver::ResetMatch() noexcept {
 }
 
 void FireControlSolver::Tick(int currentFrame) noexcept {
-    if (!IsAllowedSingleplayer()) {
+    if (!IsAllowedActivePlayerSession()) {
         return;
     }
     const FireControlMode mode = FireControlState::GetMode();
@@ -186,8 +189,13 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         BuildFriendShootersAndSort(g_ctx, pPlayer, pRules, currentFrame, mode);
 
     // Step 3 & Step 4: Pure-data scoring (Direct + Special Channels), budgeted LOS + fallback & silent dispatch
+    const bool isMp = SessionClass::IsMultiplayer();
+    const int orderLimit = isMp
+        ? MpB3Transport::kMaxRetargetPerFrame
+        : OrderDispatcher::kMaxOrdersPerFrame;
+    const int autoCooldownPad = isMp ? SessionClass::Instance.MaxAhead : 0;
     SolveCycleTelemetry tel{};
-    RunSolveAndDispatch(g_ctx, currentFrame, OrderDispatcher::kMaxOrdersPerFrame, LiveEngineOps{}, tel);
+    RunSolveAndDispatch(g_ctx, currentFrame, orderLimit, LiveEngineOps{}, tel, true, autoCooldownPad);
 
     QueryPerformanceCounter(&t1);
     auto& st = FireControlState::Stats();
@@ -224,7 +232,7 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
 }
 
 bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentFrame) noexcept {
-    if (!IsAllowedSingleplayer()) {
+    if (!IsAllowedActivePlayerSession()) {
         return false;
     }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
@@ -252,7 +260,7 @@ bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentF
         Logger::Log("[SNAPSHOT] Skipped at Frame=%d (no visible enemies).", currentFrame);
         return false;
     }
-    BuildFriendShootersAndSort(g_snapCtx, pPlayer, pRules, currentFrame, snapMode);
+    BuildFriendShootersAndSort(g_snapCtx, pPlayer, pRules, currentFrame, snapMode, false);
 
     // Record warhead dictionary, unit names, SelfAllyIdx, InAutoCooldown & pre-Step-4 CurTargetLosBlocked
     if (g_snapCtx.RangeParams.RadSiteWarhead) {

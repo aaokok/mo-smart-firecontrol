@@ -1,6 +1,7 @@
 #include "bridge/ares_interop.h"
 #include "bridge/config.h"
 #include "bridge/logger.h"
+#include "bridge/mp_b3_transport.h"
 #include "control/fire_control_state.h"
 #include "solver/damage_matrix_cache.h"
 #include "solver/fire_control_solver.h"
@@ -10,6 +11,7 @@
 #include <CaptureManagerClass.h>
 #include <CommandClass.h>
 #include <Drawing.h>
+#include <EventClass.h>
 #include <FootClass.h>
 #include <Fundamentals.h>
 #include <HouseClass.h>
@@ -32,6 +34,10 @@
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
+
+#ifndef SFC_AUTO_EDITION
+#define SFC_AUTO_EDITION 0
+#endif
 
 namespace sfc {
 namespace {
@@ -62,8 +68,9 @@ struct ProbeState {
 ProbeState g_state{};
 
 bool IsAllowedSession() noexcept {
-    // Hard compliance boundary: strictly single-player (Skirmish / Campaign); silent in Internet / Observer
-    if (!SessionClass::IsSingleplayer()) {
+    // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
+    // Observers never run local solver/hotkeys (they still execute Hook E in lockstep).
+    if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
         return false;
     }
     if (!HouseClass::CurrentPlayer || HouseClass::IsCurrentPlayerObserver()) {
@@ -96,6 +103,7 @@ void ResetMatchState(const char* reason) {
 
     FireControlState::ResetMatch();
     FireControlSolver::ResetMatch();
+    MpB3Transport::ResetMatch();
 
     Logger::Log("[LIFECYCLE] ResetMatchState reason=%s GameMode=%d Mode=%d",
         reason,
@@ -461,13 +469,23 @@ void HandleCycleMode(const char* source) {
         return;
     }
     const auto nextMode = FireControlState::CycleMode();
-    Config::SaveDefaultMode(nextMode);
+    if (SessionClass::IsMultiplayer()) {
+        // Keep MP matches explicit opt-in without overwriting the player's SP INI preference,
+        // and transparently announce the mode change to all peers & observers.
+        MpB3Transport::BroadcastModeStatus(nextMode);
+    } else {
+#if !SFC_AUTO_EDITION
+        Config::SaveDefaultMode(nextMode);
+#endif
+    }
+#if !SFC_AUTO_EDITION
     wchar_t msg[128]{};
     std::swprintf(msg, 128, L"[智能火控] 模式切换 -> [%ls]",
         FireControlState::GetModeDisplayName(nextMode));
     MessageListClass::Instance.PrintMessage(msg, 120);
-    Logger::Log("[MODE] Source=%s Frame=%d Mode=%d",
-        source, Unsorted::CurrentFrame, static_cast<int>(nextMode));
+#endif
+    Logger::Log("[MODE] Source=%s Frame=%d IsMP=%d Mode=%d",
+        source, Unsorted::CurrentFrame, SessionClass::IsMultiplayer() ? 1 : 0, static_cast<int>(nextMode));
 }
 
 // Native CommandClass registrations (must be allocated via GameCreate<T>() to match engine heap)
@@ -569,14 +587,15 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
     const void* pTarget = R->Stack<void*>(0x8);
     const void* pDest = R->Stack<void*>(0xC);
     const int frame = Unsorted::CurrentFrame;
+    const int32_t mpDelay = SessionClass::IsMultiplayer() ? SessionClass::Instance.MaxAhead : 0;
     auto* pType = pThis->GetTechnoType();
     const uint32_t uid = static_cast<uint32_t>(pThis->UniqueID);
 
     // Split player "movement intent" vs "focus-fire intent":
     // - Mission::Move / QMove / AttackMove -> player controls positioning only; OpportunityFire targeting stays active!
-    // - Mission::Attack -> explicit target focus (60f override; friendly/cell targets yield indefinitely in FireControlSolver).
-    // - Mission::Unload -> stance/deploy switch (short 10f override).
-    // - Mission::Stop / Enter / Capture / Sabotage / Repair -> 45f override.
+    // - Mission::Attack -> explicit target focus (60f+MaxAhead override; friendly/cell targets yield indefinitely in FireControlSolver).
+    // - Mission::Unload -> stance/deploy switch (short 10f+MaxAhead override).
+    // - Mission::Stop / Enter / Capture / Sabotage / Repair -> 45f+MaxAhead override.
     switch (static_cast<Mission>(mission)) {
     case Mission::Attack: {
         // Ctrl+Shift click converts Mission::Attack into AttackMove inside Player_Assign_Mission (techno.cpp:3575).
@@ -596,7 +615,8 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
                     targetUid = static_cast<uint32_t>(pTgtTech->UniqueID);
                 }
             }
-            sfc::FireControlState::RecordHumanAttack(uid, frame, targetUid);
+            sfc::FireControlState::RecordHumanAttack(uid, frame, targetUid, mpDelay);
+            sfc::MpB3Transport::ClearPendingUnit(uid);
         } else {
             sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
         }
@@ -611,16 +631,19 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
         sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
         break;
     case Mission::Unload:
-        sfc::FireControlState::RecordHumanDeploy(uid, frame);
+        sfc::FireControlState::RecordHumanDeploy(uid, frame, mpDelay);
+        sfc::MpB3Transport::ClearPendingUnit(uid);
         break;
     case Mission::Stop:
-        sfc::FireControlState::RecordHumanStop(uid, frame);
+        sfc::FireControlState::RecordHumanStop(uid, frame, mpDelay);
+        sfc::MpB3Transport::ClearPendingUnit(uid);
         break;
     case Mission::Enter:
     case Mission::Capture:
     case Mission::Sabotage:
     case Mission::Repair:
-        sfc::FireControlState::RecordHumanOtherOrder(uid, frame);
+        sfc::FireControlState::RecordHumanOtherOrder(uid, frame, mpDelay);
+        sfc::MpB3Transport::ClearPendingUnit(uid);
         break;
     default:
         break;
@@ -663,18 +686,21 @@ DEFINE_HOOK(0x006FFE00, SFC_HookC2_Techno_ClickedEvent, 0x6) {
 
     const int evType = R->Stack<int>(0x4);
     const int frame = Unsorted::CurrentFrame;
+    const int32_t mpDelay = SessionClass::IsMultiplayer() ? SessionClass::Instance.MaxAhead : 0;
     auto* pType = pThis->GetTechnoType();
     const uint32_t uid = static_cast<uint32_t>(pThis->UniqueID);
 
     switch (static_cast<EventType>(evType)) {
     case EventType::Idle:
-        sfc::FireControlState::RecordHumanStop(uid, frame);
+        sfc::FireControlState::RecordHumanStop(uid, frame, mpDelay);
+        sfc::MpB3Transport::ClearPendingUnit(uid);
         break;
     case EventType::Scatter:
         sfc::FireControlState::ClearManualOverrideOnActiveOrder(uid, frame);
         break;
     case EventType::Deploy:
-        sfc::FireControlState::RecordHumanDeploy(uid, frame);
+        sfc::FireControlState::RecordHumanDeploy(uid, frame, mpDelay);
+        sfc::MpB3Transport::ClearPendingUnit(uid);
         break;
     default:
         break;
@@ -701,8 +727,21 @@ DEFINE_HOOK(0x006FFE00, SFC_HookC2_Techno_ClickedEvent, 0x6) {
     return 0;
 }
 
+// Hook E: EventClass::Execute entry (0x004C6CB0, sz=0x6, 29B before Ares 0x4C6CCD)
+// Runs on EVERY client (sender, opponent, observer) for synchronized B3 Archive(0x1E) sentinel commands.
+DEFINE_HOOK(0x004C6CB0, SFC_HookE_EventClass_Execute, 0x6) {
+    auto* pEvent = R->ECX<EventClass*>();
+    sfc::MpB3Transport::OnEventExecute(pEvent);
+    return 0;
+}
+
 // Hook A: Main_Loop immediately after Logic.AI() and before Queue_AI (0x0055DE3A, sz=0x6)
 DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
+    sfc::SyncConfigStateOnce();
+    const int frame = Unsorted::CurrentFrame;
+    sfc::MpB3Transport::BeginFrame(frame);
+    sfc::MpB3Transport::OnMainLoopTick(sfc::g_state.HudEnabled, sfc::g_state.HudCompact);
+
     if (!sfc::IsAllowedSession()) {
         return 0;
     }
@@ -711,22 +750,48 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         sfc::SyncConfigStateOnce();
         sfc::g_state.SelfTestDoneThisMatch = true;
         sfc::AresInterop::Initialize();
-        sfc::AresInterop::RunVersesSelfTest();
-        wchar_t initMsg[160]{};
-        std::swprintf(initMsg, 160,
-            L"[智能火控] 已激活 [%ls] | F8:切模式  F7:显隐HUD (Shift+F7:详细)  F9:快照",
-            sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
-        MessageListClass::Instance.PrintMessage(initMsg, 180);
+
+#if SFC_AUTO_EDITION
+        // Auto Clean Edition: always start directly in AllUnits with zero top-left HUD / popup banners.
+        sfc::g_state.HudEnabled = true;
+        sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
+        if (SessionClass::IsMultiplayer()) {
+            sfc::MpB3Transport::BroadcastModeStatus(sfc::FireControlMode::AllUnits);
+        }
+#else
+        if (SessionClass::IsMultiplayer()) {
+            // Multiplayer matches always start Off (explicit opt-in via F8 for fair ON vs OFF / BOTH ON testing).
+            sfc::FireControlState::SetMode(sfc::FireControlMode::Off);
+            wchar_t initMsg[180]{};
+            std::swprintf(initMsg, 180,
+                L"[智能火控 B3联机] 已就绪 (默认关闭) | F8:开关/切模式  F7:显隐HUD (Shift+F7:详细)  Shift+F12:同步检测");
+            MessageListClass::Instance.PrintMessage(initMsg, 210);
+        } else {
+            // Restore saved single-player INI preference if returning from an MP match in the same session.
+            sfc::FireControlState::SetMode(sfc::Config::Get().DefaultMode);
+            sfc::AresInterop::RunVersesSelfTest();
+            wchar_t initMsg[160]{};
+            std::swprintf(initMsg, 160,
+                L"[智能火控] 已激活 [%ls] | F8:切模式  F7:显隐HUD (Shift+F7:详细)  F9:快照",
+                sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
+            MessageListClass::Instance.PrintMessage(initMsg, 180);
+        }
+#endif
     }
 
     // Convenience edge-triggered hotkeys (only when game window has focus)
     if (Game::IsFocused) {
         const bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
         const bool f8Down = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+#if !SFC_AUTO_EDITION
         const bool f9Down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+#endif
 
         if (f7Down && !sfc::g_state.PrevF7Down) {
             sfc::SyncConfigStateOnce();
+#if SFC_AUTO_EDITION
+            sfc::g_state.HudEnabled = !sfc::g_state.HudEnabled;
+#else
             const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
             if (shiftDown) {
                 sfc::g_state.HudEnabled = true;
@@ -741,20 +806,21 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
                 MessageListClass::Instance.PrintMessage(
                     sfc::g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
             }
+#endif
         }
         if (f8Down && !sfc::g_state.PrevF8Down) {
             sfc::HandleCycleMode("F8_Hotkey");
         }
+#if !SFC_AUTO_EDITION
         if (f9Down && !sfc::g_state.PrevF9Down) {
             sfc::DumpDetailedProbeSnapshot("F9_Hotkey");
         }
+        sfc::g_state.PrevF9Down = f9Down;
+#endif
 
         sfc::g_state.PrevF7Down = f7Down;
         sfc::g_state.PrevF8Down = f8Down;
-        sfc::g_state.PrevF9Down = f9Down;
     }
-
-    const int frame = Unsorted::CurrentFrame;
 
     // Step 3 V1 smart fire-control solver tick (4-frame cadence, strict compliance & manual override guards)
     sfc::FireControlSolver::Tick(frame);
@@ -767,7 +833,57 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
 
 // Hook D: GScreenClass_DrawText (0x004F4583, sz=0x6)
 DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
-    if (!sfc::g_state.HudEnabled || !sfc::IsAllowedSession()) {
+    if (!sfc::g_state.HudEnabled) {
+        return 0;
+    }
+#if SFC_AUTO_EDITION
+    // Auto Clean Edition: zero top-left telemetry; only a subtle bottom-left reminder above MO's bottom toolbar.
+    const bool isMp = SessionClass::IsMultiplayer();
+    const bool isSp = SessionClass::IsSingleplayer();
+    if (!isMp && !isSp) {
+        return 0;
+    }
+    const bool isObs = isMp && HouseClass::IsCurrentPlayerObserver();
+    if (!isObs && !sfc::IsAllowedSession()) {
+        return 0;
+    }
+    DSurface* pSurface = DSurface::Composite;
+    if (!pSurface) {
+        return 0;
+    }
+
+    RectangleStruct rect = pSurface->GetRect();
+    const int badgeY = (rect.Height > 64) ? (rect.Height - 52) : 10;
+    Point2D pos{ 12, badgeY };
+
+    COLORREF col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 155));
+    const wchar_t* text = L"智能火控: 全军自动";
+    if (isObs) {
+        col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
+        text = L"智能火控: 观战同步";
+    } else {
+        const auto mode = sfc::FireControlState::GetMode();
+        if (mode == sfc::FireControlMode::Off) {
+            col = static_cast<COLORREF>(Drawing::RGB_To_Int(175, 175, 175));
+            text = L"智能火控: 已关闭";
+        } else if (mode == sfc::FireControlMode::SelectedOnly) {
+            col = static_cast<COLORREF>(Drawing::RGB_To_Int(120, 230, 255));
+            text = L"智能火控: 仅选中";
+        }
+    }
+
+    pSurface->DrawText(text, &rect, &pos, col, 0, TextPrintType::UseGradPal | TextPrintType::Background);
+    return 0;
+#else
+    if (SessionClass::IsMultiplayer()) {
+        sfc::MpB3Transport::DrawMultiplayerHud(
+            sfc::g_state.HudCompact,
+            sfc::g_state.BulletCount,
+            sfc::g_state.HumanCmdCount,
+            sfc::g_state.LastHumanCmdText);
+        return 0;
+    }
+    if (!sfc::IsAllowedSession()) {
         return 0;
     }
 
@@ -830,4 +946,5 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     pSurface->DrawText(line2, &rect, &pos2, colLine2, 0, TextPrintType::UseGradPal | TextPrintType::Background);
 
     return 0;
+#endif
 }

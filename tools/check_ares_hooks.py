@@ -35,6 +35,7 @@ DEFAULT_CANDIDATES: list[tuple[int, int, str]] = [
     (0x00685651, 0x6, "HookL2_Scenario_ClearClasses"),
     (0x00689669, 0x6, "HookL3_Scenario_Load"),
     (0x004F4583, 0x6, "HookD_GScreen_DrawText"),
+    (0x004C6CB0, 0x6, "HookE_EventClass_Execute"),
 ]
 
 
@@ -181,9 +182,10 @@ def parse_patch_section(pe: PE32, label: str) -> list[HookRange]:
         offset, size = struct.unpack_from("<II", pe.data, sec.raw_ptr + pos)
         if offset == 0 and size == 0:
             break
-        if offset == 0 or size == 0 or pos + 8 + size > limit:
+        if offset == 0 or pos + 8 + size > limit:
             break
-        patches.append(HookRange(f"{label}.patch", offset, size, f"patch@0x{offset:08X}({size}B)"))
+        if size > 0:
+            patches.append(HookRange(f"{label}.patch", offset, size, f"patch@0x{offset:08X}({size}B)"))
         pos += 8 + size
     return patches
 

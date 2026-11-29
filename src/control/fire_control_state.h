@@ -15,7 +15,7 @@ struct UnitControlEntry {
     uint32_t ManualTargetUniqueId = 0;
     int32_t ManualAttackUntilFrame = -1;
     int32_t ManualHoldUntilFrame = -1;
-    int32_t LastAutoRetargetFrame = -999;
+    int32_t AutoRetargetUntilFrame = -1;
     int32_t LastTouchedFrame = -999;
 };
 
@@ -68,17 +68,22 @@ public:
     static const wchar_t* GetModeDisplayName(FireControlMode mode) noexcept;
 
     // Record human commands captured by Hook C1 / Hook C2.
-    static void RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame, uint32_t targetUniqueId = 0) noexcept;
-    static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) noexcept;
-    static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame) noexcept;
-    static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    // extraDelayFrames adds Multiplayer MaxAhead so the manual window starts after execution.
+    static void RecordHumanAttack(
+        uint32_t uniqueId,
+        int32_t currentFrame,
+        uint32_t targetUniqueId = 0,
+        int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
     static void ClearManualOverrideOnActiveOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
 
     // Query override / cooldown state for a unit.
     static bool IsUnderManualOverride(uint32_t uniqueId, int32_t currentFrame) noexcept;
     static bool IsManualTargetLocked(uint32_t uniqueId, uint32_t currentTargetUniqueId, int32_t currentFrame) noexcept;
     static bool IsInAutoRetargetCooldown(uint32_t uniqueId, int32_t currentFrame) noexcept;
-    static void RecordAutoRetarget(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    static void RecordAutoRetarget(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
 
     // Periodically compacts stale entries only under high load (>= 75%) when expired entries exist.
     static void MaybePruneStaleEntries(int32_t currentFrame) noexcept;

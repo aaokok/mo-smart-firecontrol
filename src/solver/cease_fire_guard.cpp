@@ -182,7 +182,9 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
                         }
                     }
                     if (ceaseForNegPass || ceaseForInvulnPass) {
-                        OrderDispatcher::CeaseFireSilent(pUnit);
+                        OrderDispatcher::CeaseFireSilent(
+                            pUnit,
+                            ceaseForNegPass ? CeaseFireReason::AntiHealNegFP : CeaseFireReason::InvulnShell);
                         return;
                     }
                 }
@@ -194,14 +196,14 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
         if (!hullHasHostileTgt) {
             if (pHullTgtTech != nullptr &&
                 IsUnintendedFriendlyTarget(pUnit, pHullTgtTech, pPlayer, currentFrame)) {
-                OrderDispatcher::CeaseFireSilent(pUnit);
+                OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::UnintendedFriendly);
             }
             return;
         }
 
         // Case 1: Negative / zero firepower (e.g., SUPR -0.5x heal reversal, RACC 0x) -> ALWAYS cease fire!
         if (pUnit->FirepowerMultiplier <= 0.0) {
-            OrderDispatcher::CeaseFireSilent(pUnit);
+            OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::AntiHealNegFP);
             return;
         }
 
@@ -226,7 +228,7 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
                     tgtIsBuilding ||
                     (tgtCost < solver_cfg::kMindOverloadMinTargetCost);
                 if (shouldBlock && !IsManualExempt(uid, pHullTgtTech, currentFrame)) {
-                    OrderDispatcher::CeaseFireSilent(pUnit);
+                    OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::MindOverload);
                     return;
                 }
             }
@@ -235,7 +237,7 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
         // Case 3: Invulnerable enemy shell (Iron Curtain / 99x SIEG freeze) -> cease fire unless manually locked
         if (pHullTgtTech->IsIronCurtained() || pHullTgtTech->ArmorMultiplier >= solver_cfg::kInvulnArmorThreshold) {
             if (!IsManualExempt(uid, pHullTgtTech, currentFrame)) {
-                OrderDispatcher::CeaseFireSilent(pUnit);
+                OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::InvulnShell);
             }
         }
     };

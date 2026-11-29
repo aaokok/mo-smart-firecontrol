@@ -226,7 +226,8 @@ inline void RunSolveAndDispatch(
     int maxOrdersPerFrame,
     EngineOps&& ops,
     SolveCycleTelemetry& outTel,
-    bool recordAutoCooldown = true) noexcept {
+    bool recordAutoCooldown = true,
+    int autoCooldownPadFrames = 0) noexcept {
     outTel = SolveCycleTelemetry{};
     int losChecksThisCycle = 0;
     int lazyLosChecksThisCycle = 0;
@@ -425,7 +426,7 @@ inline void RunSolveAndDispatch(
                     if (IsFireErrorAcceptable(fe, f.IsMoving)) {
                         if (ops.AssignTarget(f, candE, cand.EnemyIdx, actualWi)) {
                             if (recordAutoCooldown) {
-                                FireControlState::RecordAutoRetarget(f.UniqueId, currentFrame);
+                                FireControlState::RecordAutoRetarget(f.UniqueId, currentFrame, autoCooldownPadFrames);
                             }
                             ++outTel.Retargets;
                             if (!isDirect) {

@@ -19,12 +19,13 @@ string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 # Force static CRT (/MT) for both Release and Debug-like builds to match gamemd.exe / Ares.dll / yrpp-spawner
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 
-add_library(SmartFireControl SHARED
+set(SFC_DLL_SOURCES
     third_party/YRpp/StaticInits.cpp
     src/dllmain.cpp
     src/bridge/config.cpp
     src/bridge/logger.cpp
     src/bridge/ares_interop.cpp
+    src/bridge/mp_b3_transport.cpp
     src/control/fire_control_state.cpp
     src/control/order_dispatcher.cpp
     src/solver/damage_matrix_cache.cpp
@@ -39,73 +40,84 @@ add_library(SmartFireControl SHARED
     src/hooks/probe_hooks.cpp
 )
 
-target_include_directories(SmartFireControl PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/YRpp
-)
-
-target_compile_definitions(SmartFireControl PRIVATE
-    SYR_VER=2
-    HAS_EXCEPTIONS=0
-    NOMINMAX
-    _CRT_SECURE_NO_WARNINGS
-    _WIN32_WINNT=0x0601
-)
-
 # Strictly match YR 1.001 / Ares 3.0 / yrpp-spawner ABI baseline:
 # - /Zp8: 8-byte struct packing (critical for YRpp layout static_asserts)
 # - /EHs-c- /GR- /GS-: disable C++ exceptions, RTTI, security cookie
 # - /arch:SSE2 /Gw /Gy /GF: fast small code
 # - Explicitly NO /GL (LTCG) so .syhks00 section & linker anchors stay predictable
-target_compile_options(SmartFireControl PRIVATE
-    /utf-8
-    /W4
-    /permissive-
-    /Zc:strictStrings-
-    /Zp8
-    /EHs-c-
-    /GR-
-    /GS-
-    /guard:cf-
-    /arch:SSE2
-    /Gw
-    /Gy
-    /GF
-    /O2
-    /Oy-
-    /Zi
-    /wd4100
-    /wd4201
-    /wd4324
-    /wd4458
-    /wd4530
-    /wd4731
-    /wd4740
-    /wd4819
-    /wd4996
-)
+function(configure_sfc_dll_target target_name output_name auto_edition)
+    add_library(${target_name} SHARED ${SFC_DLL_SOURCES})
 
-target_link_options(SmartFireControl PRIVATE
-    /MACHINE:X86
-    /SUBSYSTEM:WINDOWS
-    /OPT:REF
-    /OPT:ICF
-    /INCREMENTAL:NO
-    /MANIFEST:NO
-    /DEBUG
-)
+    target_include_directories(${target_name} PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/YRpp
+    )
 
-target_link_libraries(SmartFireControl PRIVATE
-    user32
-    kernel32
-    gdi32
-)
+    target_compile_definitions(${target_name} PRIVATE
+        SYR_VER=2
+        HAS_EXCEPTIONS=0
+        NOMINMAX
+        _CRT_SECURE_NO_WARNINGS
+        _WIN32_WINNT=0x0601
+        SFC_AUTO_EDITION=${auto_edition}
+    )
 
-set_target_properties(SmartFireControl PROPERTIES
-    OUTPUT_NAME "SmartFireControl"
-    PREFIX ""
-    SUFFIX ".dll"
-)
+    target_compile_options(${target_name} PRIVATE
+        /utf-8
+        /W4
+        /permissive-
+        /Zc:strictStrings-
+        /Zp8
+        /EHs-c-
+        /GR-
+        /GS-
+        /guard:cf-
+        /arch:SSE2
+        /Gw
+        /Gy
+        /GF
+        /O2
+        /Oy-
+        /Zi
+        /wd4100
+        /wd4201
+        /wd4324
+        /wd4458
+        /wd4530
+        /wd4731
+        /wd4740
+        /wd4819
+        /wd4996
+    )
+
+    target_link_options(${target_name} PRIVATE
+        /MACHINE:X86
+        /SUBSYSTEM:WINDOWS
+        /OPT:REF
+        /OPT:ICF
+        /INCREMENTAL:NO
+        /MANIFEST:NO
+        /DEBUG
+    )
+
+    target_link_libraries(${target_name} PRIVATE
+        user32
+        kernel32
+        gdi32
+    )
+
+    set_target_properties(${target_name} PROPERTIES
+        OUTPUT_NAME "${output_name}"
+        PREFIX ""
+        SUFFIX ".dll"
+    )
+endfunction()
+
+# Edition 1: Debug / Telemetry Edition (MP starts Off, top-left HUD, F7/Shift+F7/F8/F9/Shift+F12)
+configure_sfc_dll_target(SmartFireControl "SmartFireControl" 0)
+
+# Edition 2: Auto Clean Edition (Starts AllUnits automatically, zero top-left HUD/popups, subtle bottom-left badge)
+configure_sfc_dll_target(SmartFireControl_Auto "SmartFireControl_Auto" 1)
 
 # ============================================================================
 # Standalone Offline Fire-Control Simulator (Zero YRpp / Game Binary / Hooks)

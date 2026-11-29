@@ -6,16 +6,29 @@
 #include <cstdio>
 #include <windows.h>
 
+#ifndef SFC_AUTO_EDITION
+#define SFC_AUTO_EDITION 0
+#endif
+
 BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID /*lpReserved*/) {
     switch (ulReason) {
     case DLL_PROCESS_ATTACH: {
         DisableThreadLibraryCalls(hModule);
         sfc::Config::Init(hModule);
         const auto& cfg = sfc::Config::Get();
+#if SFC_AUTO_EDITION
+        sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
+#else
         sfc::FireControlState::SetMode(cfg.DefaultMode);
+#endif
         sfc::Logger::Init(sfc::Config::LogPath(), cfg.LogEnabled, cfg.LogMaxSizeKB);
         sfc::Logger::Log(
-            "[DLL] DLL_PROCESS_ATTACH hModule=%p | INI Mode=%d RemMode=%d Hud=%d Compact=%d LogMaxKB=%u HumanLog=%d",
+            "[DLL] DLL_PROCESS_ATTACH Edition=%s hModule=%p | INI Mode=%d RemMode=%d Hud=%d Compact=%d LogMaxKB=%u HumanLog=%d",
+#if SFC_AUTO_EDITION
+            "Auto",
+#else
+            "Debug",
+#endif
             static_cast<void*>(hModule),
             static_cast<int>(cfg.DefaultMode),
             cfg.RememberMode ? 1 : 0,
@@ -52,7 +65,11 @@ SYRINGE_HANDSHAKE(pInfo) {
 
     if (pInfo->Message && pInfo->cchMessage > 0) {
         std::snprintf(pInfo->Message, static_cast<size_t>(pInfo->cchMessage),
-            "SmartFireControl Step4C V2 Solver (MO 3.3.6 / Ares 3.0)");
+#if SFC_AUTO_EDITION
+            "SmartFireControl V2 + MP B3 [Auto] (MO 3.3.6 / Ares 3.0)");
+#else
+            "SmartFireControl V2 + MP B3 [Debug] (MO 3.3.6 / Ares 3.0)");
+#endif
     }
 
     return S_OK;
