@@ -52,7 +52,7 @@
 
 > **常用构建与部署命令**（在仓库根目录执行）：
 > - 一键编译双版本 + 四方 Hook 校验：`cmd /c scripts\build_x86.bat`
-> - 离线求解器回归测试：`.\build\x86-release\sfc_sim.exe --test`
+> - 离线求解器回归测试：`.\build\x86-release\sfc_sim.exe --tests-only`（完整 60 局对比竞技场可直接运行 `cmd /c scripts\run_sim.bat`）
 > - 部署调试版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition debug`
 > - 部署自动纯净版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition auto`
 > - 收集日志：`.\scripts\deploy_local_test.ps1 -Action collect-log`

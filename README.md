@@ -15,7 +15,8 @@
 
 1. **实时护甲克制与最优集火**：基于兰彻斯特法则 + 排序贪心虚拟血量分配，杜绝常规单位火力溢出与残血鞭尸。
 2. **MO 特殊机制语义感知**：自动识别铁幕/99 倍冻结壳跳过、心控人质溯源重定向、三档关键目标保险溢出、EMP/破甲/心控/时空独立分配通道、蓄力/最小射程/负火力停火防护、AOE 溅射与友军误伤规避。
-3. **无侵入交互与绝对玩家优先**：采用**双轨安全发令**（轨 1 静默直写靶 `SetTarget` + `ShouldLoseTargetNow=true` 支持移动开火拉扯且零闪烁，轨 2 保留 `EventClass::OutList` 节流通道），配备 `F7`/`F8`/`F9` 原生热键、射程内缩防追击与玩家手动操作冷却接管，确保不抢操作、不卡帧（实测 95v95 稳态求解耗时仅 `20~92 μs`，300~319 单位高低地全通道混战稳态耗时仅 `104~151 μs`，1 帧 Guard `1.6~2.3 μs`，远低于 `0.3 ms` 目标）。
+3. **无侵入交互与绝对玩家优先**：采用**单机/联机双轨安全发令**（单机轨 1 静默直写靶 `SetTarget` + `ShouldLoseTargetNow=true` 支持移动开火拉扯且零闪烁；联机轨 2 走 Route B3 `EventType::Archive (0x1E)` 帧同步协议全员 + OB 零不同步执行），配备 `F7`/`Shift+F7`/`F8`/`F9`/`Shift+F12` 热键与 `SmartFireControl.ini` 持久化配置、射程内缩防追击与玩家手动操作冷却接管，确保不抢操作、不卡帧（实测 95v95 稳态求解耗时仅 `20~92 μs`，300~319 单位高低地全通道混战稳态耗时仅 `104~151 μs`，1 帧 Guard `1.6~2.3 μs`，远低于 `0.3 ms` 目标）。
+4. **双版本产物与独立离线仿真回归**：一次编译同时产出 **Debug 调试版** 与 **Auto 自动纯净版**（均 100% 联机协议互通）；配套零 Hook 独立离线仿真器 `sfc_sim.exe`，直接复用生产求解管线并加载真实 MO 3.3.6 `rulesmo.ini`，支持确定性单元测试、F9 实战决策快照回放与 30 FPS 对称 A/B 竞技场。
 
 ---
 
@@ -44,17 +45,19 @@
 ```text
 mo-smart-firecontrol/
 ├── README.md
-├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 构建配置
+├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
 ├── docs/                           # 按主题拆分的独立设计、核验、压测、重构与联机 B3 查修参考中心（01~11 + mp-b3-reference/）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
-│   ├── dllmain.cpp                 # SyringeHandshake 导出与 DLL 生命周期入口
+│   ├── dllmain.cpp                 # SyringeHandshake 导出、Debug/Auto 双版本入口与 DLL 生命周期管理
 │   ├── hooks/                      # 9 个四路零碰撞安全 Hook（主循环 / 热键 / 人类操作监听 / 切图复位 / HUD / Hook E 联机同步执行）
-│   ├── bridge/                     # Ares 3.0 时间戳门控互操作、原始 VersesData 直读、追加滚动日志与 Route B3 联机同步传输层（mp_b3_transport.*）
-│   ├── control/                    # 三档模式与手动让权状态表、双轨静默切靶/停火与 EventClass 派发器
+│   ├── bridge/                     # Ares 3.0 互操作、SmartFireControl.ini 配置持久化（config.*）、自动轮转日志与 Route B3 联机同步传输层（mp_b3_transport.*）
+│   ├── control/                    # 三档模式与手动让权状态表、单机直写 / 联机 Route B3 统一发令漏斗（order_dispatcher.*）
 │   └── solver/                     # 按阶段拆分的零堆分配求解器模块：
 │       ├── solver_context.h        #   超参数、POD 快照结构与静态工作区
+│       ├── solver_pipeline.h       #   与引擎解耦的纯数据求解管线（生产 DLL 与离线仿真器共享同一份代码）
+│       ├── decision_snapshot.h     #   F9 零 Hook 实战决策快照 JSON 导出
 │       ├── damage_matrix_cache.*   #   192 KB L2 静态 Verses / PassiveAcquire 缓存
 │       ├── unit_profile_cache.*    #   TechnoType 纯静态兵种画像与武器链解析缓存
 │       ├── spatial_grid.*          #   8 KB L1 静态链表 64×64 空间网格（覆盖 512×512 地图）
@@ -63,7 +66,34 @@ mo-smart-firecontrol/
 │       ├── shooter_builder.*       #   Step 2（射手门禁、多通道分流、多态容器与优先级排序）
 │       ├── target_scoring.*        #   Step 3 Direct（零调用 3D/高地射程、Top-1/Top-3 回退与 Top-5 AOE）
 │       ├── special_channels.*      #   Step 3 Special（零调用 Channel C / M / T 打分与 PendingControlMask）
-│       └── fire_control_solver.*   #   主控入口、QPC 统计、预算制 Step 4 LOS 复核与静默派发
-├── tools/                          # 四路 Hook 冲突校验脚本 + WAE 地图编辑器（含 MapEditorMCP）+ 对称测试图 test.map
-└── scripts/                        # 一键编译（build_x86.bat）与本地单机部署/回滚/拉日志脚本（deploy_local_test.ps1）
+│       └── fire_control_solver.*   #   主控入口、QPC 统计、预算制 Step 4 LOS 复核与发令派发
+├── sim/                            # 独立离线火控仿真器（sfc_sim.exe）：MO 3.3.6 rulesmo.ini 加载、单元测试、30 FPS 竞技场与 F9 快照回放
+├── tools/                          # 四路 Hook 冲突校验脚本 + WAE 地图编辑器（含 MapEditorMCP）+ 测试图（test.map / test2_mp.map）
+└── scripts/                        # 一键编译双版本（build_x86.bat）、离线仿真入口（run_sim.bat）与本地部署/回滚/拉日志脚本（deploy_local_test.ps1）
 ```
+
+---
+
+## 四、快速构建、测试与部署
+
+在仓库根目录执行：
+
+- **一键编译双版本 DLL + 四方 Hook 校验**：
+  ```cmd
+  cmd /c scripts\build_x86.bat
+  ```
+  自动产出并校验两份标准命名的即用产物（100% 联机互通）：
+  - 调试版（Debug Edition，`SFC_AUTO_EDITION=0`）：`build/release/debug/SmartFireControl.dll`
+  - 自动纯净版（Auto Clean Edition，`SFC_AUTO_EDITION=1`）：`build/release/auto/SmartFireControl.dll`
+- **离线求解器回归测试 / 完整对称竞技场**：
+  ```powershell
+  .\build\x86-release\sfc_sim.exe --tests-only   # Level 1/1B 单元测试 + 快照回环校验
+  cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 60 局对称竞技场
+  ```
+- **本地单机 / 局域网部署与一键清理**：
+  ```powershell
+  .\scripts\deploy_local_test.ps1 -Action install -Edition debug   # 部署调试版
+  .\scripts\deploy_local_test.ps1 -Action install -Edition auto    # 部署自动纯净版
+  .\scripts\deploy_local_test.ps1 -Action collect-log              # 收集日志至 build/logs/
+  .\scripts\deploy_local_test.ps1 -Action uninstall                # 一键卸载恢复原版
+  ```
