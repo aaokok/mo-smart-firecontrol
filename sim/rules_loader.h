@@ -1,0 +1,129 @@
+#pragma once
+
+#include "offline_ares_stub.h"
+#include "solver/solver_context.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace sfc::sim {
+
+struct RealWeaponDef {
+    std::string Id;
+    std::string WarheadName;
+    uint32_t    WarheadId = 0u;
+    double      Damage = 0.0;             // Base per-shot damage
+    int32_t     Burst = 1;
+    double      VolleyDamage = 0.0;       // Damage * Burst
+    int32_t     ROF = 30;                 // Frames between bursts
+    double      EffROF = 30.0;            // Including burst inter-shot delay
+    int32_t     MinRangeLeptons = 0;
+    int32_t     RangeLeptons = 1280;
+    int32_t     SplashRadiusLeptons = 0;  // CellSpread * 256
+    float       PercentAtMax = 1.0f;
+    int32_t     RadLevel = 0;
+    int32_t     ProjectileSpeed = 0;      // 0 = instant hitscan; >0 = leptons/frame
+    uint8_t     ControlMask = ControlBits::None;
+
+    // Live debuff / special effects (including Airburst/Shrapnel chain propagation)
+    int32_t     EmpDuration = 0;
+    int32_t     EmpCap = -1;
+    int32_t     DisableWeaponsDuration = 0;
+    int32_t     AttachEffectDuration = 0;
+    bool        AttachEffectCumulative = false;
+    double      AttachEffectArmorMult = 1.0;
+    double      AttachEffectFirepowerMult = 1.0;
+    double      AttachEffectSpeedMult = 1.0;
+    double      AttachEffectRofMult = 1.0;
+
+    bool        CanAG = true;
+    bool        CanAA = false;
+    bool        OmniFire = false;
+    bool        AffectsAllies = true;
+    bool        AffectsEnemies = true;
+    bool        IsArcing = false;
+    bool        IsInaccurate = false;
+    bool        SubjectToElevation = true;
+    bool        SubjectToObstacles = false;
+    bool        IsMindControl = false;
+    bool        IsTemporal = false;
+    bool        IsControlOnly = false;
+    bool        IsSuicide = false;
+};
+
+struct RealUnitDef {
+    std::string Id;
+    std::string Name;
+    std::string ArmorName;
+    uint32_t    ArmorIdx = 0u;
+    double      MaxHp = 100.0;
+    double      Cost = 200.0;
+    double      SpeedLeptonsPerFrame = 0.0;
+    double      StaticThreatDps = 0.0;
+    int32_t     TurnRateROT = 8;
+    int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2)
+    int32_t     ReloadFrames = 0;        // Reload / EmptyReload frames when Ammo > 0
+    uint8_t     Channel = ChannelBits::Direct;
+    uint8_t     NavalTargeting = 0u;
+    uint8_t     WeaponCount = 0u;
+    RealWeaponDef Weapons[2]{};
+
+    bool        HasTurret = true;
+    bool        IsTurretlessSlowTurn = false;
+    bool        IsBuilding = false;
+    bool        IsInAir = false;
+    bool        IsSuicide = false;
+    bool        IsMindControllable = true;
+    bool        IsWarpable = true;
+    bool        DamageSelf = false;
+    bool        InfiniteMindControl = false;
+    bool        HasEmpEffect = false;
+    bool        IsGattling = false;
+    int16_t     MaxControlNodes = 0;
+};
+
+struct RulesLoadStats {
+    bool        Loaded = false;
+    std::string SourcePath;
+    int         TotalSections = 0;
+    int         ArmorCount = 0;
+    int         WarheadCount = 0;
+    int         SelfTestPassed = 0;
+    int         SelfTestTotal = 0;
+    double      LoadTimeMs = 0.0;
+};
+
+class RulesMoDb {
+public:
+    static constexpr const char* kDefaultMoRulesPath = "d:\\心灵终结\\_MO_Mod_Backup\\rulesmo.ini.orig";
+
+    bool LoadFromIni(const char* iniPath) noexcept;
+    void ApplyToOfflineStub() const noexcept;
+
+    bool IsLoaded() const noexcept { return m_stats.Loaded; }
+    const RulesLoadStats& Stats() const noexcept { return m_stats; }
+    const RulesRangeParams& RangeParams() const noexcept { return m_rangeParams; }
+
+    int FindArmorIndex(const char* armorName) const noexcept;
+    uint32_t FindWarheadId(const char* whName) const noexcept;
+    const RealUnitDef* ResolveUnit(const char* unitId) noexcept;
+    void DumpUnitSummary(const char* unitId) noexcept;
+    void PrintLoadSummary() const noexcept;
+
+private:
+    struct Impl;
+    Impl* m_impl = nullptr;
+    RulesLoadStats m_stats{};
+    RulesRangeParams m_rangeParams{};
+
+public:
+    RulesMoDb() noexcept = default;
+    ~RulesMoDb() noexcept;
+    RulesMoDb(const RulesMoDb&) = delete;
+    RulesMoDb& operator=(const RulesMoDb&) = delete;
+};
+
+ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotIdx) noexcept;
+
+} // namespace sfc::sim
