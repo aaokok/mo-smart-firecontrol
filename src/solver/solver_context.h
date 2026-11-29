@@ -1,16 +1,20 @@
 #pragma once
 
+#include "solver/solver_types.h"
 #include "solver/spatial_grid.h"
 #include "solver/unit_profile_cache.h"
 
+#ifndef SFC_OFFLINE_SIM
 #include <HouseClass.h>
 #include <HouseTypeClass.h>
 #include <TechnoClass.h>
+#endif
 
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
+class TechnoClass;
 class TechnoTypeClass;
 class WarheadTypeClass;
 class WeaponTypeClass;
@@ -126,6 +130,8 @@ struct EnemySnap {
     int32_t BuildingRangeBonusLeptons = 0; // ((FoundationHeight(false) + FoundationWidth()) << 6) per techno.cpp:1581
     int32_t WarpRemaining = 0;             // Live TemporalTargetingMe->WarpRemaining or Strength * 10
     float   HealthRatio = 1.0f;            // Health / Strength clamped [0, 1]
+    int16_t MasterIdx = -1;                // Enemy index of MindControlledBy master (resolved after Step 0 snapshot)
+    int16_t CarrierIdx = -1;               // Enemy index of alive SpawnOwner carrier (resolved after Step 0 snapshot)
     int8_t  CellLevel = 0;                 // Ground cell elevation level (CellClass::GetLevel(), 0 if airborne)
 
     uint8_t Tier = 1;               // 0 = Critical/KillNow, 1 = Normal, 2 = Suppressed (Hostages/Spawns/Buildings)
@@ -140,6 +146,7 @@ struct EnemySnap {
     bool IsHostageMaster = false;
     bool IsArmed = false;
     bool IsSuicide = false;
+    bool IsMissileSpawn = false;      // One-shot MissileSpawn rocket (V3/DMISL/CMISL; exempt from free-drone discount)
     bool IsOrganic = false;           // TechnoTypeClass::Organic (mirrors SelectNavalTargeting)
     bool IsUnnatural = false;         // TechnoTypeClass::Unnatural (mirrors SelectNavalTargeting case 3)
     bool IsUnderwater = false;        // TechnoTypeClass::Underwater (mirrors SelectNavalTargeting case 0/1/2)
@@ -163,6 +170,7 @@ struct AllySnap {
 
 struct ResolvedWeapon {
     WeaponTypeClass* EvalWeapon = nullptr;
+    WarheadTypeClass* Warhead = nullptr; // Cached EvalWeapon->Warhead (decouples Step 3 from WeaponTypeClass deref)
     int32_t MinRange = 0;
     int32_t EffMaxRange = 0;
     int64_t MinRangeSq = 0;
@@ -222,6 +230,7 @@ struct FriendSnap {
 
     bool IsTurretlessSlowTurn = false;  // Copied from UnitProfile to decouple from cache eviction
     bool HasEmpEffect = false;          // Copied from UnitProfile to decouple from cache eviction
+    bool DamageSelf = false;            // Cached TechnoTypeClass::DamageSelf (decouples Step 3 AOE FF from TechnoTypeClass)
     bool UsesPassengerWeapon = false;   // OpenTopped hull using passenger proxy weapon (skip hull SelectWeapon slot mismatch)
     bool HasCurrentTarget = false;      // pUnit->Target != nullptr (covers targets outside enemy snapshot)
     bool IsInAir = false;
@@ -496,6 +505,7 @@ struct SolverContext {
     }
 };
 
+#ifndef SFC_OFFLINE_SIM
 inline bool IsHostileToPlayer(TechnoClass* pUnit, HouseClass* pPlayer) noexcept {
     if (!pUnit || !pUnit->Owner || !pPlayer) {
         return false;
@@ -508,6 +518,7 @@ inline bool IsHostileToPlayer(TechnoClass* pUnit, HouseClass* pPlayer) noexcept 
     }
     return true;
 }
+#endif
 
 inline void DeductEnemyAllocHp(EnemySnap& e, double shotDmg) noexcept {
     if (shotDmg <= 0.0) {

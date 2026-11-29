@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/solver_pipeline.h"
 
 #include <BuildingClass.h>
 #include <BuildingTypeClass.h>
@@ -56,33 +57,6 @@ double ComputeEffArmorMult(const TechnoClass* pUnit, const RulesClass* pRules) n
         arm *= pRules->VeteranArmor;
     }
     return (arm > 0.01) ? arm : 0.01;
-}
-
-bool IsMasterReachableForRescue(const SolverContext& ctx, int masterIdx) noexcept {
-    if (masterIdx < 0 || ctx.AllyCount <= 0) {
-        return false;
-    }
-    const CoordStruct& mc = ctx.Enemies[masterIdx].Coord;
-    constexpr int64_t kRescueRadiusSq =
-        static_cast<int64_t>(kRescueRadiusLeptons) * static_cast<int64_t>(kRescueRadiusLeptons);
-    int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
-    ctx.AllyGrid.ComputeQueryRange(mc.X, mc.Y, kRescueRadiusLeptons, bx0, bx1, by0, by1);
-    for (int by = by0; by <= by1; ++by) {
-        for (int bx = bx0; bx <= bx1; ++bx) {
-            for (int16_t aIdx = ctx.AllyGrid.BucketHead(bx, by); aIdx >= 0; aIdx = ctx.AllyGrid.NextItem(aIdx)) {
-                const AllySnap& a = ctx.Allies[aIdx];
-                if (!a.IsArmedPlayerUnit) {
-                    continue;
-                }
-                const int64_t dx = static_cast<int64_t>(a.Coord.X) - static_cast<int64_t>(mc.X);
-                const int64_t dy = static_cast<int64_t>(a.Coord.Y) - static_cast<int64_t>(mc.Y);
-                if (dx * dx + dy * dy <= kRescueRadiusSq) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
 }
 
 void PopulateRulesRangeParams(RulesRangeParams& rp, const RulesClass* pRules) noexcept {
@@ -231,9 +205,10 @@ void BuildBattlefieldSnapshot(
         e.ArmorIdx     = static_cast<uint32_t>(pType->Armor);
         e.IsInAir      = pT->IsInAir();
         e.IsBuilding   = isBuilding;
-        e.IsArmed      = enemyIsArmed;
-        e.IsSuicide    = prof.IsSuicideUnit;
-        e.IsOrganic    = pType->Organic;
+        e.IsArmed        = enemyIsArmed;
+        e.IsSuicide      = prof.IsSuicideUnit;
+        e.IsMissileSpawn = pType->MissileSpawn;
+        e.IsOrganic      = pType->Organic;
         e.IsUnnatural  = pType->Unnatural;
         e.IsUnderwater = pType->Underwater;
         e.IsHover      = (pType->SpeedType == SpeedType::Hover);
@@ -402,92 +377,21 @@ void BuildBattlefieldSnapshot(
         }
     }
 
-    // ========================================================================
-    // STEP 1: Enemy Semantic Preprocessing O(M)
-    // ========================================================================
+    // Resolve MindControlledBy / SpawnOwner indices once all enemies are in EnemyPtrMap
     for (int i = 0; i < ctx.EnemyCount; ++i) {
         EnemySnap& e = ctx.Enemies[i];
-        e.EstRawHp = e.RealRawHp - e.IncomingRawDmg;
-        if (e.EstRawHp < 0.0) {
-            e.EstRawHp = 0.0;
-        }
-
-        double roleMult = 1.0;
-        e.Tier = 1;
-
-        if (e.IsBuilding && !e.IsArmed) {
-            roleMult = kBuildingDiscount;
-            e.Tier = 2;
-        }
-        if (e.IsSuicide) {
-            roleMult = 2.2;
-            e.Tier = 0; // Kill-now priority for approaching suicide units
-        }
-        if (e.IsHostage) {
-            const int masterIdx = e.Ptr->MindControlledBy ? ctx.FindEnemyIndexFast(e.Ptr->MindControlledBy) : -1;
-            if (IsMasterReachableForRescue(ctx, masterIdx)) {
-                roleMult = e.IsArmed ? kArmedHostageMult : kUnarmedHostageMult;
-                e.Tier = 2;
-            } else {
-                roleMult *= 0.75;
-            }
-        }
-
-        // Spawned free drones: discount when carrier is alive on field.
-        // Skip Tier 0 critical threats and one-shot MissileSpawn rockets (V3/DMISL/CMISL retain SpawnOwner in flight!).
-        if (e.Tier != 0 && e.Ptr->SpawnOwner != nullptr && !(e.Type && e.Type->MissileSpawn)) {
-            const int carrierIdx = ctx.FindEnemyIndexFast(e.Ptr->SpawnOwner);
-            if (carrierIdx >= 0) {
-                roleMult *= 0.30;
-                e.Tier = 2;
-            }
-        }
-
-        e.TargetValue = (e.BaseCost * 0.01 + e.LiveThreat * 0.35) * roleMult;
-        if (e.TargetValue < 0.5) {
-            e.TargetValue = 0.5;
-        }
+        e.MasterIdx = (e.Ptr && e.Ptr->MindControlledBy)
+            ? static_cast<int16_t>(ctx.FindEnemyIndexFast(e.Ptr->MindControlledBy))
+            : static_cast<int16_t>(-1);
+        e.CarrierIdx = (e.Ptr && e.Ptr->SpawnOwner)
+            ? static_cast<int16_t>(ctx.FindEnemyIndexFast(e.Ptr->SpawnOwner))
+            : static_cast<int16_t>(-1);
     }
 
-    // Mind-control hostage bounty redirection -> elevate reachable MindControlledBy master to Tier 0!
-    for (int i = 0; i < ctx.EnemyCount; ++i) {
-        const EnemySnap& hostage = ctx.Enemies[i];
-        if (!hostage.IsHostage || hostage.Tier < 2 || !hostage.Ptr->MindControlledBy) {
-            continue;
-        }
-        const int masterIdx = ctx.FindEnemyIndexFast(hostage.Ptr->MindControlledBy);
-        if (masterIdx >= 0) {
-            EnemySnap& master = ctx.Enemies[masterIdx];
-            master.IsHostageMaster = true;
-            master.Tier = 0;
-            const double hostageCost = (hostage.BaseCost > 0.0) ? hostage.BaseCost : 500.0;
-            const double bounty = 1.5 * (hostageCost * 0.01 + hostage.LiveThreat * 0.35);
-            master.TargetValue += bounty;
-            if (master.TargetValue < 40.0) {
-                master.TargetValue = 40.0;
-            }
-        }
-    }
-
-    // Initialize AllocHp & AlreadyLethal by Tier
-    for (int i = 0; i < ctx.EnemyCount; ++i) {
-        EnemySnap& e = ctx.Enemies[i];
-        if (e.Tier == 0) {
-            const double floorHp = e.RealRawHp * kTier0MinRealHpRatio;
-            const double baseHp = (e.EstRawHp > floorHp) ? e.EstRawHp : floorHp;
-            e.AllocHp = baseHp * kSafetyTier0;
-            e.AlreadyLethal = false;
-        } else {
-            if (e.EstRawHp <= 0.0) {
-                e.AllocHp = 0.0;
-                e.AlreadyLethal = true;
-            } else {
-                const double safety = (e.Tier == 1) ? kSafetyTier1 : kSafetyTier2;
-                e.AllocHp = e.EstRawHp * safety;
-                e.AlreadyLethal = false;
-            }
-        }
-    }
+    // ========================================================================
+    // STEP 1: Enemy Semantic Preprocessing O(M) (shared pure-data pipeline)
+    // ========================================================================
+    RunEnemySemanticPreprocess(ctx);
 }
 
 } // namespace sfc

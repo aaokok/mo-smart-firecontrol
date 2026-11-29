@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "control/order_dispatcher.h"
+#include "solver/solver_pipeline.h"
 #include "solver/target_scoring.h"
 
 #include <AircraftClass.h>
@@ -105,10 +106,12 @@ void FillWeaponProjectileAndRange(
     const int effMax = (rawMax > margin) ? (rawMax - margin) : rawMax;
     if (rawMax <= 0 || effMax <= minRng) {
         rw.EvalWeapon = nullptr;
+        rw.Warhead = nullptr;
         return;
     }
 
     rw.EvalWeapon    = pEvalWpn;
+    rw.Warhead       = pEvalWpn ? pEvalWpn->Warhead : nullptr;
     rw.MinRange      = minRng;
     rw.EffMaxRange   = effMax;
     rw.MinRangeSq    = static_cast<int64_t>(minRng) * static_cast<int64_t>(minRng);
@@ -269,15 +272,6 @@ bool IsSecondaryUsableForAuto(const WeaponTypeClass* pSec) noexcept {
         return false;
     }
     return true;
-}
-
-int ChannelSortPriority(uint8_t ch) noexcept {
-    switch (ch) {
-    case ChannelBits::MindControl: return 3;
-    case ChannelBits::Control:     return 2;
-    case ChannelBits::Temporal:    return 1;
-    default:                       return 0; // Direct
-    }
 }
 
 bool HasNonFiringOpenToppedPassenger(TechnoClass* pUnit, const TechnoTypeClass* pType, HouseClass* pPlayer, bool& outShouldCease) noexcept {
@@ -493,6 +487,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         f = FriendSnap{};
         f.Ptr                     = pUnit;
         f.Type                    = pType;
+        f.DamageSelf              = pType ? pType->DamageSelf : true;
         f.Coord                   = pUnit->GetCoords();
         f.UniqueId                = uid;
         f.FacingRaw               = pUnit->PrimaryFacing.Current().Raw;
@@ -858,30 +853,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         }
     }
 
-    // Priority Sort (aligned with docs/03-algorithm-design.md §3):
-    //   1. HardLocked first (reserve active Gattling / Temporal targets)
-    //   2. Special Utility Channels (MindControl > Control > Temporal) BEFORE Direct
-    //   3. ReadySoon BEFORE Cooling
-    //   4. Within each tier, descending by PeakShotDmg, deterministic tie-break by UniqueId
-    std::sort(ctx.FriendOrder, ctx.FriendOrder + ctx.FriendCount, [&](int16_t a, int16_t b) {
-        const FriendSnap& fa = ctx.Friends[a];
-        const FriendSnap& fb = ctx.Friends[b];
-        if (fa.HardLocked != fb.HardLocked) {
-            return fa.HardLocked > fb.HardLocked;
-        }
-        const int pa = ChannelSortPriority(fa.ActiveChannel);
-        const int pb = ChannelSortPriority(fb.ActiveChannel);
-        if (pa != pb) {
-            return pa > pb;
-        }
-        if (fa.IsReadySoon != fb.IsReadySoon) {
-            return fa.IsReadySoon > fb.IsReadySoon;
-        }
-        if (fa.PeakShotDmg != fb.PeakShotDmg) {
-            return fa.PeakShotDmg > fb.PeakShotDmg;
-        }
-        return fa.UniqueId < fb.UniqueId;
-    });
+    SortFriendShooters(ctx);
 
     return summary;
 }

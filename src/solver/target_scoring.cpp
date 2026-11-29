@@ -2,10 +2,6 @@
 
 #include "solver/damage_matrix_cache.h"
 
-#include <TechnoTypeClass.h>
-#include <WarheadTypeClass.h>
-#include <WeaponTypeClass.h>
-
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -87,12 +83,12 @@ double EvaluateAoeTotalScore(
     const ResolvedWeapon& rw,
     int centerIdx,
     double baseScore) noexcept {
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
         return baseScore;
     }
 
     const EnemySnap& centerE = ctx.Enemies[centerIdx];
-    WarheadTypeClass* pWH = rw.EvalWeapon->Warhead;
+    WarheadTypeClass* pWH = rw.Warhead;
     const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
     const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
     const double rofScale = 30.0 / rw.EffROF;
@@ -186,7 +182,7 @@ double EvaluateAoeTotalScore(
                     const double dist = std::sqrt(static_cast<double>(d2));
                     const double falloff = 1.0 - falloffSpan * (dist * invR);
 
-                    const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && f.Type && !f.Type->DamageSelf);
+                    const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && !f.DamageSelf);
                     double ffDmg = 0.0;
                     if (rw.AffectsAllies && !skipDirectSelfBlast) {
                         const CachedVerses cv = DamageMatrixCache::Query(pWH, a.ArmorIdx);
@@ -346,8 +342,8 @@ int8_t PredictDualWeaponIndex(
     //    Note: SelectWeapon NEVER inspects Range, MinimumRange, PassiveAcquire, or Primary->Bullet->AG!
     CachedVerses cv0{};
     bool haveCv0 = false;
-    if (w0.EvalWeapon && w0.EvalWeapon->Warhead) {
-        cv0 = DamageMatrixCache::Query(w0.EvalWeapon->Warhead, e.ArmorIdx);
+    if (w0.Warhead) {
+        cv0 = DamageMatrixCache::Query(w0.Warhead, e.ArmorIdx);
         haveCv0 = true;
         if (!cv0.Valid || cv0.Verses <= 0.0001f) {
             return 1;
@@ -358,8 +354,8 @@ int8_t PredictDualWeaponIndex(
 
     CachedVerses cv1{};
     bool haveCv1 = false;
-    if (w1.EvalWeapon && w1.EvalWeapon->Warhead) {
-        cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
+    if (w1.Warhead) {
+        cv1 = DamageMatrixCache::Query(w1.Warhead, e.ArmorIdx);
         haveCv1 = true;
         if (!cv1.Valid || cv1.Verses <= 0.0001f) {
             outCv = cv0;
@@ -468,7 +464,7 @@ bool ScoreFriendVsEnemyInternal(
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
-    if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (!rw.Warhead) {
         return false;
     }
     if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
@@ -479,7 +475,7 @@ bool ScoreFriendVsEnemyInternal(
         return false;
     }
 
-    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
+    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
@@ -643,11 +639,11 @@ void DeductAoeSplashAllocHp(
     SolverContext& ctx,
     const ResolvedWeapon& rw,
     int centerIdx) noexcept {
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
         return;
     }
     const EnemySnap& centerE = ctx.Enemies[centerIdx];
-    WarheadTypeClass* pWH = rw.EvalWeapon->Warhead;
+    WarheadTypeClass* pWH = rw.Warhead;
     const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
     const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
 
