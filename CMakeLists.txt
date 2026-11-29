@@ -25,6 +25,7 @@ add_library(SmartFireControl SHARED
     src/bridge/config.cpp
     src/bridge/logger.cpp
     src/bridge/ares_interop.cpp
+    src/bridge/mp_b3_transport.cpp
     src/control/fire_control_state.cpp
     src/control/order_dispatcher.cpp
     src/solver/damage_matrix_cache.cpp

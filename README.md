@@ -34,6 +34,7 @@
 | [09-v2-audit-review-and-solver-refactor.md](docs/09-v2-audit-review-and-solver-refactor.md) | `fix/v2-core-audit` 实机与性能复核结论、已合入零风险项、`src/solver/` 模块拆解基线与后续待讨论专题 |
 | [10-step4b-v2-hardening-and-special-channels.md](docs/10-step4b-v2-hardening-and-special-channels.md) | Step 4B / 4B.1 落地与 300+ 单位压测记录：V2 底座加固（预算制 LOS、高地射程、`64×64` 网格、多态容器）与特种三通道（Channel C / M / T，含 `CRYO` / `COON` 专项适配） |
 | [11-v2-tri-audit-integration.md](docs/11-v2-tri-audit-integration.md) | Step 4C 三方静态审计交叉核验与择优整合记录：底层引擎真值实查、确定性 Bug 与状态机闭环修复（A1~A10）、跨周期 LOS 防抖与轻量优化（B1~B5）及回归清单 |
+| [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
 
 ---
@@ -44,13 +45,13 @@
 mo-smart-firecontrol/
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 构建配置
-├── docs/                           # 按主题拆分的独立设计、核验、压测与重构记录文档（01~11）
+├── docs/                           # 按主题拆分的独立设计、核验、压测、重构与联机 B3 查修参考中心（01~11 + mp-b3-reference/）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
 │   ├── dllmain.cpp                 # SyringeHandshake 导出与 DLL 生命周期入口
-│   ├── hooks/                      # 8 个四路零碰撞安全 Hook（主循环 / 热键 / 人类操作监听 / 切图复位 / HUD）
-│   ├── bridge/                     # Ares 3.0 时间戳门控互操作、原始 VersesData 直读与追加滚动日志
+│   ├── hooks/                      # 9 个四路零碰撞安全 Hook（主循环 / 热键 / 人类操作监听 / 切图复位 / HUD / Hook E 联机同步执行）
+│   ├── bridge/                     # Ares 3.0 时间戳门控互操作、原始 VersesData 直读、追加滚动日志与 Route B3 联机同步传输层（mp_b3_transport.*）
 │   ├── control/                    # 三档模式与手动让权状态表、双轨静默切靶/停火与 EventClass 派发器
 │   └── solver/                     # 按阶段拆分的零堆分配求解器模块：
 │       ├── solver_context.h        #   超参数、POD 快照结构与静态工作区

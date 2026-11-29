@@ -68,10 +68,15 @@ public:
     static const wchar_t* GetModeDisplayName(FireControlMode mode) noexcept;
 
     // Record human commands captured by Hook C1 / Hook C2.
-    static void RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame, uint32_t targetUniqueId = 0) noexcept;
-    static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) noexcept;
-    static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame) noexcept;
-    static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
+    // extraDelayFrames adds Multiplayer MaxAhead so the manual window starts after execution.
+    static void RecordHumanAttack(
+        uint32_t uniqueId,
+        int32_t currentFrame,
+        uint32_t targetUniqueId = 0,
+        int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanStop(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
+    static void RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame, int32_t extraDelayFrames = 0) noexcept;
     static void ClearManualOverrideOnActiveOrder(uint32_t uniqueId, int32_t currentFrame) noexcept;
 
     // Query override / cooldown state for a unit.

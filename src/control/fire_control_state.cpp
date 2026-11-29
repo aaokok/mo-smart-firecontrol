@@ -164,9 +164,14 @@ UnitControlEntry* FireControlState::FindOrInsert(uint32_t uniqueId, int32_t curr
     return &evicted;
 }
 
-void FireControlState::RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame, uint32_t targetUniqueId) noexcept {
+void FireControlState::RecordHumanAttack(
+    uint32_t uniqueId,
+    int32_t currentFrame,
+    uint32_t targetUniqueId,
+    int32_t extraDelayFrames) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
-        const int32_t until = currentFrame + kManualAttackCooldownFrames;
+        const int32_t pad = (extraDelayFrames > 0) ? extraDelayFrames : 0;
+        const int32_t until = currentFrame + kManualAttackCooldownFrames + pad;
         if (until > e->ManualAttackUntilFrame) {
             e->ManualAttackUntilFrame = until;
         }
@@ -175,9 +180,13 @@ void FireControlState::RecordHumanAttack(uint32_t uniqueId, int32_t currentFrame
     }
 }
 
-void FireControlState::RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) noexcept {
+void FireControlState::RecordHumanStop(
+    uint32_t uniqueId,
+    int32_t currentFrame,
+    int32_t extraDelayFrames) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
-        const int32_t until = currentFrame + kManualStopCooldownFrames;
+        const int32_t pad = (extraDelayFrames > 0) ? extraDelayFrames : 0;
+        const int32_t until = currentFrame + kManualStopCooldownFrames + pad;
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
@@ -186,9 +195,13 @@ void FireControlState::RecordHumanStop(uint32_t uniqueId, int32_t currentFrame) 
     }
 }
 
-void FireControlState::RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame) noexcept {
+void FireControlState::RecordHumanDeploy(
+    uint32_t uniqueId,
+    int32_t currentFrame,
+    int32_t extraDelayFrames) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
-        const int32_t until = currentFrame + kManualDeployCooldownFrames;
+        const int32_t pad = (extraDelayFrames > 0) ? extraDelayFrames : 0;
+        const int32_t until = currentFrame + kManualDeployCooldownFrames + pad;
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }
@@ -198,9 +211,13 @@ void FireControlState::RecordHumanDeploy(uint32_t uniqueId, int32_t currentFrame
     }
 }
 
-void FireControlState::RecordHumanOtherOrder(uint32_t uniqueId, int32_t currentFrame) noexcept {
+void FireControlState::RecordHumanOtherOrder(
+    uint32_t uniqueId,
+    int32_t currentFrame,
+    int32_t extraDelayFrames) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
-        const int32_t until = currentFrame + kManualOtherCooldownFrames;
+        const int32_t pad = (extraDelayFrames > 0) ? extraDelayFrames : 0;
+        const int32_t until = currentFrame + kManualOtherCooldownFrames + pad;
         if (until > e->ManualHoldUntilFrame) {
             e->ManualHoldUntilFrame = until;
         }

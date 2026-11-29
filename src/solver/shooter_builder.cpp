@@ -1,6 +1,7 @@
 #include "solver/shooter_builder.h"
 
 #include "bridge/ares_interop.h"
+#include "bridge/mp_b3_transport.h"
 #include "control/order_dispatcher.h"
 #include "solver/cease_fire_guard.h"
 #include "solver/solver_pipeline.h"
@@ -16,6 +17,8 @@
 #include <Interfaces.h>
 #include <ObjectClass.h>
 #include <RulesClass.h>
+#include <SessionClass.h>
+#include <TargetClass.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
 #include <TemporalClass.h>
@@ -312,9 +315,11 @@ ShooterBuildSummary BuildFriendShootersAndSort(
     HouseClass* pPlayer,
     RulesClass* pRules,
     int currentFrame,
-    FireControlMode mode) noexcept {
+    FireControlMode mode,
+    bool allowSideEffects) noexcept {
     ShooterBuildSummary summary{};
     ctx.FriendCount = 0;
+    const bool isMp = SessionClass::IsMultiplayer();
 
     auto processUnit = [&](TechnoClass* pUnit) noexcept {
         if (ctx.FriendCount >= kMaxFriends) {
@@ -362,8 +367,8 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         // full-solve ticks never re-assign targets to a transport holding a reversed/disarmed passenger.
         bool ceaseNegTransport = false;
         if (HasNonFiringOpenToppedPassenger(pUnit, pType, pPlayer, ceaseNegTransport)) {
-            if (ceaseNegTransport) {
-                OrderDispatcher::CeaseFireSilent(pUnit);
+            if (ceaseNegTransport && allowSideEffects) {
+                OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::AntiHealNegFP);
             }
             return;
         }
@@ -470,8 +475,8 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                 const bool reachedMaxAuto = (curCtrlNodes >= safeNodes + 1);
                 const bool atSafeButHurt = (curCtrlNodes == safeNodes && selfHpRatio <= kMindOverloadMinHpRatio);
                 if (overloadLowHp || reachedMaxAuto || atSafeButHurt) {
-                    if (pUnit->Target != nullptr) {
-                        OrderDispatcher::CeaseFireSilent(pUnit);
+                    if (pUnit->Target != nullptr && allowSideEffects) {
+                        OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::MindOverload);
                     }
                     return;
                 }
@@ -488,11 +493,31 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         TechnoClass* pCurTgt = (!curTargetUnintendedAlly && pUnit->Target)
             ? abstract_cast<TechnoClass*>(pUnit->Target)
             : nullptr;
-        const int curEnemyIdx = pCurTgt ? ctx.FindEnemyIndexFast(pCurTgt) : -1;
+        int curEnemyIdx = pCurTgt ? ctx.FindEnemyIndexFast(pCurTgt) : -1;
         bool curTargetInvuln = curTargetUnintendedAlly;
         if (pCurTgt && curEnemyIdx < 0 && pCurTgt->IsAlive && !pCurTgt->InLimbo && pCurTgt->Health > 0) {
             if (pCurTgt->IsIronCurtained() || pCurTgt->ArmorMultiplier >= kInvulnArmorThreshold) {
                 curTargetInvuln = true;
+            }
+        }
+
+        // Route B3 Multiplayer virtual target lookahead:
+        // If this own unit already has an unexpired in-flight SilentRetarget to an enemy that is
+        // still alive in ctx.Enemies, treat that enemy as its effective CurEnemyIdx so the solver
+        // reserves its AllocHp and avoids duplicate packets / multi-unit overkill during MaxAhead flight.
+        if (isMp) {
+            const uint32_t pendingTgtUid = MpB3Transport::GetPendingRetargetTarget(uid, currentFrame);
+            if (pendingTgtUid != 0u) {
+                TargetClass pt{};
+                pt.m_ID = static_cast<int>(pendingTgtUid);
+                pt.m_RTTI = static_cast<unsigned char>(AbstractType::Abstract);
+                if (TechnoClass* pPendingTgt = pt.As_Techno()) {
+                    const int pendingIdx = ctx.FindEnemyIndexFast(pPendingTgt);
+                    if (pendingIdx >= 0) {
+                        curEnemyIdx = pendingIdx;
+                        curTargetInvuln = false;
+                    }
+                }
             }
         }
 
@@ -819,8 +844,8 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         }
 
         if (f.WeaponCount == 0) {
-            if (curTargetInvuln) {
-                OrderDispatcher::CeaseFireSilent(pUnit);
+            if (curTargetInvuln && allowSideEffects) {
+                OrderDispatcher::CeaseFireSilent(pUnit, CeaseFireReason::InvulnShell);
             }
             return;
         }

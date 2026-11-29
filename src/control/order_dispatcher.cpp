@@ -5,6 +5,7 @@
 #include <EventClass.h>
 #include <FootClass.h>
 #include <HouseClass.h>
+#include <SessionClass.h>
 #include <SpawnManagerClass.h>
 #include <TargetClass.h>
 #include <TechnoClass.h>
@@ -28,7 +29,41 @@ bool ShouldPreserveAttackMoveTimer(TechnoClass* pUnit) noexcept {
 bool OrderDispatcher::AssignTargetSilent(
     TechnoClass* pUnit,
     AbstractClass* pTarget,
-    bool isMoving) noexcept {
+    bool isMoving,
+    bool isSpecialChannel) noexcept {
+    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo) {
+        return false;
+    }
+    if (pUnit->Target == pTarget) {
+        return false;
+    }
+    if (SessionClass::IsMultiplayer()) {
+        auto* pTgtTechno = abstract_cast<TechnoClass*>(pTarget);
+        if (!pTgtTechno) {
+            return false;
+        }
+        return MpB3Transport::SubmitSilentRetarget(pUnit, pTgtTechno, isMoving, isSpecialChannel);
+    }
+    return ExecuteAssignTargetSilentDirect(pUnit, pTarget, isMoving, true);
+}
+
+bool OrderDispatcher::CeaseFireSilent(
+    TechnoClass* pUnit,
+    CeaseFireReason reason) noexcept {
+    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo) {
+        return false;
+    }
+    if (SessionClass::IsMultiplayer()) {
+        return MpB3Transport::SubmitSilentCeaseFire(pUnit, reason);
+    }
+    return ExecuteCeaseFireSilentDirect(pUnit, true);
+}
+
+bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
+    TechnoClass* pUnit,
+    AbstractClass* pTarget,
+    bool isMoving,
+    bool countLocalStats) noexcept {
     if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo) {
         return false;
     }
@@ -73,15 +108,19 @@ bool OrderDispatcher::AssignTargetSilent(
         pUnit->SpawnManager->SetTarget(pTarget);
     }
 
-    auto& st = FireControlState::Stats();
-    ++st.TotalSilentRetargets;
-    if (isMoving) {
-        ++st.TotalMovingRetargets;
+    if (countLocalStats) {
+        auto& st = FireControlState::Stats();
+        ++st.TotalSilentRetargets;
+        if (isMoving) {
+            ++st.TotalMovingRetargets;
+        }
     }
     return true;
 }
 
-bool OrderDispatcher::CeaseFireSilent(TechnoClass* pUnit) noexcept {
+bool OrderDispatcher::ExecuteCeaseFireSilentDirect(
+    TechnoClass* pUnit,
+    bool countLocalStats) noexcept {
     if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo) {
         return false;
     }
@@ -120,7 +159,7 @@ bool OrderDispatcher::CeaseFireSilent(TechnoClass* pUnit) noexcept {
         pUnit->TargetingTimer.Start(16);
     }
 
-    if (acted) {
+    if (acted && countLocalStats) {
         ++FireControlState::Stats().TotalCeaseFireBreaks;
     }
     return acted;
