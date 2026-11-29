@@ -2,6 +2,8 @@
 
 #include "bridge/ares_interop.h"
 #include "control/order_dispatcher.h"
+#include "solver/cease_fire_guard.h"
+#include "solver/solver_pipeline.h"
 #include "solver/target_scoring.h"
 
 #include <AircraftClass.h>
@@ -105,10 +107,12 @@ void FillWeaponProjectileAndRange(
     const int effMax = (rawMax > margin) ? (rawMax - margin) : rawMax;
     if (rawMax <= 0 || effMax <= minRng) {
         rw.EvalWeapon = nullptr;
+        rw.Warhead = nullptr;
         return;
     }
 
     rw.EvalWeapon    = pEvalWpn;
+    rw.Warhead       = pEvalWpn ? pEvalWpn->Warhead : nullptr;
     rw.MinRange      = minRng;
     rw.EffMaxRange   = effMax;
     rw.MinRangeSq    = static_cast<int64_t>(minRng) * static_cast<int64_t>(minRng);
@@ -125,12 +129,16 @@ void FillWeaponProjectileAndRange(
         rw.CanAA              = pProj->AA;
         rw.CanAG              = !isLandNotOk && projAllowsGroundTechno;
         rw.IsArcing           = pProj->Arcing;
+        rw.IsInaccurate       = pProj->Inaccurate;
+        rw.FlakScatter        = pProj->FlakScatter;
         rw.SubjectToElevation = pProj->SubjectToElevation;
         rw.SubjectToObstacles = pProj->SubjectToCliffs || pProj->SubjectToWalls || pProj->Arcing;
     } else {
         rw.CanAA              = false;
         rw.CanAG              = !isLandNotOk;
         rw.IsArcing           = false;
+        rw.IsInaccurate       = false;
+        rw.FlakScatter        = false;
         rw.SubjectToElevation = false;
         rw.SubjectToObstacles = false;
     }
@@ -271,15 +279,6 @@ bool IsSecondaryUsableForAuto(const WeaponTypeClass* pSec) noexcept {
     return true;
 }
 
-int ChannelSortPriority(uint8_t ch) noexcept {
-    switch (ch) {
-    case ChannelBits::MindControl: return 3;
-    case ChannelBits::Control:     return 2;
-    case ChannelBits::Temporal:    return 1;
-    default:                       return 0; // Direct
-    }
-}
-
 bool HasNonFiringOpenToppedPassenger(TechnoClass* pUnit, const TechnoTypeClass* pType, HouseClass* pPlayer, bool& outShouldCease) noexcept {
     outShouldCease = false;
     if (!pType || !pType->OpenTopped || pUnit->Passengers.NumPassengers <= 0) {
@@ -392,14 +391,22 @@ ShooterBuildSummary BuildFriendShootersAndSort(
 
         // Yield indefinitely if player force-attacked a friendly/neutral/ground target (Ctrl+Click)
         // OR if player right-clicked a specific hostile target and the unit is still executing Mission::Attack on it.
+        // Exception: Westwood's post-MindControl Restore_Mission zombie friendly-fire target (non-manual, non-Berzerk,
+        // harmful weapon on ally) is NOT skipped — it is marked for immediate retarget/ceasefire without mutating
+        // live game state here (preserving read-only dry-run safety for F9 snapshot export).
+        bool curTargetUnintendedAlly = false;
         if (pUnit->Target != nullptr) {
             auto* pCurTgtTech = abstract_cast<TechnoClass*>(pUnit->Target);
             if (!pCurTgtTech || !IsHostileToPlayer(pCurTgtTech, pPlayer)) {
-                ++summary.SkippedManualCount;
-                return;
-            }
-            if (pUnit->CurrentMission == Mission::Attack &&
-                FireControlState::IsManualTargetLocked(uid, static_cast<uint32_t>(pCurTgtTech->UniqueID), currentFrame)) {
+                if (pCurTgtTech != nullptr &&
+                    IsUnintendedFriendlyTarget(pUnit, pCurTgtTech, pPlayer, currentFrame)) {
+                    curTargetUnintendedAlly = true;
+                } else {
+                    ++summary.SkippedManualCount;
+                    return;
+                }
+            } else if (pUnit->CurrentMission == Mission::Attack &&
+                       FireControlState::IsManualTargetLocked(uid, static_cast<uint32_t>(pCurTgtTech->UniqueID), currentFrame)) {
                 ++summary.SkippedManualCount;
                 return;
             }
@@ -478,9 +485,11 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             return;
         }
 
-        TechnoClass* pCurTgt = pUnit->Target ? abstract_cast<TechnoClass*>(pUnit->Target) : nullptr;
+        TechnoClass* pCurTgt = (!curTargetUnintendedAlly && pUnit->Target)
+            ? abstract_cast<TechnoClass*>(pUnit->Target)
+            : nullptr;
         const int curEnemyIdx = pCurTgt ? ctx.FindEnemyIndexFast(pCurTgt) : -1;
-        bool curTargetInvuln = false;
+        bool curTargetInvuln = curTargetUnintendedAlly;
         if (pCurTgt && curEnemyIdx < 0 && pCurTgt->IsAlive && !pCurTgt->InLimbo && pCurTgt->Health > 0) {
             if (pCurTgt->IsIronCurtained() || pCurTgt->ArmorMultiplier >= kInvulnArmorThreshold) {
                 curTargetInvuln = true;
@@ -493,6 +502,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         f = FriendSnap{};
         f.Ptr                     = pUnit;
         f.Type                    = pType;
+        f.DamageSelf              = pType ? pType->DamageSelf : true;
         f.Coord                   = pUnit->GetCoords();
         f.UniqueId                = uid;
         f.FacingRaw               = pUnit->PrimaryFacing.Current().Raw;
@@ -858,30 +868,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         }
     }
 
-    // Priority Sort (aligned with docs/03-algorithm-design.md §3):
-    //   1. HardLocked first (reserve active Gattling / Temporal targets)
-    //   2. Special Utility Channels (MindControl > Control > Temporal) BEFORE Direct
-    //   3. ReadySoon BEFORE Cooling
-    //   4. Within each tier, descending by PeakShotDmg, deterministic tie-break by UniqueId
-    std::sort(ctx.FriendOrder, ctx.FriendOrder + ctx.FriendCount, [&](int16_t a, int16_t b) {
-        const FriendSnap& fa = ctx.Friends[a];
-        const FriendSnap& fb = ctx.Friends[b];
-        if (fa.HardLocked != fb.HardLocked) {
-            return fa.HardLocked > fb.HardLocked;
-        }
-        const int pa = ChannelSortPriority(fa.ActiveChannel);
-        const int pb = ChannelSortPriority(fb.ActiveChannel);
-        if (pa != pb) {
-            return pa > pb;
-        }
-        if (fa.IsReadySoon != fb.IsReadySoon) {
-            return fa.IsReadySoon > fb.IsReadySoon;
-        }
-        if (fa.PeakShotDmg != fb.PeakShotDmg) {
-            return fa.PeakShotDmg > fb.PeakShotDmg;
-        }
-        return fa.UniqueId < fb.UniqueId;
-    });
+    SortFriendShooters(ctx);
 
     return summary;
 }

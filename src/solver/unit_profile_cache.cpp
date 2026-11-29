@@ -219,7 +219,16 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        prof.HasAnyWeapon = true;
+        WarheadTypeClass* pWH = pWpn->Warhead;
+        const AresWarheadExtInfo whExt = AresInterop::ReadWarheadExt(pWH);
+        const bool affectsEnemies = !whExt.Valid || whExt.AffectsEnemies;
+
+        // Ignore non-combat dummy/range-circle/self-buff weapons (e.g. NANRCT NuclearPathWeapon AffectsEnemies=no,
+        // GACLAB NotAWarp NeverUse=yes + DummyWH, NADRON CraneWeapon AffectsEnemies=no) so pure support/power
+        // buildings are never misclassified as armed Tier 1 defensive structures.
+        if (pWpn->NeverUse || (!affectsEnemies && pWpn->Damage >= 0)) {
+            continue;
+        }
 
         if (pWpn->Range > prof.MaxRangeLeptons) {
             prof.MaxRangeLeptons = pWpn->Range;
@@ -228,11 +237,10 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             minPositiveRange = pWpn->MinimumRange;
         }
 
-        WarheadTypeClass* pWH = pWpn->Warhead;
-
         // MindControl weapons (e.g. MIND Dmg=3, YURI/YURIPR/YURIX Dmg=1, YAPSYT Dmg=3):
         // NEVER classify their nominal Damage=1/3 as Direct damage (prevents Direct solver from chasing low-HP fodder).
         if (pWH->MindControl) {
+            prof.HasAnyWeapon = true;
             prof.HasMindControl = true;
             prof.ChannelMask |= ChannelBits::MindControl;
             if (prof.StaticThreatDPS < 180.0f) {
@@ -247,6 +255,7 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
 
         // Temporal erasure weapons (e.g. CLEG, CHRTNK, SIREN)
         if (pWH->Temporal) {
+            prof.HasAnyWeapon = true;
             prof.HasTemporal = true;
             prof.ChannelMask |= ChannelBits::Temporal;
             if (prof.StaticThreatDPS < 110.0f) {
@@ -264,11 +273,14 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
         if (s < 2) {
             prof.SlotControlMask[s] = slotControlMask;
         }
-        if (slotControlMask != ControlBits::None && !pWpn->AreaFire && !pWpn->NeverUse) {
-            // Prefer highest-stage or primary usable control weapon
-            if (!prof.ControlWeapon || pWpn->Range >= prof.ControlWeapon->Range) {
-                prof.ControlWeapon = pWpn;
-                prof.ControlWeaponIdx = static_cast<int8_t>(s);
+        if (slotControlMask != ControlBits::None) {
+            prof.HasAnyWeapon = true;
+            if (!pWpn->AreaFire) {
+                // Prefer highest-stage or primary usable control weapon
+                if (!prof.ControlWeapon || pWpn->Range >= prof.ControlWeapon->Range) {
+                    prof.ControlWeapon = pWpn;
+                    prof.ControlWeaponIdx = static_cast<int8_t>(s);
+                }
             }
         }
 
@@ -278,11 +290,9 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
         }
 
         if (pWpn->Damage == 0) {
-            // Non-dummy 0-damage warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel,
-            // unless Ares explicitly marks AffectsEnemies=no (self-only buff/anchor warhead).
-            const AresWarheadExtInfo whExt = AresInterop::ReadWarheadExt(pWH);
-            const bool affectsEnemies = !whExt.Valid || whExt.AffectsEnemies;
-            if (affectsEnemies && !IsDummyWarheadId(pWH->ID) && !pWpn->AreaFire && !pWpn->NeverUse) {
+            // Non-dummy 0-damage enemy-affecting warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel.
+            if (!IsDummyWarheadId(pWH->ID) && !pWpn->AreaFire) {
+                prof.HasAnyWeapon = true;
                 prof.ChannelMask |= ChannelBits::Control;
                 if (!prof.ControlWeapon) {
                     prof.ControlWeapon = pWpn;
@@ -295,8 +305,15 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        // Ignore unusable AreaFire / NeverUse secondary slots (e.g. YURI PsiWave) when classifying Direct channel
-        if (pWpn->AreaFire || pWpn->NeverUse) {
+        if (IsDummyWarheadId(pWH->ID)) {
+            continue;
+        }
+
+        // Positive enemy-affecting damage weapon (even if AreaFire like FAMMIN M.A.D. Mine, still counts as armed threat)
+        prof.HasAnyWeapon = true;
+
+        // Ignore unusable AreaFire secondary slots (e.g. YURI PsiWave) when classifying Direct channel
+        if (pWpn->AreaFire) {
             continue;
         }
 

@@ -2,10 +2,6 @@
 
 #include "solver/damage_matrix_cache.h"
 
-#include <TechnoTypeClass.h>
-#include <WarheadTypeClass.h>
-#include <WeaponTypeClass.h>
-
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -76,7 +72,7 @@ bool ScoreMindControlForWeapon(
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
-    if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead || !rw.IsMindControl) {
+    if (!rw.Warhead || !rw.IsMindControl) {
         return false;
     }
     if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
@@ -86,7 +82,7 @@ bool ScoreMindControlForWeapon(
         return false;
     }
 
-    const CachedVerses cv = DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
+    const CachedVerses cv = DamageMatrixCache::Query(rw.Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
@@ -131,7 +127,7 @@ bool ScoreControlChannelForWeapon(
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
-    if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (!rw.Warhead) {
         return false;
     }
     if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
@@ -141,7 +137,7 @@ bool ScoreControlChannelForWeapon(
         return false;
     }
 
-    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
+    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
@@ -243,7 +239,7 @@ bool ScoreTemporalChannelForWeapon(
         return false;
     }
     const ResolvedWeapon& rw = f.Weapons[wi];
-    if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead || !rw.IsTemporal) {
+    if (!rw.Warhead || !rw.IsTemporal) {
         return false;
     }
     if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
@@ -253,7 +249,7 @@ bool ScoreTemporalChannelForWeapon(
         return false;
     }
 
-    const CachedVerses cv = DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
+    const CachedVerses cv = DamageMatrixCache::Query(rw.Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }

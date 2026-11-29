@@ -1,12 +1,20 @@
 #pragma once
 
 #include <cstdint>
+#ifndef SFC_OFFLINE_SIM
 #include <windows.h>
+#endif
 
 class TechnoClass;
 class WarheadTypeClass;
 
 namespace sfc {
+
+#ifndef SFC_OFFLINE_SIM
+using AresModuleHandle = HMODULE;
+#else
+using AresModuleHandle = void*;
+#endif
 
 // ABI-safe POD layout for closed-source Ares 3.0 / 3.0p1 (MSVC Release /MT, _ITERATOR_DEBUG_LEVEL == 0)
 struct AresVersesData {
@@ -59,7 +67,7 @@ struct AresWarheadExtInfo {
 struct AresStatus {
     bool Detected = false;
     bool DirectInteropEnabled = false;
-    HMODULE Module = nullptr;
+    AresModuleHandle Module = nullptr;
     uint32_t PeTimestamp = 0;
     const char* VersionLabel = "NotDetected";
 };

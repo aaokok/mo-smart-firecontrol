@@ -19,6 +19,9 @@ public:
 
     static void ResetMatch() noexcept;
     static void Tick(int currentFrame) noexcept;
+
+    // On-demand dry-run decision snapshot export (invoked by existing F9 probe hotkey, zero gameplay side effects).
+    static bool ExportDecisionSnapshot(const char* trigger, int currentFrame) noexcept;
 };
 
 } // namespace sfc

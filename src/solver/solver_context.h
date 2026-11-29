@@ -1,16 +1,21 @@
 #pragma once
 
+#include "solver/solver_types.h"
 #include "solver/spatial_grid.h"
 #include "solver/unit_profile_cache.h"
 
+#ifndef SFC_OFFLINE_SIM
 #include <HouseClass.h>
 #include <HouseTypeClass.h>
 #include <TechnoClass.h>
+#endif
 
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
+class TechnoClass;
 class TechnoTypeClass;
 class WarheadTypeClass;
 class WeaponTypeClass;
@@ -82,9 +87,68 @@ struct RulesRangeParams {
     int32_t OpenToppedRangeBonusLeptons = 0;
     float   OpenToppedDamageMult = 1.0f;
     int32_t OverloadSafeCount = solver_cfg::kMindSafeDefaultNodes;
+    int32_t BallisticScatterLeptons = 256; // RulesClass::BallisticScatter (default 1.0 cell = 256 leptons)
     WarheadTypeClass* RadSiteWarhead = nullptr;
     double  RadLevelFactor = 0.2;
 };
+
+// Pure-math expected hit/damage fraction for BulletTypeClass::Inaccurate projectiles (e.g. MAMM MTStrike,
+// Buratino, CruiserCannon, Howitzer, FlakScatter). Mirrors YR combat.cpp:129-290 + Ares BallisticScatter
+// using 5-point midpoint quadrature over uniform scatter radius [rMin, rMax]. Bounded in [0.15, 0.85]
+// so inaccurate weapons never trigger phantom AlreadyLethal on 1x1 defenses/tanks while still avoiding
+// heavy overkill on large multi-cell buildings or wide-AOE warheads.
+inline double ComputeInaccurateHitFactor(
+    int32_t spreadLeptons,
+    float percentAtMax,
+    int32_t bldgRangeBonusLeptons,
+    bool isBuilding,
+    bool flakScatter,
+    int32_t ballisticScatterLeptons) noexcept {
+    const double ballScat = (ballisticScatterLeptons > 32) ? static_cast<double>(ballisticScatterLeptons) : 256.0;
+    const double rMin = flakScatter ? 0.0 : (0.5 * ballScat);
+    const double rMax = ballScat;
+    const double spread = (spreadLeptons > 0) ? static_cast<double>(spreadLeptons) : 0.0;
+    const double pMax = (percentAtMax < 0.0f) ? 0.0 : ((percentAtMax > 1.0f) ? 1.0 : static_cast<double>(percentAtMax));
+    const double bldgHalf = (isBuilding && bldgRangeBonusLeptons > 0) ? static_cast<double>(bldgRangeBonusLeptons) : 0.0;
+    const double innerCenter = (isBuilding && bldgHalf > 128.0) ? (bldgHalf - 128.0) : 0.0;
+    const double directR = isBuilding ? (bldgHalf * 1.06) : 0.0;
+    const double maxHitR = (directR > (innerCenter + spread)) ? directR : (innerCenter + spread);
+
+    if (maxHitR <= rMin + 1.0) {
+        return 0.15;
+    }
+
+    constexpr int kSamples = 5;
+    const double dr = (rMax - rMin) / static_cast<double>(kSamples);
+    double acc = 0.0;
+    for (int i = 0; i < kSamples; ++i) {
+        const double r = rMin + (static_cast<double>(i) + 0.5) * dr;
+        if (isBuilding && r <= directR) {
+            if (r <= bldgHalf) {
+                acc += 1.0;
+            } else {
+                // Exact circle-in-square fraction for half-size s < r < s*sqrt(2): 1 - (4/pi)*acos(s/r)
+                const double ratio = (bldgHalf < r) ? (bldgHalf / r) : 1.0;
+                double inSq = 1.0 - (4.0 / solver_cfg::kPi) * std::acos(ratio);
+                if (inSq < 0.0) inSq = 0.0;
+                const double outD = (r > innerCenter) ? (r - innerCenter) : 0.0;
+                const double outDmg = (spread > 0.0 && outD <= spread)
+                    ? (1.0 - (1.0 - pMax) * (outD / spread))
+                    : 0.0;
+                acc += inSq + (1.0 - inSq) * outDmg;
+            }
+        } else {
+            const double d = (r > innerCenter) ? (r - innerCenter) : 0.0;
+            if (spread > 0.0 && d <= spread) {
+                acc += 1.0 - (1.0 - pMax) * (d / spread);
+            }
+        }
+    }
+    const double avg = acc / static_cast<double>(kSamples);
+    if (avg < 0.15) return 0.15;
+    if (avg > 0.85) return 0.85;
+    return avg;
+}
 
 struct LosMemoSlot {
     uint32_t TargetUid = 0;
@@ -126,6 +190,8 @@ struct EnemySnap {
     int32_t BuildingRangeBonusLeptons = 0; // ((FoundationHeight(false) + FoundationWidth()) << 6) per techno.cpp:1581
     int32_t WarpRemaining = 0;             // Live TemporalTargetingMe->WarpRemaining or Strength * 10
     float   HealthRatio = 1.0f;            // Health / Strength clamped [0, 1]
+    int16_t MasterIdx = -1;                // Enemy index of MindControlledBy master (resolved after Step 0 snapshot)
+    int16_t CarrierIdx = -1;               // Enemy index of alive SpawnOwner carrier (resolved after Step 0 snapshot)
     int8_t  CellLevel = 0;                 // Ground cell elevation level (CellClass::GetLevel(), 0 if airborne)
 
     uint8_t Tier = 1;               // 0 = Critical/KillNow, 1 = Normal, 2 = Suppressed (Hostages/Spawns/Buildings)
@@ -140,6 +206,7 @@ struct EnemySnap {
     bool IsHostageMaster = false;
     bool IsArmed = false;
     bool IsSuicide = false;
+    bool IsMissileSpawn = false;      // One-shot MissileSpawn rocket (V3/DMISL/CMISL; exempt from free-drone discount)
     bool IsOrganic = false;           // TechnoTypeClass::Organic (mirrors SelectNavalTargeting)
     bool IsUnnatural = false;         // TechnoTypeClass::Unnatural (mirrors SelectNavalTargeting case 3)
     bool IsUnderwater = false;        // TechnoTypeClass::Underwater (mirrors SelectNavalTargeting case 0/1/2)
@@ -163,6 +230,7 @@ struct AllySnap {
 
 struct ResolvedWeapon {
     WeaponTypeClass* EvalWeapon = nullptr;
+    WarheadTypeClass* Warhead = nullptr; // Cached EvalWeapon->Warhead (decouples Step 3 from WeaponTypeClass deref)
     int32_t MinRange = 0;
     int32_t EffMaxRange = 0;
     int64_t MinRangeSq = 0;
@@ -183,6 +251,8 @@ struct ResolvedWeapon {
     bool IsAoe = false;
     bool IsLocomotor = false;
     bool IsArcing = false;
+    bool IsInaccurate = false;       // BulletTypeClass::Inaccurate (random ballistic scatter)
+    bool FlakScatter = false;        // BulletTypeClass::FlakScatter (0..1x scatter vs 0.5..1x)
     bool SubjectToElevation = false;
     bool SubjectToObstacles = false; // SubjectToCliffs || SubjectToWalls || IsArcing
     bool IsMindControl = false;
@@ -222,6 +292,7 @@ struct FriendSnap {
 
     bool IsTurretlessSlowTurn = false;  // Copied from UnitProfile to decouple from cache eviction
     bool HasEmpEffect = false;          // Copied from UnitProfile to decouple from cache eviction
+    bool DamageSelf = false;            // Cached TechnoTypeClass::DamageSelf (decouples Step 3 AOE FF from TechnoTypeClass)
     bool UsesPassengerWeapon = false;   // OpenTopped hull using passenger proxy weapon (skip hull SelectWeapon slot mismatch)
     bool HasCurrentTarget = false;      // pUnit->Target != nullptr (covers targets outside enemy snapshot)
     bool IsInAir = false;
@@ -496,6 +567,7 @@ struct SolverContext {
     }
 };
 
+#ifndef SFC_OFFLINE_SIM
 inline bool IsHostileToPlayer(TechnoClass* pUnit, HouseClass* pPlayer) noexcept {
     if (!pUnit || !pUnit->Owner || !pPlayer) {
         return false;
@@ -508,6 +580,7 @@ inline bool IsHostileToPlayer(TechnoClass* pUnit, HouseClass* pPlayer) noexcept 
     }
     return true;
 }
+#endif
 
 inline void DeductEnemyAllocHp(EnemySnap& e, double shotDmg) noexcept {
     if (shotDmg <= 0.0) {

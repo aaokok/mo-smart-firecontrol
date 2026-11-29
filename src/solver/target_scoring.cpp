@@ -2,10 +2,6 @@
 
 #include "solver/damage_matrix_cache.h"
 
-#include <TechnoTypeClass.h>
-#include <WarheadTypeClass.h>
-#include <WeaponTypeClass.h>
-
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -86,13 +82,17 @@ double EvaluateAoeTotalScore(
     const FriendSnap& f,
     const ResolvedWeapon& rw,
     int centerIdx,
-    double baseScore) noexcept {
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    double baseScore,
+    double* outFfLoss = nullptr) noexcept {
+    if (outFfLoss) {
+        *outFfLoss = 0.0;
+    }
+    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
         return baseScore;
     }
 
     const EnemySnap& centerE = ctx.Enemies[centerIdx];
-    WarheadTypeClass* pWH = rw.EvalWeapon->Warhead;
+    WarheadTypeClass* pWH = rw.Warhead;
     const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
     const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
     const double rofScale = 30.0 / rw.EffROF;
@@ -186,7 +186,7 @@ double EvaluateAoeTotalScore(
                     const double dist = std::sqrt(static_cast<double>(d2));
                     const double falloff = 1.0 - falloffSpan * (dist * invR);
 
-                    const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && f.Type && !f.Type->DamageSelf);
+                    const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && !f.DamageSelf);
                     double ffDmg = 0.0;
                     if (rw.AffectsAllies && !skipDirectSelfBlast) {
                         const CachedVerses cv = DamageMatrixCache::Query(pWH, a.ArmorIdx);
@@ -213,6 +213,9 @@ double EvaluateAoeTotalScore(
         }
     }
 
+    if (outFfLoss) {
+        *outFfLoss = ffLoss;
+    }
     return baseScore + (splashGain - ffLoss) * turnFactor;
 }
 
@@ -221,7 +224,8 @@ bool ShouldKeepCurrentTarget(
     const FriendSnap& f,
     const TargetChoiceResult& res,
     const TargetCand& topCand,
-    bool inAutoCooldown) noexcept {
+    bool inAutoCooldown,
+    bool curHasAoeFf) noexcept {
     const int curIdx = f.CurEnemyIdx;
     if (res.CurTargetInvalid || curIdx < 0 || topCand.EnemyIdx == curIdx) {
         return false;
@@ -252,6 +256,9 @@ bool ShouldKeepCurrentTarget(
     } else if (curE.Tier >= 2 && bestE.Tier < 2) {
         hyst = 1.10;
     }
+    if (!f.IsReadySoon && !curHasAoeFf && curE.Tier <= 1 && bestE.Tier >= 1) {
+        hyst = std::max(hyst, 1.60);
+    }
     if (f.RearmLeft == 0 && !f.HasTurret) {
         hyst += 0.15;
     }
@@ -263,6 +270,29 @@ bool ShouldKeepCurrentTarget(
         ? (res.CurScore * hyst)
         : (res.CurScore + std::fabs(res.CurScore) * (hyst - 1.0) + 0.15);
     return topCand.Score < requiredScore;
+}
+
+// Guard against prematurely diverting excess firepower off a STILL-ALIVE high-threat Tier 1 armed target
+// (e.g., 34-HP TESLA whose sole assigned finisher is still rotating or hasn't fired yet, EstRawHp > 0)
+// onto a Tier 2 suppressed target (unarmed power plant / rescued hostage / free drone).
+// Never triggers when another non-lethal Tier 0/1 combatant is in range, nor once real in-flight bullets
+// already guarantee the kill (EstRawHp <= 0).
+inline bool ShouldPreferAliveArmedFallbackOverTier2(
+    const SolverContext& ctx,
+    int bestNormEnemyIdx,
+    int bestFallEnemyIdx) noexcept {
+    if (bestFallEnemyIdx < 0) {
+        return false;
+    }
+    if (bestNormEnemyIdx >= 0 && ctx.Enemies[bestNormEnemyIdx].Tier < 2) {
+        return false;
+    }
+    const EnemySnap& fe = ctx.Enemies[bestFallEnemyIdx];
+    return (fe.Tier == 1) &&
+           fe.IsArmed &&
+           !fe.IsHostage &&
+           (fe.EstRawHp > 0.0) &&
+           (fe.TargetValue >= kHighValueTargetThreshold);
 }
 
 } // namespace
@@ -346,8 +376,8 @@ int8_t PredictDualWeaponIndex(
     //    Note: SelectWeapon NEVER inspects Range, MinimumRange, PassiveAcquire, or Primary->Bullet->AG!
     CachedVerses cv0{};
     bool haveCv0 = false;
-    if (w0.EvalWeapon && w0.EvalWeapon->Warhead) {
-        cv0 = DamageMatrixCache::Query(w0.EvalWeapon->Warhead, e.ArmorIdx);
+    if (w0.Warhead) {
+        cv0 = DamageMatrixCache::Query(w0.Warhead, e.ArmorIdx);
         haveCv0 = true;
         if (!cv0.Valid || cv0.Verses <= 0.0001f) {
             return 1;
@@ -358,8 +388,8 @@ int8_t PredictDualWeaponIndex(
 
     CachedVerses cv1{};
     bool haveCv1 = false;
-    if (w1.EvalWeapon && w1.EvalWeapon->Warhead) {
-        cv1 = DamageMatrixCache::Query(w1.EvalWeapon->Warhead, e.ArmorIdx);
+    if (w1.Warhead) {
+        cv1 = DamageMatrixCache::Query(w1.Warhead, e.ArmorIdx);
         haveCv1 = true;
         if (!cv1.Valid || cv1.Verses <= 0.0001f) {
             outCv = cv0;
@@ -468,7 +498,7 @@ bool ScoreFriendVsEnemyInternal(
     }
 
     const ResolvedWeapon& rw = f.Weapons[wi];
-    if (!rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (!rw.Warhead) {
         return false;
     }
     if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
@@ -479,12 +509,18 @@ bool ScoreFriendVsEnemyInternal(
         return false;
     }
 
-    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.EvalWeapon->Warhead, e.ArmorIdx);
+    const CachedVerses cv = preCv ? *preCv : DamageMatrixCache::Query(rw.Warhead, e.ArmorIdx);
     if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) {
         return false;
     }
 
-    const double shotDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses);
+    double shotDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses);
+    if (rw.IsInaccurate) {
+        shotDmg *= ComputeInaccurateHitFactor(
+            rw.SplashRadiusLeptons, rw.PercentAtMax,
+            e.BuildingRangeBonusLeptons, e.IsBuilding,
+            rw.FlakScatter, ctx.RangeParams.BallisticScatterLeptons);
+    }
     if (shotDmg <= 0.5) {
         return false;
     }
@@ -643,11 +679,11 @@ void DeductAoeSplashAllocHp(
     SolverContext& ctx,
     const ResolvedWeapon& rw,
     int centerIdx) noexcept {
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.EvalWeapon || !rw.EvalWeapon->Warhead) {
+    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
         return;
     }
     const EnemySnap& centerE = ctx.Enemies[centerIdx];
-    WarheadTypeClass* pWH = rw.EvalWeapon->Warhead;
+    WarheadTypeClass* pWH = rw.Warhead;
     const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
     const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
 
@@ -675,7 +711,8 @@ void DeductAoeSplashAllocHp(
                 }
                 const double dist = std::sqrt(static_cast<double>(d2));
                 const double falloff = 1.0 - falloffSpan * (dist * invR);
-                const double splashDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses) * falloff;
+                const double splashDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses) * falloff *
+                    (rw.IsInaccurate ? 0.50 : 1.0);
                 if (splashDmg > 1.0) {
                     DeductEnemyAllocHp(j, splashDmg * kAoeSplashDeductFactor);
                 }
@@ -690,21 +727,41 @@ TargetChoiceResult SelectBestTargetForFriend(
     bool inAutoCooldown) noexcept {
     TargetChoiceResult res{};
     const int curIdx = f.CurEnemyIdx;
+    bool curHasAoeFf = false;
 
     // Evaluate current target validity & score (force invalid if Step 2/4 detected cliff/wall LOS block)
     if (curIdx >= 0 && !f.CurTargetLosBlocked) {
         const EnemySnap& curE = ctx.Enemies[curIdx];
         if (curE.AlreadyLethal) {
-            res.CurTargetInvalid = true;
-            // Even when current fodder target is already marked lethal, still check severe AOE friendly fire!
-            if (f.HasAoeWeapon && curE.TargetValue < kHighValueTargetThreshold) {
-                double fbScore = -1.0, fbDmg = 0.0;
-                int8_t fbWi = 0;
-                if (ScoreFriendVsEnemyBase(ctx, f, curE, true, fbScore, fbDmg, fbWi) &&
-                    f.Weapons[fbWi].IsAoe) {
-                    const double total = EvaluateAoeTotalScore(ctx, f, f.Weapons[fbWi], curIdx, fbScore);
-                    if (total < kAoeSevereFfCeaseThreshold) {
+            // While a cooling shooter is STILL inside auto-retarget cooldown (inAutoCooldown),
+            // do not let same-cycle projected AlreadyLethal (EstRawHp > 0) bypass cooldown and ping-pong.
+            const bool holdProjectedInCooldown =
+                !f.IsReadySoon && inAutoCooldown && (curE.Tier <= 1) && (curE.EstRawHp > 0.0) &&
+                ((curE.PendingControlMask & ControlBits::MindControl) == 0);
+            if (holdProjectedInCooldown &&
+                ScoreFriendVsEnemyBase(ctx, f, curE, true, res.CurScore, res.CurShotDmg, res.CurWpnIdx)) {
+                res.CurTargetInvalid = false;
+                if (f.Weapons[res.CurWpnIdx].IsAoe) {
+                    double curFf = 0.0;
+                    res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore, &curFf);
+                    curHasAoeFf = (curFf > 0.0);
+                    if (curE.TargetValue < kHighValueTargetThreshold && res.CurScore < kAoeSevereFfCeaseThreshold) {
+                        res.CurTargetInvalid = true;
                         res.MustClearCurrent = true;
+                    }
+                }
+            } else {
+                res.CurTargetInvalid = true;
+                // Even when current fodder target is already marked lethal, still check severe AOE friendly fire!
+                if (f.HasAoeWeapon && curE.TargetValue < kHighValueTargetThreshold) {
+                    double fbScore = -1.0, fbDmg = 0.0;
+                    int8_t fbWi = 0;
+                    if (ScoreFriendVsEnemyBase(ctx, f, curE, true, fbScore, fbDmg, fbWi) &&
+                        f.Weapons[fbWi].IsAoe) {
+                        const double total = EvaluateAoeTotalScore(ctx, f, f.Weapons[fbWi], curIdx, fbScore);
+                        if (total < kAoeSevereFfCeaseThreshold) {
+                            res.MustClearCurrent = true;
+                        }
                     }
                 }
             }
@@ -713,7 +770,9 @@ TargetChoiceResult SelectBestTargetForFriend(
         } else {
             res.CurTargetInvalid = false;
             if (f.Weapons[res.CurWpnIdx].IsAoe) {
-                res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore);
+                double curFf = 0.0;
+                res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore, &curFf);
+                curHasAoeFf = (curFf > 0.0);
                 if (curE.TargetValue < kHighValueTargetThreshold && res.CurScore < kAoeSevereFfCeaseThreshold) {
                     // Decouple severe AOE friendly-fire veto from CandCount / hysteresis / Step 4 budget:
                     // mark current target invalid and require clearing if no safe replacement succeeds.
@@ -773,7 +832,8 @@ TargetChoiceResult SelectBestTargetForFriend(
             }
         }
 
-        if (bestIdx < 0 && fallbackIdx >= 0) {
+        if (fallbackIdx >= 0 &&
+            (bestIdx < 0 || ShouldPreferAliveArmedFallbackOverTier2(ctx, bestIdx, fallbackIdx))) {
             bestIdx = fallbackIdx;
             bestScore = fallbackScore;
             bestShotDmg = fallbackShotDmg;
@@ -819,10 +879,19 @@ TargetChoiceResult SelectBestTargetForFriend(
             }
         }
 
-        const TargetCand* src = (normCount > 0) ? normTop : fallTop;
-        const int cnt = (normCount > 0) ? normCount : fallCount;
-        for (int c = 0; c < cnt; ++c) {
-            res.Cands[res.CandCount++] = src[c];
+        const bool preferFall = (normCount == 0) ||
+            (fallCount > 0 && ShouldPreferAliveArmedFallbackOverTier2(ctx, normTop[0].EnemyIdx, fallTop[0].EnemyIdx));
+        if (preferFall) {
+            for (int c = 0; c < fallCount && res.CandCount < kFallbackTopK; ++c) {
+                res.Cands[res.CandCount++] = fallTop[c];
+            }
+            for (int c = 0; c < normCount && res.CandCount < kFallbackTopK; ++c) {
+                res.Cands[res.CandCount++] = normTop[c];
+            }
+        } else {
+            for (int c = 0; c < normCount; ++c) {
+                res.Cands[res.CandCount++] = normTop[c];
+            }
         }
     } else {
         // Two-Stage Top-5 AOE candidate collection + splash & friendly-fire refinement (exports Top-3 for LOS fallback)
@@ -893,11 +962,22 @@ TargetChoiceResult SelectBestTargetForFriend(
             }
         };
 
-        if (normCount > 0) {
-            fillFromAoeTop(normTop, normCount);
-        }
-        if (res.CandCount == 0 && fallCount > 0) {
-            fillFromAoeTop(fallTop, fallCount);
+        const bool preferFall = (normCount == 0) ||
+            (fallCount > 0 && ShouldPreferAliveArmedFallbackOverTier2(ctx, normTop[0].EnemyIdx, fallTop[0].EnemyIdx));
+        if (preferFall) {
+            if (fallCount > 0) {
+                fillFromAoeTop(fallTop, fallCount);
+            }
+            if (res.CandCount == 0 && normCount > 0) {
+                fillFromAoeTop(normTop, normCount);
+            }
+        } else {
+            if (normCount > 0) {
+                fillFromAoeTop(normTop, normCount);
+            }
+            if (res.CandCount == 0 && fallCount > 0) {
+                fillFromAoeTop(fallTop, fallCount);
+            }
         }
     }
 
@@ -907,7 +987,7 @@ TargetChoiceResult SelectBestTargetForFriend(
 
     // Apply switch hysteresis / cooldown against current target:
     // If current target should be kept, place it as sole candidate (no Step 4 retarget).
-    if (ShouldKeepCurrentTarget(ctx, f, res, res.Cands[0], inAutoCooldown)) {
+    if (ShouldKeepCurrentTarget(ctx, f, res, res.Cands[0], inAutoCooldown, curHasAoeFf)) {
         res.Cands[0] = TargetCand{ static_cast<int16_t>(curIdx), res.CurWpnIdx, res.CurScore, res.CurShotDmg };
         res.CandCount = 1;
     }

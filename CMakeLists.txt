@@ -22,6 +22,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_library(SmartFireControl SHARED
     third_party/YRpp/StaticInits.cpp
     src/dllmain.cpp
+    src/bridge/config.cpp
     src/bridge/logger.cpp
     src/bridge/ares_interop.cpp
     src/control/fire_control_state.cpp
@@ -105,3 +106,62 @@ set_target_properties(SmartFireControl PROPERTIES
     PREFIX ""
     SUFFIX ".dll"
 )
+
+# ============================================================================
+# Standalone Offline Fire-Control Simulator (Zero YRpp / Game Binary / Hooks)
+# Compiles the exact production src/solver/ core with SFC_OFFLINE_SIM=1.
+# ============================================================================
+option(SFC_BUILD_SIM "Build standalone offline fire-control simulator (sfc_sim.exe)" ON)
+
+if(SFC_BUILD_SIM)
+    add_executable(sfc_sim
+        src/control/fire_control_state.cpp
+        src/solver/damage_matrix_cache.cpp
+        src/solver/spatial_grid.cpp
+        src/solver/target_scoring.cpp
+        src/solver/special_channels.cpp
+        sim/offline_ares_stub.cpp
+        sim/rules_loader.cpp
+        sim/sim_unit_tests.cpp
+        sim/sim_arena.cpp
+        sim/sim_real_arena.cpp
+        sim/snapshot_replay.cpp
+        sim/main.cpp
+    )
+
+    target_include_directories(sfc_sim PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/sim
+    )
+
+    target_compile_definitions(sfc_sim PRIVATE
+        SFC_OFFLINE_SIM=1
+        HAS_EXCEPTIONS=0
+        NOMINMAX
+        _CRT_SECURE_NO_WARNINGS
+    )
+
+    target_compile_options(sfc_sim PRIVATE
+        /utf-8
+        /W4
+        /permissive-
+        /Zp8
+        /EHs-c-
+        /GR-
+        /arch:SSE2
+        /O2
+        /wd4100
+        /wd4201
+        /wd4324
+        /wd4458
+        /wd4530
+        /wd4819
+        /wd4996
+    )
+
+    target_link_options(sfc_sim PRIVATE
+        /MACHINE:X86
+        /SUBSYSTEM:CONSOLE
+        /INCREMENTAL:NO
+    )
+endif()
