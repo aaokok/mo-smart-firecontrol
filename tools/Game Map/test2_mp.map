@@ -525,8 +525,8 @@ Name=编队-4x天启坦克
 Group=-1
 
 [01000003]
-0=2,ZEP
-Name=编队-2x基洛夫飞艇
+0=10,JUMPJET
+Name=编队-10x火箭飞行兵
 Group=-1
 
 [01000004]
@@ -586,7 +586,7 @@ Name=脚本-敌方区域警戒
 [01000024]
 0=3,10
 1=11,15
-Name=脚本-基洛夫升空突袭
+Name=脚本-火箭飞行兵升空突袭
 
 [TeamTypes]
 0=01000010
@@ -668,7 +668,7 @@ TransportsReturnOnUnload=no
 AreTeamMembersRecruitable=no
 
 [01000012]
-Name=小队-战区A-敌方基洛夫前锋
+Name=小队-战区A-敌方火箭飞行兵前锋
 Group=-1
 Max=10
 Priority=10
@@ -701,7 +701,7 @@ TransportsReturnOnUnload=no
 AreTeamMembersRecruitable=no
 
 [01000013]
-Name=小队-战区A-敌方基洛夫中段
+Name=小队-战区A-敌方火箭飞行兵中段
 Group=-1
 Max=10
 Priority=10
@@ -734,7 +734,7 @@ TransportsReturnOnUnload=no
 AreTeamMembersRecruitable=no
 
 [01000014]
-Name=小队-战区A-敌方基洛夫后段
+Name=小队-战区A-敌方火箭飞行兵后段
 Group=-1
 Max=10
 Priority=10
