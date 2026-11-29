@@ -722,6 +722,241 @@ bool TestReal_MindControlValueAndOverload(RulesMoDb& db) noexcept {
     return yuriPickedMamm && mindAvoidedSuicideOverload;
 }
 
+// R_T6: MO 3.3.6 dummy/self-buff weapon buildings (NANRCT NuclearPathWeapon AffectsEnemies=no, GACLAB NotAWarp)
+// must stay unarmed Tier 2 while real defenses (TESLA, NAFLAK) stay armed Tier 1.
+bool TestReal_DummyWeaponBuildingStaysTier2(RulesMoDb& db) noexcept {
+    ResetRealTestCtx(db);
+    const int eNanrct = AddRealEnemy(db, "NANRCT", 1500, 1000, 1.0);
+    const int eTesla  = AddRealEnemy(db, "TESLA",  1600, 1000, 1.0);
+    const int eFlak   = AddRealEnemy(db, "NAFLAK", 1650, 1000, 1.0);
+    if (eNanrct < 0 || eTesla < 0 || eFlak < 0) return false;
+
+    RunEnemySemanticPreprocess(g_testCtx);
+
+    const bool nanrctUnarmedTier2 = !g_testCtx.Enemies[eNanrct].IsArmed && (g_testCtx.Enemies[eNanrct].Tier == 2);
+    const bool teslaArmedTier1    =  g_testCtx.Enemies[eTesla].IsArmed  && (g_testCtx.Enemies[eTesla].Tier == 1);
+    const bool flakArmedTier1     =  g_testCtx.Enemies[eFlak].IsArmed   && (g_testCtx.Enemies[eFlak].Tier == 1);
+    return nanrctUnarmedTier2 && teslaArmedTier1 && flakArmedTier1;
+}
+
+// R_T7: Do not divert excess firepower off a still-alive high-threat Tier 1 tower (EstRawHp > 0, no lethal bullets
+// in flight yet) onto an unarmed Tier 2 power plant; DO divert once real lethal bullets are in flight (EstRawHp <= 0)
+// OR when a second live Tier 1 tower is in range.
+bool TestReal_FinishAliveArmedTowerBeforeTier2Power(RulesMoDb& db) noexcept {
+    // Part A: 34-HP TESLA (no lethal in-flight bullets) + NAPOWR -> BOTH MAMM finish TESLA
+    ResetRealTestCtx(db);
+    const int eTeslaA = AddRealEnemy(db, "TESLA",  1600, 1000, 0.04, 0.0); // ~34 HP
+    const int ePowrA  = AddRealEnemy(db, "NAPOWR", 1500, 1000, 0.60, 0.0);
+    const int fM0A    = AddRealFriend(db, "MAMM",  1000,  980, 0);
+    const int fM1A    = AddRealFriend(db, "MAMM",  1000, 1020, 0);
+    if (eTeslaA < 0 || ePowrA < 0 || fM0A < 0 || fM1A < 0) return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsA{};
+    SolveCycleTelemetry telA{};
+    RunSolveAndDispatch(g_testCtx, 200, 64, opsA, telA);
+    const bool partA = (opsA.AssignedEnemy[fM0A] == eTeslaA && opsA.AssignedEnemy[fM1A] == eTeslaA);
+
+    // Part B: 34-HP TESLA WITH lethal in-flight bullets (EstRawHp <= 0) + NAPOWR -> BOTH divert to NAPOWR
+    ResetRealTestCtx(db);
+    const int eTeslaB = AddRealEnemy(db, "TESLA",  1600, 1000, 0.04, 200.0);
+    const int ePowrB  = AddRealEnemy(db, "NAPOWR", 1500, 1000, 0.60, 0.0);
+    const int fM0B    = AddRealFriend(db, "MAMM",  1000,  980, 0);
+    const int fM1B    = AddRealFriend(db, "MAMM",  1000, 1020, 0);
+    if (eTeslaB < 0 || ePowrB < 0 || fM0B < 0 || fM1B < 0) return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsB{};
+    SolveCycleTelemetry telB{};
+    RunSolveAndDispatch(g_testCtx, 210, 64, opsB, telB);
+    const bool partB = (opsB.AssignedEnemy[fM0B] == ePowrB && opsB.AssignedEnemy[fM1B] == ePowrB);
+
+    // Part C: 34-HP TESLA + live full-HP ATESLA (Tier 1) + NAPOWR -> 1st MAMM finishes TESLA, 2nd diverts to ATESLA
+    ResetRealTestCtx(db);
+    const int eTeslaC  = AddRealEnemy(db, "TESLA",  1600, 1000, 0.04, 0.0);
+    const int eAteslaC = AddRealEnemy(db, "ATESLA", 1650, 1000, 1.00, 0.0);
+    const int ePowrC   = AddRealEnemy(db, "NAPOWR", 1500, 1000, 0.60, 0.0);
+    const int fM0C     = AddRealFriend(db, "MAMM",  1000,  980, 0);
+    const int fM1C     = AddRealFriend(db, "MAMM",  1000, 1020, 0);
+    if (eTeslaC < 0 || eAteslaC < 0 || ePowrC < 0 || fM0C < 0 || fM1C < 0) return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsC{};
+    SolveCycleTelemetry telC{};
+    RunSolveAndDispatch(g_testCtx, 220, 64, opsC, telC);
+    const bool partC = (opsC.AssignedEnemy[fM0C] == eTeslaC && opsC.AssignedEnemy[fM1C] == eAteslaC);
+
+    return partA && partB && partC;
+}
+
+// R_T8: Cooling Direct shooters sort by exact ascending RearmLeft (time-translation invariant)
+// and continuously deduct AllocHp after all IsReadySoon shooters, preventing turret ping-pong
+// when teammates transition across readyWindow; also never bypass inAutoCooldown on projected-only lethal.
+bool TestReal_CoolingDeductionPreventsPingPong(RulesMoDb& db) noexcept {
+    // Part A: Exact Zone B F=600 setup (4 cooling MAMMs: Rearm=39,43,46 on TESLA HP=476; 4th Rearm=73 on ATESLA HP=562)
+    // Earlier-cooling MAMMs deduct TESLA AllocHp (533 -> 0), so 4th MAMM stays on ATESLA (0 wasted retargets!).
+    ResetRealTestCtx(db);
+    const int eAtesla = AddRealEnemy(db, "ATESLA", 1600, 1000, 562.0 / 850.0, 0.0);
+    const int eTesla  = AddRealEnemy(db, "TESLA",  1700, 1100, 476.0 / 850.0, 0.0);
+    const int fM0     = AddRealFriend(db, "MAMM",  1100, 1000, 39);
+    const int fM1     = AddRealFriend(db, "MAMM",  1100, 1040, 43);
+    const int fM2     = AddRealFriend(db, "MAMM",  1100, 1080, 46);
+    const int fM3     = AddRealFriend(db, "MAMM",  1100, 1120, 73);
+    if (eAtesla < 0 || eTesla < 0 || fM0 < 0 || fM1 < 0 || fM2 < 0 || fM3 < 0) return false;
+    auto bindCur = [](int fi, int ei, bool rdy) {
+        g_testCtx.Friends[fi].CurEnemyIdx = static_cast<int16_t>(ei);
+        g_testCtx.Friends[fi].HasCurrentTarget = (ei >= 0);
+        g_testCtx.Friends[fi].IsReadySoon = rdy;
+    };
+    bindCur(fM0, eTesla, false);
+    bindCur(fM1, eTesla, false);
+    bindCur(fM2, eTesla, false);
+    bindCur(fM3, eAtesla, false);
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsA{};
+    SolveCycleTelemetry telA{};
+    RunSolveAndDispatch(g_testCtx, 600, 64, opsA, telA);
+    // All 4 keep their targets (fM3 must NOT ping-pong from ATESLA to TESLA!)
+    const bool partA = (telA.Retargets == 0 && opsA.AssignedEnemy[fM3] == -1);
+
+    // Part B: Exact ascending RearmLeft ordering must keep ReadySoon strictly before Cooling
+    // AND order earlier-cooling (Rearm=35) strictly before later-cooling (Rearm=36) regardless of UniqueId.
+    ResetRealTestCtx(db);
+    const int eT1    = AddRealEnemy(db, "TESLA",  1600, 1000, 200.0 / 850.0, 0.0);
+    const int eT2    = AddRealEnemy(db, "ATESLA", 1600, 1100, 1.00, 0.0);
+    const int fLate  = AddRealFriend(db, "MAMM",  1100, 1000, 36); // Lower UniqueId, later Rearm=36
+    const int fEarly = AddRealFriend(db, "MAMM",  1100, 1040, 35); // Higher UniqueId, earlier Rearm=35
+    if (eT1 < 0 || eT2 < 0 || fLate < 0 || fEarly < 0) return false;
+    bindCur(fLate, -1, false);
+    bindCur(fEarly, -1, false);
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsB{};
+    SolveCycleTelemetry telB{};
+    RunSolveAndDispatch(g_testCtx, 610, 64, opsB, telB);
+    // fEarly (Rearm=35) claims low-HP TESLA first; fLate (Rearm=36) cleanly pre-aims at ATESLA
+    const bool partB = (opsB.AssignedEnemy[fEarly] == eT1 && opsB.AssignedEnemy[fLate] == eT2);
+
+    // Part C: Cooling shooter inside inAutoCooldown (cd=1) on still-alive (EstRawHp > 0) target
+    // must NOT bypass cooldown when teammates saturate its AllocHp in the same cycle.
+    ResetRealTestCtx(db);
+    const int eLive  = AddRealEnemy(db, "TESLA",  1600, 1000, 200.0 / 850.0, 0.0);
+    const int eOther = AddRealEnemy(db, "ATESLA", 1600, 1100, 1.00, 0.0);
+    const int fRdy   = AddRealFriend(db, "MAMM",  1100, 1000,  0);
+    const int fCd    = AddRealFriend(db, "MAMM",  1100, 1040, 50);
+    if (eLive < 0 || eOther < 0 || fRdy < 0 || fCd < 0) return false;
+    bindCur(fRdy, eLive, true);
+    bindCur(fCd, eLive, false);
+    FireControlState::RecordAutoRetarget(g_testCtx.Friends[fCd].UniqueId, 618); // active cd at frame 620
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsC{};
+    SolveCycleTelemetry telC{};
+    RunSolveAndDispatch(g_testCtx, 620, 64, opsC, telC);
+    const bool partC = (opsC.AssignedEnemy[fCd] == -1);
+
+    return partA && partB && partC;
+}
+
+// R-T9: Inaccurate=yes projectiles (e.g. MAMM Stage 1/2 ApocStrike MTStrike, BallisticScatter 0.5..1.0,
+// CellSpread=0.5) must discount expected hit damage against 1x1 defenses/vehicles so they never trigger
+// phantom AlreadyLethal peel-off, while still splitting fire cleanly on large 3x2 buildings.
+bool TestReal_InaccurateScatterDoesNotFalseKill1x1Tower(RulesMoDb& db) noexcept {
+    // Part A: Pure geometric hit-factor bounds
+    const double fMt1x1   = ComputeInaccurateHitFactor(128, 0.50f, 128, true,  false, 256); // 1x1 TESLA
+    const double fMtUnit  = ComputeInaccurateHitFactor(128, 0.50f,   0, false, false, 256); // tank
+    const double fMt3x2   = ComputeInaccurateHitFactor(128, 0.50f, 320, true,  false, 256); // 3x2 NAPOWR
+    const double fCruis1x1 = ComputeInaccurateHitFactor(333, 0.25f, 128, true, false, 256); // CruiserCannon
+    const bool partA = (fMt1x1 <= 0.20) && (fMtUnit <= 0.20) && (fMt3x2 >= 0.80) &&
+                       (fCruis1x1 >= 0.45 && fCruis1x1 <= 0.75);
+
+    const uint32_t apocMslWh = db.FindWarheadId("ApocMissileWH");
+    if (apocMslWh == 0u) return false;
+
+    auto makeStage1ApocStrike = [&](int fi) {
+        FriendSnap& f = g_testCtx.Friends[fi];
+        f.WeaponCount = 1;
+        ResolvedWeapon& w = f.Weapons[0];
+        w = ResolvedWeapon{};
+        w.Warhead = MakeWarheadHandle(apocMslWh);
+        w.EffMaxRange = 2048 - 128;
+        w.EffMaxRangeSq = static_cast<int64_t>(w.EffMaxRange) * w.EffMaxRange;
+        w.SplashRadiusLeptons = 128; // CellSpread=0.5
+        w.SplashRadiusSq = 128LL * 128LL;
+        w.PercentAtMax = 0.5f;
+        w.BaseVolleyDmg = 150.0; // Damage=75 * Burst=2
+        w.EffROF = 14.0;
+        w.CanAG = true;
+        w.CanAA = false;
+        w.IsAoe = true;
+        w.IsArcing = true;
+        w.IsInaccurate = true;
+        w.FlakScatter = false;
+        f.PeakShotDmg = 150.0;
+        f.MaxQueryRadius = w.EffMaxRange + 512;
+        f.HasAoeWeapon = true;
+        f.IsReadySoon = true;
+    };
+
+    // Part B: 2 Stage-1 MAMMs (ApocStrike) + 1 accurate HTNK vs 1x1 ATESLA (HP=180) + 1x1 TESLA (HP=850).
+    // Even though 2 nominal ApocStrike volleys = 225 > 180, their 1x1 expected damage is only ~34,
+    // so ATESLA must NOT be marked AlreadyLethal and accurate HTNK must stay/finish ATESLA!
+    ResetRealTestCtx(db);
+    const int eAtesla = AddRealEnemy(db, "ATESLA", 1600, 1000, 180.0 / 850.0, 0.0);
+    const int eTesla  = AddRealEnemy(db, "TESLA",  1600, 1300, 1.00, 0.0);
+    const int fM0     = AddRealFriend(db, "MAMM",  1100, 1000, 0);
+    const int fM1     = AddRealFriend(db, "MAMM",  1100, 1050, 0);
+    const int fHtnk   = AddRealFriend(db, "HTNK",  1200, 1020, 0);
+    if (eAtesla < 0 || eTesla < 0 || fM0 < 0 || fM1 < 0 || fHtnk < 0) return false;
+    g_testCtx.Enemies[eAtesla].BuildingRangeBonusLeptons = 128; // 1x1
+    g_testCtx.Enemies[eTesla].BuildingRangeBonusLeptons = 128;  // 1x1
+    makeStage1ApocStrike(fM0);
+    makeStage1ApocStrike(fM1);
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsB{};
+    SolveCycleTelemetry telB{};
+    RunSolveAndDispatch(g_testCtx, 760, 64, opsB, telB);
+    const bool partB = (!g_testCtx.Enemies[eAtesla].AlreadyLethal) &&
+                       (opsB.AssignedEnemy[fHtnk] == eAtesla);
+
+    // Part C: Large 3x2 NAPOWR (HP=220, bldg_rng=320) + 3x2 NAPOWR (HP=750, bldg_rng=320) vs 4 Stage-1 MAMMs.
+    // On 3x2 footprint, inaccFactor=0.85 -> ShotDmg~=95.6, so 3 MAMMs saturate NAPOWR#0 and MAMM#3 splits to NAPOWR#1!
+    ResetRealTestCtx(db);
+    const int eP0 = AddRealEnemy(db, "NAPOWR", 1600, 1000, 220.0 / 750.0, 0.0);
+    const int eP1 = AddRealEnemy(db, "NAPOWR", 1600, 1400, 1.00, 0.0);
+    const int fA0 = AddRealFriend(db, "MAMM",  1100, 1000, 0);
+    const int fA1 = AddRealFriend(db, "MAMM",  1100, 1040, 0);
+    const int fA2 = AddRealFriend(db, "MAMM",  1100, 1080, 0);
+    const int fA3 = AddRealFriend(db, "MAMM",  1100, 1120, 0);
+    if (eP0 < 0 || eP1 < 0 || fA0 < 0 || fA1 < 0 || fA2 < 0 || fA3 < 0) return false;
+    g_testCtx.Enemies[eP0].BuildingRangeBonusLeptons = 320; // 3x2
+    g_testCtx.Enemies[eP1].BuildingRangeBonusLeptons = 320; // 3x2
+    makeStage1ApocStrike(fA0);
+    makeStage1ApocStrike(fA1);
+    makeStage1ApocStrike(fA2);
+    makeStage1ApocStrike(fA3);
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+    RealBoundaryEngineOps opsC{};
+    SolveCycleTelemetry telC{};
+    RunSolveAndDispatch(g_testCtx, 900, 64, opsC, telC);
+    int onP0 = 0, onP1 = 0;
+    for (int fi : { fA0, fA1, fA2, fA3 }) {
+        if (opsC.AssignedEnemy[fi] == eP0) ++onP0;
+        else if (opsC.AssignedEnemy[fi] == eP1) ++onP1;
+    }
+    const bool partC = (onP0 == 3 && onP1 == 1);
+
+    return partA && partB && partC;
+}
+
 } // namespace
 
 UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
@@ -734,7 +969,11 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T2_RearmPiercingRangeAndCliffMemo", TestReal_RearmPiercingLosAndMemo },
         { "R_T3_AoeSevereFriendlyFireCease",     TestReal_AoeSevereFriendlyFireCease },
         { "R_T4_BulletLedgerPreventsOverkill",   TestReal_BulletLedgerPreventsOverkill },
-        { "R_T5_MindControlValueAndOverload",    TestReal_MindControlValueAndOverload }
+        { "R_T5_MindControlValueAndOverload",    TestReal_MindControlValueAndOverload },
+        { "R_T6_DummyWeaponBuildingStaysTier2",  TestReal_DummyWeaponBuildingStaysTier2 },
+        { "R_T7_FinishAliveArmedTowerBeforeTier2", TestReal_FinishAliveArmedTowerBeforeTier2Power },
+        { "R_T8_CoolingDeductionPreventsPingPong", TestReal_CoolingDeductionPreventsPingPong },
+        { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower }
     };
 
     UnitTestSummary sum{};

@@ -403,6 +403,12 @@ struct RulesMoDb::Impl {
         out.EffROF = std::max(1.0, static_cast<double>(out.ROF + interShotSum));
 
         const WarheadParsed& wp = Warheads[out.WarheadId - 1u];
+        if (wSec->GetBool("neveruse", false) || (!wp.AffectsEnemies && out.Damage >= 0.0)) {
+            return false;
+        }
+        if (IsDummyWarheadName(wp.Name) && !out.IsSuicide) {
+            return false;
+        }
         out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(wp.CellSpread * 256.0));
         out.PercentAtMax = wp.PercentAtMax;
         out.AffectsAllies = wp.AffectsAllies;
@@ -421,6 +427,7 @@ struct RulesMoDb::Impl {
             out.CanAG = !isLandNotOk && projAllowsGroundTechno;
             out.IsArcing = pSec->GetBool("arcing", false);
             out.IsInaccurate = pSec->GetBool("inaccurate", false);
+            out.FlakScatter = pSec->GetBool("flakscatter", false);
             out.SubjectToElevation = pSec->GetBool("subjecttoelevation", true);
             const bool cliffs = pSec->GetBool("subjecttocliffs", false);
             const bool walls = pSec->GetBool("subjecttowalls", false);
@@ -469,6 +476,8 @@ struct RulesMoDb::Impl {
                 const int firstSafe = ParseIntVal(*oc, 3);
                 if (firstSafe > 0) rp.OverloadSafeCount = firstSafe;
             }
+            const double bs = cd->GetDouble("ballisticscatter", 1.0);
+            rp.BallisticScatterLeptons = (bs > 0.1) ? static_cast<int32_t>(std::lround(bs * 256.0)) : 256;
         }
         if (const IniSection* rad = FindSection("Radiation")) {
             const std::string radWh = rad->GetStr("radsitewarhead", "RadSite");
@@ -904,6 +913,8 @@ ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotId
     rw.IsAoe = (w.SplashRadiusLeptons >= solver_cfg::kAoeMinRadiusLeptons) || (w.RadLevel > 0);
     rw.IsLocomotor = false;
     rw.IsArcing = w.IsArcing;
+    rw.IsInaccurate = w.IsInaccurate;
+    rw.FlakScatter = w.FlakScatter;
     rw.SubjectToElevation = w.SubjectToElevation;
     rw.SubjectToObstacles = w.SubjectToObstacles;
     rw.IsMindControl = w.IsMindControl;

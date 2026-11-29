@@ -381,6 +381,7 @@ ReplaySummary ReplayDecisionSnapshot(
         dst.OpenToppedRangeBonusLeptons = rp->GetInt("open_topped_bonus", 0);
         dst.OpenToppedDamageMult = static_cast<float>(rp->GetDouble("open_topped_mult", 1.0));
         dst.OverloadSafeCount = rp->GetInt("overload_safe", 3);
+        dst.BallisticScatterLeptons = rp->GetInt("b_scat", 256);
         const uint32_t radWhId = rp->GetU32("rad_wh_id", 0u);
         dst.RadSiteWarhead = (radWhId > 0u) ? MakeWarheadHandle(radWhId) : nullptr;
         dst.RadLevelFactor = rp->GetDouble("rad_factor", 0.2);
@@ -593,6 +594,8 @@ ReplaySummary ReplayDecisionSnapshot(
                     w.IsAoe = wv.GetBoolInt("aoe", false);
                     w.IsLocomotor = wv.GetBoolInt("loco", false);
                     w.IsArcing = wv.GetBoolInt("arc", false);
+                    w.IsInaccurate = wv.GetBoolInt("inacc", false);
+                    w.FlakScatter = wv.GetBoolInt("flak", false);
                     w.SubjectToElevation = wv.GetBoolInt("elev", false);
                     w.SubjectToObstacles = wv.GetBoolInt("obs", false);
                     w.IsMindControl = wv.GetBoolInt("mc", false);

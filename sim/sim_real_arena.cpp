@@ -691,7 +691,15 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
         if (eIdx < 0) continue;
         const CachedVerses cv = QueryVersesFull(b.Wpn->WarheadId, ctx.Enemies[eIdx].ArmorIdx);
         if (cv.Valid && cv.Verses > 0.0f) {
-            ctx.Enemies[eIdx].IncomingRawDmg += b.ShotDamage * static_cast<double>(cv.Verses);
+            double inc = b.ShotDamage * static_cast<double>(cv.Verses);
+            if (b.Wpn->IsInaccurate) {
+                const EnemySnap& tgtE = ctx.Enemies[eIdx];
+                inc *= ComputeInaccurateHitFactor(
+                    b.Wpn->SplashRadiusLeptons, b.Wpn->PercentAtMax,
+                    tgtE.BuildingRangeBonusLeptons, tgtE.IsBuilding,
+                    b.Wpn->FlakScatter, ctx.RangeParams.BallisticScatterLeptons);
+            }
+            ctx.Enemies[eIdx].IncomingRawDmg += inc;
         }
     }
 

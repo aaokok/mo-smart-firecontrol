@@ -45,6 +45,7 @@ struct RealWeaponDef {
     bool        AffectsEnemies = true;
     bool        IsArcing = false;
     bool        IsInaccurate = false;
+    bool        FlakScatter = false;
     bool        SubjectToElevation = true;
     bool        SubjectToObstacles = false;
     bool        IsMindControl = false;

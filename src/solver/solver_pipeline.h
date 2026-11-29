@@ -188,6 +188,11 @@ inline void SortFriendShooters(SolverContext& ctx) noexcept {
         if (fa.IsReadySoon != fb.IsReadySoon) {
             return fa.IsReadySoon > fb.IsReadySoon;
         }
+        // Exact ascending RearmLeft for cooling units: strictly time-translation invariant
+        // ((a - dt) < (b - dt) iff a < b), so cooling units never leapfrog each other across ticks.
+        if (!fa.IsReadySoon && fa.RearmLeft != fb.RearmLeft) {
+            return fa.RearmLeft < fb.RearmLeft;
+        }
         if (fa.PeakShotDmg != fb.PeakShotDmg) {
             return fa.PeakShotDmg > fb.PeakShotDmg;
         }
@@ -293,7 +298,7 @@ inline void RunSolveAndDispatch(
                 ops.CeaseFire(f);
                 ++outTel.CeaseFires;
             } else if (!choice.CurTargetInvalid && curIdx >= 0) {
-                if (isDirect && choice.CurShotDmg > 0.0 && f.IsReadySoon) {
+                if (isDirect && choice.CurShotDmg > 0.0) {
                     DeductEnemyAllocHp(ctx.Enemies[curIdx], choice.CurShotDmg);
                     if (f.Weapons[choice.CurWpnIdx].IsAoe) {
                         DeductAoeSplashAllocHp(ctx, f.Weapons[choice.CurWpnIdx], curIdx);
@@ -453,7 +458,7 @@ inline void RunSolveAndDispatch(
 
         if (committedIdx >= 0) {
             if (isDirect) {
-                if (committedDmg > 0.0 && f.IsReadySoon) {
+                if (committedDmg > 0.0) {
                     DeductEnemyAllocHp(ctx.Enemies[committedIdx], committedDmg);
                     if (f.Weapons[committedWpnIdx].IsAoe) {
                         DeductAoeSplashAllocHp(ctx, f.Weapons[committedWpnIdx], committedIdx);

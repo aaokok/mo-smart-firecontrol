@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "control/order_dispatcher.h"
+#include "solver/cease_fire_guard.h"
 #include "solver/solver_pipeline.h"
 #include "solver/target_scoring.h"
 
@@ -128,12 +129,16 @@ void FillWeaponProjectileAndRange(
         rw.CanAA              = pProj->AA;
         rw.CanAG              = !isLandNotOk && projAllowsGroundTechno;
         rw.IsArcing           = pProj->Arcing;
+        rw.IsInaccurate       = pProj->Inaccurate;
+        rw.FlakScatter        = pProj->FlakScatter;
         rw.SubjectToElevation = pProj->SubjectToElevation;
         rw.SubjectToObstacles = pProj->SubjectToCliffs || pProj->SubjectToWalls || pProj->Arcing;
     } else {
         rw.CanAA              = false;
         rw.CanAG              = !isLandNotOk;
         rw.IsArcing           = false;
+        rw.IsInaccurate       = false;
+        rw.FlakScatter        = false;
         rw.SubjectToElevation = false;
         rw.SubjectToObstacles = false;
     }
@@ -386,14 +391,22 @@ ShooterBuildSummary BuildFriendShootersAndSort(
 
         // Yield indefinitely if player force-attacked a friendly/neutral/ground target (Ctrl+Click)
         // OR if player right-clicked a specific hostile target and the unit is still executing Mission::Attack on it.
+        // Exception: Westwood's post-MindControl Restore_Mission zombie friendly-fire target (non-manual, non-Berzerk,
+        // harmful weapon on ally) is NOT skipped — it is marked for immediate retarget/ceasefire without mutating
+        // live game state here (preserving read-only dry-run safety for F9 snapshot export).
+        bool curTargetUnintendedAlly = false;
         if (pUnit->Target != nullptr) {
             auto* pCurTgtTech = abstract_cast<TechnoClass*>(pUnit->Target);
             if (!pCurTgtTech || !IsHostileToPlayer(pCurTgtTech, pPlayer)) {
-                ++summary.SkippedManualCount;
-                return;
-            }
-            if (pUnit->CurrentMission == Mission::Attack &&
-                FireControlState::IsManualTargetLocked(uid, static_cast<uint32_t>(pCurTgtTech->UniqueID), currentFrame)) {
+                if (pCurTgtTech != nullptr &&
+                    IsUnintendedFriendlyTarget(pUnit, pCurTgtTech, pPlayer, currentFrame)) {
+                    curTargetUnintendedAlly = true;
+                } else {
+                    ++summary.SkippedManualCount;
+                    return;
+                }
+            } else if (pUnit->CurrentMission == Mission::Attack &&
+                       FireControlState::IsManualTargetLocked(uid, static_cast<uint32_t>(pCurTgtTech->UniqueID), currentFrame)) {
                 ++summary.SkippedManualCount;
                 return;
             }
@@ -472,9 +485,11 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             return;
         }
 
-        TechnoClass* pCurTgt = pUnit->Target ? abstract_cast<TechnoClass*>(pUnit->Target) : nullptr;
+        TechnoClass* pCurTgt = (!curTargetUnintendedAlly && pUnit->Target)
+            ? abstract_cast<TechnoClass*>(pUnit->Target)
+            : nullptr;
         const int curEnemyIdx = pCurTgt ? ctx.FindEnemyIndexFast(pCurTgt) : -1;
-        bool curTargetInvuln = false;
+        bool curTargetInvuln = curTargetUnintendedAlly;
         if (pCurTgt && curEnemyIdx < 0 && pCurTgt->IsAlive && !pCurTgt->InLimbo && pCurTgt->Health > 0) {
             if (pCurTgt->IsIronCurtained() || pCurTgt->ArmorMultiplier >= kInvulnArmorThreshold) {
                 curTargetInvuln = true;

@@ -1,7 +1,10 @@
 #include "solver/cease_fire_guard.h"
 
+#include "bridge/ares_interop.h"
 #include "control/order_dispatcher.h"
+#include "solver/damage_matrix_cache.h"
 #include "solver/solver_context.h"
+#include "solver/unit_profile_cache.h"
 
 #include <CaptureManagerClass.h>
 #include <FootClass.h>
@@ -10,6 +13,8 @@
 #include <RulesClass.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
+#include <WarheadTypeClass.h>
+#include <WeaponTypeClass.h>
 
 #include <algorithm>
 
@@ -29,7 +34,94 @@ bool IsManualExempt(uint32_t unitUid, const TechnoClass* pTgtTech, int currentFr
     return false;
 }
 
+bool IsSupportOrNonCombatMission(Mission m) noexcept {
+    switch (m) {
+    case Mission::Sleep:
+    case Mission::Enter:
+    case Mission::Capture:
+    case Mission::Eaten:
+    case Mission::Harvest:
+    case Mission::Return:
+    case Mission::Stop:
+    case Mission::Unload:
+    case Mission::Sabotage:
+    case Mission::Construction:
+    case Mission::Selling:
+    case Mission::Repair:
+    case Mission::Missile:
+    case Mission::Harmless:
+    case Mission::Open:
+    case Mission::Wait:
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace
+
+bool IsUnintendedFriendlyTarget(
+    TechnoClass* pUnit,
+    TechnoClass* pTgtTech,
+    HouseClass* pPlayer,
+    int currentFrame) noexcept {
+    if (!pUnit || !pTgtTech || !pPlayer || !pTgtTech->Owner) {
+        return false;
+    }
+    // Only protect genuine allies (leave neutral civilian objects / walls / bridges alone for force-fire)
+    if (pTgtTech->Owner != pPlayer && !pPlayer->IsAlliedWith(pTgtTech->Owner)) {
+        return false;
+    }
+    // NEVER interfere with enemy-inflicted Berzerk / Chaos Gas status effect
+    if (pUnit->Berzerk) {
+        return false;
+    }
+    // Respect explicit player Ctrl+Click friendly force-fire or active manual override
+    const uint32_t uid = static_cast<uint32_t>(pUnit->UniqueID);
+    if (IsManualExempt(uid, pTgtTech, currentFrame)) {
+        return false;
+    }
+    if (IsSupportOrNonCombatMission(pUnit->CurrentMission)) {
+        return false;
+    }
+    // Preserve Building-to-Building interactions (e.g. Prism Tower PrismForwarding support beams)
+    if (pUnit->WhatAmI() == AbstractType::Building && pTgtTech->WhatAmI() == AbstractType::Building) {
+        return false;
+    }
+
+    TechnoTypeClass* pType = pUnit->GetTechnoType();
+    TechnoTypeClass* pTgtType = pTgtTech->GetTechnoType();
+    if (!pType || !pTgtType) {
+        return false;
+    }
+    const UnitProfile& prof = UnitProfileCache::GetOrBuild(pType);
+    if (prof.OptOutAuto || !prof.HasAnyWeapon) {
+        return false;
+    }
+
+    // Verify the actual weapon pUnit would fire at pTgtTech is genuinely harmful (not healing/buff/Tesla charge)
+    const int wIdx = pUnit->SelectWeapon(pTgtTech);
+    WeaponStruct* pSlot = (wIdx >= 0) ? pUnit->GetWeapon(wIdx) : nullptr;
+    WeaponTypeClass* pWpn = pSlot ? pSlot->WeaponType : nullptr;
+    if (!pWpn || !pWpn->Warhead || pWpn->Damage <= 0) {
+        return false;
+    }
+    WarheadTypeClass* pWH = pWpn->Warhead;
+    if (pWH->ElectricAssault) {
+        return false;
+    }
+    const AresWarheadExtInfo whExt = AresInterop::ReadWarheadExt(pWH);
+    if (whExt.Valid && !whExt.AffectsEnemies) {
+        return false;
+    }
+    if (!pWH->MindControl && !pWH->Temporal) {
+        const CachedVerses cv = DamageMatrixCache::Query(pWH, static_cast<uint32_t>(pTgtType->Armor));
+        if (!cv.Valid || cv.Verses <= 0.001f) {
+            return false;
+        }
+    }
+    return true;
+}
 
 void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
@@ -97,8 +189,13 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
             }
         }
 
-        // Only guard hull against hostile Techno targets (never interfere with Ctrl+Click friendly/ground fire)
+        // Non-hostile hull targets: stop Westwood's post-MindControl Restore_Mission zombie friendly-fire
+        // within 1 frame, while strictly preserving player Ctrl+Click, Berzerk, healers, and ground force-fire.
         if (!hullHasHostileTgt) {
+            if (pHullTgtTech != nullptr &&
+                IsUnintendedFriendlyTarget(pUnit, pHullTgtTech, pPlayer, currentFrame)) {
+                OrderDispatcher::CeaseFireSilent(pUnit);
+            }
             return;
         }
 

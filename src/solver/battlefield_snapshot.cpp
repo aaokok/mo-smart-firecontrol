@@ -74,6 +74,7 @@ void PopulateRulesRangeParams(RulesRangeParams& rp, const RulesClass* pRules) no
     if (pRules->OverloadCount.Count > 0 && pRules->OverloadCount.Items[0] > 0) {
         rp.OverloadSafeCount = pRules->OverloadCount.Items[0];
     }
+    rp.BallisticScatterLeptons = (pRules->BallisticScatter > 32) ? pRules->BallisticScatter : 256;
     rp.RadSiteWarhead = pRules->RadSiteWarhead;
     rp.RadLevelFactor = (pRules->RadLevelFactor > 0.0) ? pRules->RadLevelFactor : 0.2;
 
@@ -358,12 +359,23 @@ void BuildBattlefieldSnapshot(
             const CachedVerses cv = DamageMatrixCache::Query(pB->WH, ctx.Enemies[eIdx].ArmorIdx);
             if (cv.Valid && cv.Verses > 0.0f) {
                 double incoming = static_cast<double>(pB->Health) * static_cast<double>(cv.Verses);
-                // Discount unguided (ROT==0) arcing/inaccurate shells against actively moving FootClass targets
+                // Discount Inaccurate projectiles (e.g. MAMM MTStrike, Buratino, Howitzer, FlakScatter)
+                // by geometric scatter-vs-footprint expected hit fraction, and additionally discount
+                // unguided arcing/inaccurate shells against actively moving FootClass targets.
                 if (BulletTypeClass* pBType = pB->Type) {
+                    if (pBType->Inaccurate) {
+                        const int32_t spreadLep = static_cast<int32_t>(pB->WH->CellSpread * 256.0f);
+                        const float pctAtMax = std::clamp(pB->WH->PercentAtMax, 0.0f, 1.0f);
+                        const EnemySnap& tgtE = ctx.Enemies[eIdx];
+                        incoming *= ComputeInaccurateHitFactor(
+                            spreadLep, pctAtMax,
+                            tgtE.BuildingRangeBonusLeptons, tgtE.IsBuilding,
+                            pBType->FlakScatter, ctx.RangeParams.BallisticScatterLeptons);
+                    }
                     if (pBType->ROT == 0 && (pBType->Arcing || pBType->Inaccurate)) {
                         if (auto* pFootTgt = abstract_cast<FootClass*>(pTgt)) {
                             if (pFootTgt->Destination != nullptr && pFootTgt->GetCurrentSpeed() > 0) {
-                                incoming *= 0.35;
+                                incoming *= pBType->Inaccurate ? 0.50 : 0.35;
                             }
                         }
                     }

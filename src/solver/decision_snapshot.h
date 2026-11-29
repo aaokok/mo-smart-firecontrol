@@ -324,9 +324,10 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     std::fprintf(fp, "    \"elev_arcing\": [%d,%d,%d,%d,%d,%d,%d,%d],\n",
                  rp.ElevBonusArcing[0], rp.ElevBonusArcing[1], rp.ElevBonusArcing[2], rp.ElevBonusArcing[3],
                  rp.ElevBonusArcing[4], rp.ElevBonusArcing[5], rp.ElevBonusArcing[6], rp.ElevBonusArcing[7]);
-    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.4f, \"overload_safe\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.4f\n",
+    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.4f, \"overload_safe\": %d, \"b_scat\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.4f\n",
                  rp.BunkerRangeBonusLeptons, rp.OpenToppedRangeBonusLeptons,
-                 static_cast<double>(rp.OpenToppedDamageMult), rp.OverloadSafeCount, radWhId, rp.RadLevelFactor);
+                 static_cast<double>(rp.OpenToppedDamageMult), rp.OverloadSafeCount,
+                 rp.BallisticScatterLeptons, radWhId, rp.RadLevelFactor);
     std::fprintf(fp, "  },\n");
 
     // Warheads
@@ -426,13 +427,14 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
                 "%s{\"wh\": %u, \"min_r\": %d, \"max_r\": %d, \"spl\": %d, \"rad\": %d, "
                 "\"pmax\": %.4f, \"dmg\": %.3f, \"rof\": %.3f, \"slot\": %d, \"ctrl\": %u, "
                 "\"ag\": %d, \"aa\": %d, \"omni\": %d, \"aff_a\": %d, \"hrad\": %d, \"aoe\": %d, "
-                "\"loco\": %d, \"arc\": %d, \"elev\": %d, \"obs\": %d, \"mc\": %d, \"tmp\": %d, \"conly\": %d}",
+                "\"loco\": %d, \"arc\": %d, \"inacc\": %d, \"flak\": %d, \"elev\": %d, \"obs\": %d, \"mc\": %d, \"tmp\": %d, \"conly\": %d}",
                 (wi > 0) ? ", " : "",
                 whId, w.MinRange, w.EffMaxRange, w.SplashRadiusLeptons, w.RadLevel,
                 static_cast<double>(w.PercentAtMax), w.BaseVolleyDmg, w.EffROF,
                 static_cast<int>(w.SlotIdx), static_cast<unsigned int>(w.ControlMask),
                 w.CanAG ? 1 : 0, w.CanAA ? 1 : 0, w.OmniFire ? 1 : 0, w.AffectsAllies ? 1 : 0,
                 w.HasRadiation ? 1 : 0, w.IsAoe ? 1 : 0, w.IsLocomotor ? 1 : 0, w.IsArcing ? 1 : 0,
+                w.IsInaccurate ? 1 : 0, w.FlakScatter ? 1 : 0,
                 w.SubjectToElevation ? 1 : 0, w.SubjectToObstacles ? 1 : 0,
                 w.IsMindControl ? 1 : 0, w.IsTemporal ? 1 : 0, w.IsControlOnly ? 1 : 0);
         }
