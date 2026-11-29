@@ -189,11 +189,13 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         BuildFriendShootersAndSort(g_ctx, pPlayer, pRules, currentFrame, mode);
 
     // Step 3 & Step 4: Pure-data scoring (Direct + Special Channels), budgeted LOS + fallback & silent dispatch
-    const int orderLimit = SessionClass::IsMultiplayer()
+    const bool isMp = SessionClass::IsMultiplayer();
+    const int orderLimit = isMp
         ? MpB3Transport::kMaxRetargetPerFrame
         : OrderDispatcher::kMaxOrdersPerFrame;
+    const int autoCooldownPad = isMp ? SessionClass::Instance.MaxAhead : 0;
     SolveCycleTelemetry tel{};
-    RunSolveAndDispatch(g_ctx, currentFrame, orderLimit, LiveEngineOps{}, tel);
+    RunSolveAndDispatch(g_ctx, currentFrame, orderLimit, LiveEngineOps{}, tel, true, autoCooldownPad);
 
     QueryPerformanceCounter(&t1);
     auto& st = FireControlState::Stats();

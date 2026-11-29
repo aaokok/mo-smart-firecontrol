@@ -117,8 +117,10 @@ int ComputeDynamicFlightTtl() noexcept {
 }
 
 int ComputeMinRetargetSwitchDelay() noexcept {
-    const int halfAhead = SessionClass::Instance.MaxAhead / 2;
-    return std::clamp(halfAhead, 8, 16);
+    // Do not send a second competing retarget while the first is still in flight to a live,
+    // non-invulnerable target; once executed in Hook E (or if that target dies/invulns), allow immediately.
+    const auto& sess = SessionClass::Instance;
+    return std::clamp(sess.MaxAhead + sess.FrameSendRate, 12, 64);
 }
 
 PendingOrderEntry* FindPendingMutable(uint32_t unitUid) noexcept {
@@ -813,9 +815,12 @@ bool MpB3Transport::SubmitSilentRetarget(
                 return false;
             }
             const int minSwitch = ComputeMinRetargetSwitchDelay();
-            if ((frame - pe->SentFrame) < minSwitch && ResolveAliveTechnoByUid(pe->TargetUid) != nullptr) {
-                ++g_mp.Stats.TxDedupSkip;
-                return false;
+            if ((frame - pe->SentFrame) < minSwitch) {
+                TechnoClass* pPendingTgt = ResolveAliveTechnoByUid(pe->TargetUid);
+                if (pPendingTgt && !pPendingTgt->IsIronCurtained() && pPendingTgt->ArmorMultiplier < kInvulnArmorThresh) {
+                    ++g_mp.Stats.TxDedupSkip;
+                    return false;
+                }
             }
         }
     }

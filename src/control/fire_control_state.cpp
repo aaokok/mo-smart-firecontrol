@@ -29,7 +29,7 @@ inline bool IsEntryExpired(const UnitControlEntry& e, int32_t currentFrame) noex
     if (currentFrame < e.ManualAttackUntilFrame || currentFrame < e.ManualHoldUntilFrame) {
         return false;
     }
-    if ((currentFrame - e.LastAutoRetargetFrame) < FireControlState::kAutoRetargetCooldownFrames) {
+    if (currentFrame < e.AutoRetargetUntilFrame) {
         return false;
     }
     return (currentFrame - e.LastTouchedFrame) >= kEntryStaleAge;
@@ -263,13 +263,16 @@ bool FireControlState::IsInAutoRetargetCooldown(uint32_t uniqueId, int32_t curre
     if (!e) {
         return false;
     }
-    return (currentFrame >= e->LastAutoRetargetFrame) &&
-           ((currentFrame - e->LastAutoRetargetFrame) < kAutoRetargetCooldownFrames);
+    return currentFrame < e->AutoRetargetUntilFrame;
 }
 
-void FireControlState::RecordAutoRetarget(uint32_t uniqueId, int32_t currentFrame) noexcept {
+void FireControlState::RecordAutoRetarget(
+    uint32_t uniqueId,
+    int32_t currentFrame,
+    int32_t extraDelayFrames) noexcept {
     if (auto* e = FindOrInsert(uniqueId, currentFrame)) {
-        e->LastAutoRetargetFrame = currentFrame;
+        const int32_t pad = (extraDelayFrames > 0) ? extraDelayFrames : 0;
+        e->AutoRetargetUntilFrame = currentFrame + kAutoRetargetCooldownFrames + pad;
     }
 }
 

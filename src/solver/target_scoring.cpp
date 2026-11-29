@@ -255,8 +255,11 @@ bool ShouldKeepCurrentTarget(
         hyst = kHysteresisTier2;
     } else if (curE.Tier >= 2 && bestE.Tier < 2) {
         hyst = 1.10;
+    } else if (curE.Tier >= 2 && bestE.Tier >= 2 && curE.IsBuilding && !curE.IsArmed) {
+        // Prevent tanks from bouncing back and forth between unarmed structures (e.g. NANRCT <-> NAPOWR)
+        hyst = 1.60;
     }
-    if (!f.IsReadySoon && !curHasAoeFf && curE.Tier <= 1 && bestE.Tier >= 1) {
+    if (!f.IsReadySoon && !curHasAoeFf && !curE.IsHostage && bestE.Tier >= 1) {
         hyst = std::max(hyst, 1.60);
     }
     if (f.RearmLeft == 0 && !f.HasTurret) {
@@ -733,12 +736,16 @@ TargetChoiceResult SelectBestTargetForFriend(
     if (curIdx >= 0 && !f.CurTargetLosBlocked) {
         const EnemySnap& curE = ctx.Enemies[curIdx];
         if (curE.AlreadyLethal) {
-            // While a cooling shooter is STILL inside auto-retarget cooldown (inAutoCooldown),
-            // do not let same-cycle projected AlreadyLethal (EstRawHp > 0) bypass cooldown and ping-pong.
-            const bool holdProjectedInCooldown =
-                !f.IsReadySoon && inAutoCooldown && (curE.Tier <= 1) && (curE.EstRawHp > 0.0) &&
-                ((curE.PendingControlMask & ControlBits::MindControl) == 0);
-            if (holdProjectedInCooldown &&
+            // While a cooling shooter is reloading on a still-alive target (EstRawHp > 0, not yet killed
+            // by actual in-flight bullets), do not let same-cycle projected AlreadyLethal cause turret ping-pong:
+            // - For unarmed buildings (e.g. NANRCT / NAPOWR): hold throughout cooling until ReadySoon or real bullets kill it.
+            // - For combat units: hold while inside auto-retarget cooldown (inAutoCooldown).
+            const bool isUnarmedBuilding = (curE.IsBuilding && !curE.IsArmed);
+            const bool holdProjectedWhileCooling =
+                !f.IsReadySoon && !curE.IsHostage && (curE.EstRawHp > 0.0) &&
+                ((curE.PendingControlMask & ControlBits::MindControl) == 0) &&
+                (inAutoCooldown || isUnarmedBuilding);
+            if (holdProjectedWhileCooling &&
                 ScoreFriendVsEnemyBase(ctx, f, curE, true, res.CurScore, res.CurShotDmg, res.CurWpnIdx)) {
                 res.CurTargetInvalid = false;
                 if (f.Weapons[res.CurWpnIdx].IsAoe) {
