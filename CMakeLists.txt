@@ -22,6 +22,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
 add_library(SmartFireControl SHARED
     third_party/YRpp/StaticInits.cpp
     src/dllmain.cpp
+    src/bridge/config.cpp
     src/bridge/logger.cpp
     src/bridge/ares_interop.cpp
     src/control/fire_control_state.cpp

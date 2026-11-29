@@ -4,33 +4,59 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace sfc {
 
 namespace {
 CRITICAL_SECTION g_logCs{};
 bool g_csInitialized = false;
+bool g_logEnabled = true;
 FILE* g_logFile = nullptr;
+
+void RotateLogIfTooLarge(const char* filename, uint32_t maxSizeKB) noexcept {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (!GetFileAttributesExA(filename, GetFileExInfoStandard, &fad)) {
+        return;
+    }
+    const uint64_t fileSize =
+        (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
+    const uint64_t limitBytes = static_cast<uint64_t>(maxSizeKB > 0u ? maxSizeKB : 512u) * 1024ull;
+    if (fileSize <= limitBytes) {
+        return;
+    }
+    char prevPath[MAX_PATH]{};
+    const char* dot = std::strrchr(filename, '.');
+    if (dot && dot > filename) {
+        const size_t prefixLen = static_cast<size_t>(dot - filename);
+        if (prefixLen + 10 < sizeof(prevPath)) {
+            std::memcpy(prevPath, filename, prefixLen);
+            std::snprintf(prevPath + prefixLen, sizeof(prevPath) - prefixLen, ".prev%s", dot);
+        }
+    }
+    if (prevPath[0] == '\0') {
+        std::snprintf(prevPath, sizeof(prevPath), "%s.prev", filename);
+    }
+    if (!MoveFileExA(filename, prevPath, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileA(filename);
+    }
+}
 } // namespace
 
-void Logger::Init(const char* filename) {
+void Logger::Init(const char* filename, bool enabled, uint32_t maxSizeKB) {
     if (!g_csInitialized) {
         InitializeCriticalSection(&g_logCs);
         g_csInitialized = true;
     }
     EnterCriticalSection(&g_logCs);
+    g_logEnabled = enabled;
+    if (!g_logEnabled) {
+        LeaveCriticalSection(&g_logCs);
+        return;
+    }
     if (!g_logFile) {
-        // Append across consecutive A/B test matches; auto-truncate if log exceeds 8 MB.
-        const char* openMode = "a";
-        WIN32_FILE_ATTRIBUTE_DATA fad{};
-        if (GetFileAttributesExA(filename, GetFileExInfoStandard, &fad)) {
-            const uint64_t fileSize =
-                (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | static_cast<uint64_t>(fad.nFileSizeLow);
-            if (fileSize > (8ull * 1024ull * 1024ull)) {
-                openMode = "w";
-            }
-        }
-        g_logFile = std::fopen(filename, openMode);
+        RotateLogIfTooLarge(filename, maxSizeKB);
+        g_logFile = std::fopen(filename, "a");
         if (g_logFile) {
             SYSTEMTIME st{};
             GetLocalTime(&st);
@@ -63,7 +89,7 @@ void Logger::Shutdown() {
 }
 
 void Logger::Log(const char* fmt, ...) {
-    if (!g_csInitialized) {
+    if (!g_csInitialized || !g_logEnabled) {
         return;
     }
     EnterCriticalSection(&g_logCs);

@@ -1,4 +1,5 @@
 #include "bridge/ares_interop.h"
+#include "bridge/config.h"
 #include "bridge/logger.h"
 #include "control/fire_control_state.h"
 #include "solver/damage_matrix_cache.h"
@@ -36,7 +37,9 @@ namespace sfc {
 namespace {
 
 struct ProbeState {
+    bool ConfigSynced = false;
     bool HudEnabled = true;
+    bool HudCompact = true;
     bool SelfTestDoneThisMatch = false;
     bool PrevF7Down = false;
     bool PrevF8Down = false;
@@ -69,7 +72,17 @@ bool IsAllowedSession() noexcept {
     return true;
 }
 
+void SyncConfigStateOnce() noexcept {
+    if (!g_state.ConfigSynced) {
+        const auto& cfg = Config::Get();
+        g_state.HudEnabled = cfg.HudVisible;
+        g_state.HudCompact = cfg.HudCompact;
+        g_state.ConfigSynced = true;
+    }
+}
+
 void ResetMatchState(const char* reason) {
+    SyncConfigStateOnce();
     g_state.SelfTestDoneThisMatch = false;
     g_state.LastSampleFrame = -999;
     g_state.TechnoCount = 0;
@@ -448,6 +461,7 @@ void HandleCycleMode(const char* source) {
         return;
     }
     const auto nextMode = FireControlState::CycleMode();
+    Config::SaveDefaultMode(nextMode);
     wchar_t msg[128]{};
     std::swprintf(msg, 128, L"[智能火控] 模式切换 -> [%ls]",
         FireControlState::GetModeDisplayName(nextMode));
@@ -478,7 +492,9 @@ public:
         if (!IsAllowedSession()) {
             return;
         }
+        SyncConfigStateOnce();
         g_state.HudEnabled = !g_state.HudEnabled;
+        Config::SaveHudVisible(g_state.HudEnabled);
         MessageListClass::Instance.PrintMessage(
             g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
     }
@@ -615,19 +631,21 @@ DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {
     std::snprintf(sfc::g_state.LastHumanCmdText, sizeof(sfc::g_state.LastHumanCmdText),
         "Mis=%d %s @F%d", mission, pType ? pType->ID : "?", frame);
 
-    // Rate-limit logging when issuing an order to a large selection box in the same frame
-    static int s_lastLoggedFrame = -1;
-    static int s_loggedThisFrame = 0;
-    if (s_lastLoggedFrame != frame) {
-        s_lastLoggedFrame = frame;
-        s_loggedThisFrame = 0;
-    }
-    if (s_loggedThisFrame < 3) {
-        sfc::Logger::Log("[HUMAN][ClickedMission] F=%d Unit=%s(UID=0x%08lX) Mission=%d Tgt=%p Dest=%p",
-            frame, pType ? pType->ID : "?",
-            static_cast<unsigned long>(uid),
-            mission, pTarget, pDest);
-        ++s_loggedThisFrame;
+    // Verbose human order logging is disabled by default (enable LogHumanOrders=1 in SmartFireControl.ini)
+    if (sfc::Config::Get().LogHumanOrders) {
+        static int s_lastLoggedFrame = -1;
+        static int s_loggedThisFrame = 0;
+        if (s_lastLoggedFrame != frame) {
+            s_lastLoggedFrame = frame;
+            s_loggedThisFrame = 0;
+        }
+        if (s_loggedThisFrame < 3) {
+            sfc::Logger::Log("[HUMAN][ClickedMission] F=%d Unit=%s(UID=0x%08lX) Mission=%d Tgt=%p Dest=%p",
+                frame, pType ? pType->ID : "?",
+                static_cast<unsigned long>(uid),
+                mission, pTarget, pDest);
+            ++s_loggedThisFrame;
+        }
     }
     return 0;
 }
@@ -690,12 +708,13 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
     }
 
     if (!sfc::g_state.SelfTestDoneThisMatch) {
+        sfc::SyncConfigStateOnce();
         sfc::g_state.SelfTestDoneThisMatch = true;
         sfc::AresInterop::Initialize();
         sfc::AresInterop::RunVersesSelfTest();
         wchar_t initMsg[160]{};
         std::swprintf(initMsg, 160,
-            L"[智能火控 Step4C] 已激活 [%ls] | F7:显隐HUD  F8:切换模式  F9:抓日志",
+            L"[智能火控] 已激活 [%ls] | F8:切模式  F7:显隐HUD (Shift+F7:详细)  F9:快照",
             sfc::FireControlState::GetModeDisplayName(sfc::FireControlState::GetMode()));
         MessageListClass::Instance.PrintMessage(initMsg, 180);
     }
@@ -707,9 +726,21 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         const bool f9Down = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
 
         if (f7Down && !sfc::g_state.PrevF7Down) {
-            sfc::g_state.HudEnabled = !sfc::g_state.HudEnabled;
-            MessageListClass::Instance.PrintMessage(
-                sfc::g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
+            sfc::SyncConfigStateOnce();
+            const bool shiftDown = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (shiftDown) {
+                sfc::g_state.HudEnabled = true;
+                sfc::g_state.HudCompact = !sfc::g_state.HudCompact;
+                sfc::Config::SaveHudVisible(true);
+                sfc::Config::SaveHudCompact(sfc::g_state.HudCompact);
+                MessageListClass::Instance.PrintMessage(
+                    sfc::g_state.HudCompact ? L"[智能火控] HUD -> 极简模式" : L"[智能火控] HUD -> 详细遥测模式", 90);
+            } else {
+                sfc::g_state.HudEnabled = !sfc::g_state.HudEnabled;
+                sfc::Config::SaveHudVisible(sfc::g_state.HudEnabled);
+                MessageListClass::Instance.PrintMessage(
+                    sfc::g_state.HudEnabled ? L"[智能火控] HUD 已开启" : L"[智能火控] HUD 已隐藏", 90);
+            }
         }
         if (f8Down && !sfc::g_state.PrevF8Down) {
             sfc::HandleCycleMode("F8_Hotkey");
@@ -757,11 +788,27 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     }
     const COLORREF colLine2 = static_cast<COLORREF>(Drawing::RGB_To_Int(235, 235, 160));
 
+    RectangleStruct rect = pSurface->GetRect();
+    Point2D pos1{ 14, 34 };
+
+    if (sfc::g_state.HudCompact) {
+        wchar_t line1[160]{};
+        if (mode == sfc::FireControlMode::Off) {
+            std::swprintf(line1, 160, L"智能火控 [关闭] | [F8]切模式 [F7]隐HUD");
+        } else {
+            std::swprintf(line1, 160, L"智能火控 [%ls] | 托管:%d | [F8]模式 [F7]隐HUD",
+                sfc::FireControlState::GetModeDisplayName(mode),
+                st2.LastCycleManaged);
+        }
+        pSurface->DrawText(line1, &rect, &pos1, colLine1, 0, TextPrintType::UseGradPal | TextPrintType::Background);
+        return 0;
+    }
+
     wchar_t line1[224]{};
     wchar_t line2[224]{};
 
     std::swprintf(line1, 224,
-        L"智能火控 Step4C [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(特:%u) 熔断:%u | %.1f us",
+        L"智能火控 [%ls] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u(特:%u) 熔断:%u | %.1f us",
         sfc::FireControlState::GetModeDisplayName(mode),
         st2.LastCycleManaged,
         st2.LastCycleMovingFire,
@@ -772,16 +819,13 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
         st2.LastCycleUs);
 
     std::swprintf(line2, 224,
-        L"Ares:%ls | 弹药:%d | 手动:%d (%S) | [F7]HUD [F8]模式 [F9]日志",
+        L"Ares:%ls | 弹药:%d | 手动:%d (%S) | [F8]模式 [Shift+F7]极简 [F9]快照",
         ares.DirectInteropEnabled ? L"直读" : L"回退",
         sfc::g_state.BulletCount,
         sfc::g_state.HumanCmdCount,
         sfc::g_state.LastHumanCmdText);
 
-    RectangleStruct rect = pSurface->GetRect();
-    Point2D pos1{ 14, 34 };
     Point2D pos2{ 14, 52 };
-
     pSurface->DrawText(line1, &rect, &pos1, colLine1, 0, TextPrintType::UseGradPal | TextPrintType::Background);
     pSurface->DrawText(line2, &rect, &pos2, colLine2, 0, TextPrintType::UseGradPal | TextPrintType::Background);
 
