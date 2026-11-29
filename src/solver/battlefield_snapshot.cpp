@@ -193,7 +193,10 @@ void BuildBattlefieldSnapshot(
         const bool hasPassengers = prof.IsOpenTopped && (pT->Passengers.NumPassengers > 0);
         const bool enemyIsArmed = prof.HasAnyWeapon || (occupantCount > 0) || hasPassengers;
 
-        if (isBuilding && !enemyIsArmed && ctx.EnemyCount >= kUnarmedBuildingSoftCap) {
+        // Mirror vanilla AI passive acquisition: never auto-acquire unarmed enemy buildings
+        // (ConYards, power plants, production/tech structures, empty civilian buildings, walls),
+        // preserving Engineer captures and concentrating fire on combat units & armed/garrisoned defenses.
+        if (isBuilding && !enemyIsArmed) {
             continue;
         }
         const int16_t eIdx = static_cast<int16_t>(ctx.EnemyCount++);

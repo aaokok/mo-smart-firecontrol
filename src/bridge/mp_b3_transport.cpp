@@ -480,7 +480,8 @@ void HandleRxSilentRetarget(const EventClass* pEvent, HouseClass* pSenderHouse, 
     }
 
     if (pUnit->Berzerk || pUnit->FirepowerMultiplier <= 0.0 ||
-        pUnit->EMPLockRemaining > 0 || pUnit->Deactivated || pUnit->BeingWarpedOut) {
+        pUnit->EMPLockRemaining > 0 || pUnit->Deactivated || pUnit->BeingWarpedOut ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         ++g_mp.Stats.RxStaleDrop;
         return;
     }
@@ -638,7 +639,8 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
     }
 
     TechnoClass* pUnit = ResolveAliveTechnoByUid(unitUid);
-    if (!pUnit || pUnit->Owner != pSenderHouse) {
+    if (!pUnit || pUnit->Owner != pSenderHouse ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         ++g_mp.Stats.RxStaleDrop;
         return;
     }

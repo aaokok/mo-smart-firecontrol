@@ -6,7 +6,6 @@
 #include <FootClass.h>
 #include <HouseClass.h>
 #include <SessionClass.h>
-#include <SpawnManagerClass.h>
 #include <TargetClass.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
@@ -31,7 +30,8 @@ bool OrderDispatcher::AssignTargetSilent(
     AbstractClass* pTarget,
     bool isMoving,
     bool isSpecialChannel) noexcept {
-    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo) {
+    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
     }
     if (pUnit->Target == pTarget) {
@@ -50,7 +50,8 @@ bool OrderDispatcher::AssignTargetSilent(
 bool OrderDispatcher::CeaseFireSilent(
     TechnoClass* pUnit,
     CeaseFireReason reason) noexcept {
-    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo) {
+    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
     }
     if (SessionClass::IsMultiplayer()) {
@@ -64,7 +65,8 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
     AbstractClass* pTarget,
     bool isMoving,
     bool countLocalStats) noexcept {
-    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo) {
+    if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
     }
     if (pUnit->Target == pTarget) {
@@ -104,9 +106,6 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
             }
         }
     }
-    if (pUnit->SpawnManager) {
-        pUnit->SpawnManager->SetTarget(pTarget);
-    }
 
     if (countLocalStats) {
         auto& st = FireControlState::Stats();
@@ -121,7 +120,8 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
 bool OrderDispatcher::ExecuteCeaseFireSilentDirect(
     TechnoClass* pUnit,
     bool countLocalStats) noexcept {
-    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo) {
+    if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo ||
+        pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
     }
 
@@ -146,10 +146,6 @@ bool OrderDispatcher::ExecuteCeaseFireSilentDirect(
                 }
             }
         }
-    }
-    if (pUnit->SpawnManager && pUnit->SpawnManager->Target != nullptr) {
-        pUnit->SpawnManager->ResetTarget();
-        acted = true;
     }
 
     // Suppress automatic re-acquisition while negative firepower / disarm persists.

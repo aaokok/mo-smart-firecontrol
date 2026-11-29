@@ -140,12 +140,15 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
 
     const int unitCost = (pType->Cost > 0) ? pType->Cost : ((pType->Soylent > 0) ? pType->Soylent : 200);
 
-    // Carrier proxy (e.g., VCARR -> VENTREX): carrier launcher itself is often Dmg=1
+    // Carrier / spawner proxy (e.g., QUETZ, ACAR, VCARR, DRED, V3):
+    // Keep HasAnyWeapon & StaticThreatDPS populated so our defenders accurately prioritize ENEMY carriers,
+    // but strictly opt-out friendly carriers from auto fire control so SpawnManager drones stay on native AI/player control.
     if (pType->Spawns != nullptr) {
         prof.SpawnPayloadType = pType->Spawns;
         prof.HasAnyWeapon = true;
         prof.HasDirectDamage = true;
         prof.ChannelMask |= ChannelBits::Direct;
+        prof.OptOutAuto = true;
 
         // Pure static read via native TechnoTypeClass::GetWeapon(0)
         if (WeaponStruct* pCarrierSlot = pType->GetWeapon(0)) {
@@ -406,7 +409,7 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
     const bool hasAnyManagedChannel =
         hasPositiveDirect || prof.PreferControlChannel || prof.HasMindControl || prof.HasTemporal ||
         prof.IsGunner || prof.IsOpenTopped;
-    if (!hasAnyManagedChannel || prof.IsSuicideUnit || (hasAnyHealing && !hasAnyManagedChannel)) {
+    if (!hasAnyManagedChannel || prof.IsSuicideUnit || pType->Spawned || (hasAnyHealing && !hasAnyManagedChannel)) {
         prof.OptOutAuto = true;
     }
 

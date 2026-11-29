@@ -711,18 +711,20 @@ DEFINE_HOOK(0x006FFE00, SFC_HookC2_Techno_ClickedEvent, 0x6) {
     std::snprintf(sfc::g_state.LastHumanCmdText, sizeof(sfc::g_state.LastHumanCmdText),
         "Ev=%d %s @F%d", evType, pType ? pType->ID : "?", frame);
 
-    static int s_lastLoggedFrame = -1;
-    static int s_loggedThisFrame = 0;
-    if (s_lastLoggedFrame != frame) {
-        s_lastLoggedFrame = frame;
-        s_loggedThisFrame = 0;
-    }
-    if (s_loggedThisFrame < 3) {
-        sfc::Logger::Log("[HUMAN][ClickedEvent]   F=%d Unit=%s(UID=0x%08lX) EventType=%d",
-            frame, pType ? pType->ID : "?",
-            static_cast<unsigned long>(uid),
-            evType);
-        ++s_loggedThisFrame;
+    if (sfc::Config::Get().LogHumanOrders) {
+        static int s_lastLoggedFrame = -1;
+        static int s_loggedThisFrame = 0;
+        if (s_lastLoggedFrame != frame) {
+            s_lastLoggedFrame = frame;
+            s_loggedThisFrame = 0;
+        }
+        if (s_loggedThisFrame < 3) {
+            sfc::Logger::Log("[HUMAN][ClickedEvent]   F=%d Unit=%s(UID=0x%08lX) EventType=%d",
+                frame, pType ? pType->ID : "?",
+                static_cast<unsigned long>(uid),
+                evType);
+            ++s_loggedThisFrame;
+        }
     }
     return 0;
 }

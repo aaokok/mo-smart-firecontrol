@@ -146,6 +146,10 @@ void RunFastCeaseFireGuard(int currentFrame, FireControlMode mode) noexcept {
         if (mode == FireControlMode::SelectedOnly && !pUnit->IsSelected) {
             return;
         }
+        // Preserve native AI/player control for spawner carriers (Quetzal/Carrier/Dreadnought/V3) & spawned children
+        if (pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
+            return;
+        }
 
         const bool hasTarget = (pUnit->Target != nullptr);
         const bool hasPassengers = (pUnit->Passengers.NumPassengers > 0);

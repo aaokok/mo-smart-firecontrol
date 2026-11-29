@@ -342,9 +342,9 @@ ShooterBuildSummary BuildFriendShootersAndSort(
 
         const AbstractType rtti = pUnit->WhatAmI();
 
-        // Skip disabled / controlled / spawned / aircraft (AirportBound aircraft kept on native logic per user policy)
+        // Skip disabled / controlled / spawner carriers / spawned children / aircraft (kept on native AI/player control)
         if (pUnit->EMPLockRemaining > 0 || pUnit->Deactivated || pUnit->BeingWarpedOut ||
-            pUnit->SpawnOwner != nullptr || rtti == AbstractType::Aircraft) {
+            pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr || rtti == AbstractType::Aircraft) {
             return;
         }
 
@@ -713,10 +713,6 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                     addSpecialWeapon(prof.ControlWeapon, prof.ControlWeapon, prof.ControlWeaponIdx);
                 }
             }
-        } else if (prof.SpawnPayloadType != nullptr && prof.PayloadWeapon != nullptr) {
-            WeaponStruct* pCarrierSlot = pUnit->GetWeapon(0);
-            WeaponTypeClass* pLauncher = pCarrierSlot ? pCarrierSlot->WeaponType : prof.PayloadWeapon;
-            addDirectWeapon(pLauncher, prof.PayloadWeapon, 0);
         } else if (prof.IsChargeGattling && prof.PayloadWeapon != nullptr) {
             const int curEvenSlot = (pUnit->CurrentGattlingStage > 0) ? (pUnit->CurrentGattlingStage * 2) : 0;
             WeaponStruct* pCurEvenSlot = pUnit->GetWeapon(curEvenSlot);
