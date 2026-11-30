@@ -89,6 +89,7 @@ void SyncConfigStateOnce() noexcept {
 }
 
 void ResetMatchState(const char* reason) {
+    FireControlSolver::LogMatchPerfSummary(reason);
     SyncConfigStateOnce();
     g_state.SelfTestDoneThisMatch = false;
     g_state.LastSampleFrame = -999;

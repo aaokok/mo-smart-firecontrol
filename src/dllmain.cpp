@@ -1,6 +1,7 @@
 #include "bridge/config.h"
 #include "bridge/logger.h"
 #include "control/fire_control_state.h"
+#include "solver/fire_control_solver.h"
 
 #include <Syringe.h>
 #include <cstdio>
@@ -39,6 +40,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID /*lpReserved*/) {
         break;
     }
     case DLL_PROCESS_DETACH:
+        sfc::FireControlSolver::LogMatchPerfSummary("Process_Detach");
         sfc::Logger::Log("[DLL] DLL_PROCESS_DETACH");
         sfc::Logger::Shutdown();
         break;

@@ -15,6 +15,7 @@
 #include "solver/target_scoring.h"
 #include "solver/unit_profile_cache.h"
 
+#include <BulletClass.h>
 #include <CaptureManagerClass.h>
 #include <HouseClass.h>
 #include <ObjectClass.h>
@@ -29,6 +30,10 @@
 #include <cstring>
 #include <windows.h>
 
+#ifndef SFC_AUTO_EDITION
+#define SFC_AUTO_EDITION 0
+#endif
+
 namespace sfc {
 namespace {
 
@@ -37,6 +42,11 @@ SolverContext g_snapCtx{};
 SnapshotBuffer g_snapBuf{};
 int           g_lastSolveFrame = -999;
 LARGE_INTEGER g_qpcFreq{};
+#if !SFC_AUTO_EDITION
+constexpr double   kPerfSpikeThresholdUs  = 5000.0; // Log rare >= 5 ms slow frames in Debug edition
+constexpr uint32_t kMaxPerfSpikesPerMatch = 10u;
+uint32_t           g_perfSpikeCount       = 0u;
+#endif
 
 bool IsAllowedActivePlayerSession() noexcept {
     // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
@@ -102,8 +112,71 @@ int LatencyHistBucket(double us) noexcept {
 void FireControlSolver::ResetMatch() noexcept {
     g_ctx.ResetAll();
     g_lastSolveFrame = -999;
+#if !SFC_AUTO_EDITION
+    g_perfSpikeCount = 0u;
+#endif
     DamageMatrixCache::Reset();
     UnitProfileCache::Reset();
+}
+
+void FireControlSolver::LogMatchPerfSummary(const char* reason) noexcept {
+#if !SFC_AUTO_EDITION
+    const auto& st = FireControlState::GetStats();
+    if (st.TotalSolveCycles == 0u && st.GuardTicks == 0u) {
+        return;
+    }
+
+    const auto& dc = DamageMatrixCache::GetStats();
+    const double hitRate = (dc.Hits + dc.Misses > 0u)
+        ? (100.0 * static_cast<double>(dc.Hits) / static_cast<double>(dc.Hits + dc.Misses))
+        : 0.0;
+    const double avgSolveUs = (st.TotalSolveCycles > 0u)
+        ? (st.TotalSolveUs / static_cast<double>(st.TotalSolveCycles))
+        : 0.0;
+    const double actAvgUs = (st.ActiveSolveCycles > 0u)
+        ? (st.ActiveSolveUs / static_cast<double>(st.ActiveSolveCycles))
+        : 0.0;
+    const double guardAvgUs = (st.GuardTicks > 0u)
+        ? (st.TotalGuardUs / static_cast<double>(st.GuardTicks))
+        : 0.0;
+
+    Logger::Log(
+        "[PERF-SUMMARY] Reason=%s LastF=%d Mode=%d | Cycles=%u Avg=%.1fus Max=%.1fus | ActCycles=%u ActAvg=%.1fus ActMax=%.1fus | Guard(N=%u Avg=%.1fus Max=%.1fus) | Spikes(>=5ms)=%u",
+        reason ? reason : "Unknown",
+        st.LastCycleFrame,
+        static_cast<int>(FireControlState::GetMode()),
+        st.TotalSolveCycles,
+        avgSolveUs,
+        st.MaxSolveUs,
+        st.ActiveSolveCycles,
+        actAvgUs,
+        st.ActiveMaxSolveUs,
+        st.GuardTicks,
+        guardAvgUs,
+        st.MaxGuardUs,
+        g_perfSpikeCount);
+
+    Logger::Log(
+        "[PERF-SUMMARY][DETAIL] Retargets=%u(Moving=%u Spec=%u) Cease=%u LOS=%u(Blk=%u MemoSkip=%u) Probes=%u BudgetHit=%u | DmgCache(E=%u H=%llu M=%llu %.1f%%) Profiles=%u | Hist(<50,<100,<200,<400,<800,<1600,<3200,>=3200)=%u,%u,%u,%u,%u,%u,%u,%u",
+        st.TotalSilentRetargets,
+        st.TotalMovingRetargets,
+        st.TotalSpecialChannelOrders,
+        st.TotalCeaseFireBreaks,
+        st.TotalLosChecks,
+        st.TotalLosBlocked,
+        st.TotalLosMemoSkips,
+        st.TotalEngineProbes,
+        st.EngineBudgetHitCycles,
+        dc.Entries,
+        static_cast<unsigned long long>(dc.Hits),
+        static_cast<unsigned long long>(dc.Misses),
+        hitRate,
+        UnitProfileCache::GetEntryCount(),
+        st.SolveHist[0], st.SolveHist[1], st.SolveHist[2], st.SolveHist[3],
+        st.SolveHist[4], st.SolveHist[5], st.SolveHist[6], st.SolveHist[7]);
+#else
+    (void)reason;
+#endif
 }
 
 void FireControlSolver::Tick(int currentFrame) noexcept {
@@ -144,6 +217,15 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         if (guardUs > gst.MaxGuardUs) {
             gst.MaxGuardUs = guardUs;
         }
+#if !SFC_AUTO_EDITION
+        if (guardUs >= kPerfSpikeThresholdUs) {
+            ++g_perfSpikeCount;
+            if (g_perfSpikeCount <= kMaxPerfSpikesPerMatch) {
+                Logger::Log("[PERF-SPIKE][GUARD] F=%d GuardUs=%.1f Technos=%d Mode=%d",
+                    currentFrame, guardUs, TechnoClass::Array.Count, static_cast<int>(mode));
+            }
+        }
+#endif
     }
 
     if (currentFrame >= g_lastSolveFrame && (currentFrame - g_lastSolveFrame) < kSolveIntervalFrames) {
@@ -180,6 +262,15 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
             if (cycleUs > st.MaxSolveUs) {
                 st.MaxSolveUs = cycleUs;
             }
+#if !SFC_AUTO_EDITION
+            if (cycleUs >= kPerfSpikeThresholdUs) {
+                ++g_perfSpikeCount;
+                if (g_perfSpikeCount <= kMaxPerfSpikesPerMatch) {
+                    Logger::Log("[PERF-SPIKE][SNAPSHOT] F=%d CycleUs=%.1f Technos=%d Allies=%d Bullets=%d",
+                        currentFrame, cycleUs, TechnoClass::Array.Count, g_ctx.AllyCount, BulletClass::Array.Count);
+                }
+            }
+#endif
         }
         return;
     }
@@ -228,6 +319,18 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
             }
             ++st.SolveHist[LatencyHistBucket(cycleUs)];
         }
+#if !SFC_AUTO_EDITION
+        if (cycleUs >= kPerfSpikeThresholdUs) {
+            ++g_perfSpikeCount;
+            if (g_perfSpikeCount <= kMaxPerfSpikesPerMatch) {
+                Logger::Log(
+                    "[PERF-SPIKE][SOLVE] F=%d CycleUs=%.1f Friends=%d Enemies=%d Allies=%d Bullets=%d Probes=%d Los=%u(Blk=%u) Retargets=%d BudgetHit=%d",
+                    currentFrame, cycleUs, g_ctx.FriendCount, g_ctx.EnemyCount, g_ctx.AllyCount,
+                    BulletClass::Array.Count, tel.EngineProbes, tel.LosChecks, tel.LosBlocked,
+                    tel.Retargets, tel.BudgetHit ? 1 : 0);
+            }
+        }
+#endif
     }
 }
 

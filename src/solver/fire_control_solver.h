@@ -20,6 +20,9 @@ public:
     static void ResetMatch() noexcept;
     static void Tick(int currentFrame) noexcept;
 
+    // Debug-edition match performance summary logger (safe during match reset & DLL_PROCESS_DETACH).
+    static void LogMatchPerfSummary(const char* reason) noexcept;
+
     // On-demand dry-run decision snapshot export (invoked by existing F9 probe hotkey, zero gameplay side effects).
     static bool ExportDecisionSnapshot(const char* trigger, int currentFrame) noexcept;
 };
