@@ -30,11 +30,8 @@
 | [04-toolchain-and-roadmap.md](docs/04-toolchain-and-roadmap.md) | 本地编译环境实测体检报告（VS 2026 x86 C++20 已验证）、环境注意点与分阶段开发路线图（Step 1~3 已验收） |
 | [05-mo-hidden-mechanics-catalog.md](docs/05-mo-hidden-mechanics-catalog.md) | MO 3.3.6 遭遇战 464 个可达单位隐藏机制实测清单（`PassiveAcquire`、`NoAmmoWeapon`、蓄力盖特林、极端 `AttachEffect`、自定义护甲专杀/免疫） |
 | [06-source-verification-notes.md](docs/06-source-verification-notes.md) | 源码与本机二进制底层核验记录（7 项重大静态纠偏、Ares 3.0 偏移、函数纯净性审计、4 路零碰撞 Hook 清单与实机校验项） |
-| [07-step3-v1-solver-implementation.md](docs/07-step3-v1-solver-implementation.md) | Step 3 V1 智能火控求解器完整实现与实机验收说明（`DamageMatrixCache`、`UnitProfileCache`、`SpatialGrid`、`FireControlSolver`） |
-| [08-code-review-and-fix-plan.md](docs/08-code-review-and-fix-plan.md) | Step 4A 外部代码审查问题清单与原始修复提案（实机复核纠偏与落地状态见 `09`） |
-| [09-v2-audit-review-and-solver-refactor.md](docs/09-v2-audit-review-and-solver-refactor.md) | `fix/v2-core-audit` 实机与性能复核结论、已合入零风险项、`src/solver/` 模块拆解基线与后续待讨论专题 |
-| [10-step4b-v2-hardening-and-special-channels.md](docs/10-step4b-v2-hardening-and-special-channels.md) | Step 4B / 4B.1 落地与 300+ 单位压测记录：V2 底座加固（预算制 LOS、高地射程、`64×64` 网格、多态容器）与特种三通道（Channel C / M / T，含 `CRYO` / `COON` 专项适配） |
-| [11-v2-tri-audit-integration.md](docs/11-v2-tri-audit-integration.md) | Step 4C 三方静态审计交叉核验与择优整合记录：底层引擎真值实查、确定性 Bug 与状态机闭环修复（A1~A10）、跨周期 LOS 防抖与轻量优化（B1~B5）及回归清单 |
+| [07-solver-v2-implementation-and-milestones.md](docs/07-solver-v2-implementation-and-milestones.md) | V2 模块化求解器现行实现基线、历史阶段修补摘要（Step 3~4C / B3 联机加固 / 武器路由与 LOS 预算）及当前回归数据 |
+| [08-active-review-backlog.md](docs/08-active-review-backlog.md) | 当前有效未闭环审查待办清单（联机 B3 协议、离线工具与边界收口优先级） |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
 
@@ -46,7 +43,7 @@
 mo-smart-firecontrol/
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
-├── docs/                           # 按主题拆分的独立设计、核验、压测、重构与联机 B3 查修参考中心（01~11 + mp-b3-reference/）
+├── docs/                           # 精简现行设计、核验、V2 实现基线、现行待办与联机 B3 查修中心（01~08 + mp-b3-reference/）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
@@ -88,7 +85,7 @@ mo-smart-firecontrol/
 - **离线求解器回归测试 / 完整对称竞技场**：
   ```powershell
   .\build\x86-release\sfc_sim.exe --tests-only   # Level 1/1B 单元测试 + 快照回环校验
-  cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 60 局对称竞技场
+  cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 70 局对称竞技场
   ```
 - **本地单机 / 局域网部署与一键清理**：
   ```powershell

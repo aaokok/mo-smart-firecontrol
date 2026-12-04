@@ -49,7 +49,7 @@
 1. **在途指令去重表（1024 槽开放定址，零堆分配）**：
    - 动态 TTL：`clamp(SessionClass::Instance.MaxAhead + SessionClass::Instance.FrameSendRate + 4, 12, 96)`。
    - 防止 1 帧 `RunFastCeaseFireGuard` 与 4 帧 `FireControlSolver` 在指令尚未落地前反复重发相同指令；收到本方回包执行时立即清除对应表项。
-   - 切靶防抖：若同一单位已有在途切靶且目标仍存活，至少间隔 `clamp(MaxAhead / 2, 8, 16)` 帧才允许换发新目标；若在途目标已死亡，则立刻放行重选。
+   - 切靶防抖：若同一单位已有在途切靶且目标仍存活，至少间隔 `clamp(MaxAhead + FrameSendRate, 12, 64)` 帧才允许换发新目标；若在途目标已死亡或已进入无敌壳，则立刻放行重选。
 2. **虚拟目标前瞻（Virtual Target Lookahead）**：
    - 在 [shooter_builder.cpp](../../src/solver/shooter_builder.cpp) 中，若单位有未过期且仍存活的在途 `PendingRetarget`，直接将该目标视作单位的虚拟当前目标 `CurEnemyIdx`。
    - 效果：在 21~42 帧飞行窗口内，求解器能正确扣除该单位的 `AllocHp` 预留伤害，避免多辆坦克在延迟期间重复集火同一残血敌人，同时 0 冗余发包。

@@ -2,7 +2,7 @@
 
 针对《心灵终结 3.3.6》（**仅 `YR 1.001 + Ares 3.0`，不使用 Phobos 引擎**）的“**238 护甲 × 734 弹头 × 253 最小射程武器 × 大量隐藏机制**”与“**100v100 单次求解 < 0.3 ms（稳态 ~0.11–0.19 ms）**”双重约束，本算法采用**“四层降维 + 语义前置 + 真实在飞账本 + 排序贪心虚拟血量分配”**模型。
 
-> *（本文档已同步 [06-source-verification-notes.md](06-source-verification-notes.md) 与 [07-step3-v1-solver-implementation.md](07-step3-v1-solver-implementation.md) 的源码级核验与实机修补：采用 `BulletClass::Array` 真实在飞账本、纯只读 ROF、显式铁幕/99× 冻结壳过滤、双轨静默移动开火与不强制停火心控人质的低权重兜底策略。）*
+> *（本文档已同步 [06-source-verification-notes.md](06-source-verification-notes.md) 与 [07-solver-v2-implementation-and-milestones.md](07-solver-v2-implementation-and-milestones.md) 的源码级核验与 V2 实机修补：采用 `BulletClass::Array` 真实在飞账本、纯只读 ROF、显式铁幕/99× 冻结壳过滤、双轨静默移动开火、统一 `NoAmmoWeapon`/`AirburstWeapon` 路由与不强制停火心控人质的低权重兜底策略。）*
 
 ---
 

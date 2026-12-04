@@ -57,7 +57,7 @@
   2. 双入口人类指令监听（`Hook C1 0x006FFBE0` + `Hook C2 0x006FFE00`）拆分走位与集火意图（点射 `60f` / 停止 `45f` / 部署 `10f` / 其他 `45f` / `Ctrl+点击` 友军地面无限让权）。
   3. 原生 `CommandClass` 注册 `F7`（HUD 开关）、`F8`（`OFF / SEL / ALL` 三档循环）、`F9`（战场与求解器快照）。
 
-### Step 3：智能交火算法 V1（✅ 已完成并实机验收，详见 [07-step3-v1-solver-implementation.md](07-step3-v1-solver-implementation.md)）
+### Step 3：智能交火算法 V1（✅ 已完成并实机验收，详见 [07-solver-v2-implementation-and-milestones.md](07-solver-v2-implementation-and-milestones.md)）
 - **核心交付**：
   1. 零堆分配静态核心：`DamageMatrixCache`（`192 KB` 开放寻址哈希，Ares 3.0 直读 `Verses + PassiveAcquire`）、`UnitProfileCache`（全槽位载荷映射、`MinimumRange`、`OptOutAuto`、`IsSelfRootOnFire`）、`SpatialGrid`（`4 KB` L1 静态链表 `32×32` 网格）、`FireControlSolver`（四阶段零引擎内层循环求解器）。
   2. 覆盖分档 `AllocHP`（`AlreadyLethal` 防鞭尸）、`BulletClass::Array` 真实在飞账本（含孤儿弹丸）、铁幕/99× 冻结壳硬过滤、心控人质溯源悬赏 + 低权重不停火兜底、负火力静默停火、蓄力 `Gattling` 与超时空硬锁、炮塔转向成本与切靶迟滞。
@@ -66,13 +66,13 @@
   - **智能火控（`Mode=2 ALL`）**：30 秒（`F=903`）完胜，终局残存 **`20 ABRM + 4 近满血 PROME`**（`\$39,600`，残存 **68.0%**，残存作战资产 **8.25×**）；
   - **性能**：单帧求解 **`20.3–91.7 μs`**（< 0.1 ms），`DamageMatrixCache` 命中率 **`99.9%`**，零崩溃无报错。（*当前阶段持续多场复测以排除偶然方差。*）
 
-### Step 4：MO 特色机制 V2 与三方审计加固（✅ Step 4A / 4B / 4B.1 已实机验收；Step 4C 整合基线已编译待实机回归）
+### Step 4：MO 特色机制 V2、三方审计与联机/武器路由加固（✅ 已合入 `main`，详见 [07](07-solver-v2-implementation-and-milestones.md) 与 [08](08-active-review-backlog.md)）
 - **已完成交付**：
-  1. **Step 4A / 4B / 4B.1**（详见 [09](09-v2-audit-review-and-solver-refactor.md)、[10](10-step4b-v2-hardening-and-special-channels.md)）：`src/solver/` 模块拆解、`64×64` L1 空间网格、预算制地形 LOS 与高地射程、多态容器（`Gunner` / `OpenTopped` / 驻军建筑）、Two-Stage Top-5 AOE 溅射与友伤惩罚、以及特种三通道（Channel C / M / T，含 `CRYO` / `COON` / `MIND` 专项适配）；300+ 单位压测稳态 `104~151 μs`。
-  2. **Step 4C 三方审计择优整合**（详见 [11](11-v2-tri-audit-integration.md)）：基于 `ra2-decomp` / `Antares` / `rulesmo.ini.orig` 底层真值，完成 Tier 0 饱和、飞弹 `SpawnOwner` 保护、敞篷车全链路停火、AOE/MIND `MustClearCurrent` 解耦、1 帧 MIND 过载硬线、手动长程锁靶、双武器 Ares 3.0 真值对齐、每射手 2 槽 LOS 记忆 + `REARM` 穿透 `IsCloseEnough`、32 级高地 LUT 与轻量 `[SOLVER-JITTER]` 观测。
-- **既定边界与后续可选**：
-  - **`AircraftClass`**：51 种机场战机按既定产品决策维持原版逻辑，不新增专用分支（见 `10`）。
-  - **外部配置 `smart_fire_overrides.ini`**：保留为后续按需扩展项。
+  1. **Step 4A / 4B / 4B.1**：`src/solver/` 模块拆解、`64×64` L1 空间网格、预算制地形 LOS 与高地射程、多态容器（`Gunner` / `OpenTopped` / 驻军建筑）、Two-Stage Top-5 AOE 溅射与友伤惩罚、以及特种三通道（Channel C / M / T，含 `CRYO` / `COON` / `MIND` 专项适配）；300+ 单位压测稳态 `104~151 μs`。
+  2. **Step 4C + B3 联机与武器路由加固**：完成 Tier 0 饱和、飞弹 `SpawnOwner` 保护、敞篷车全链路停火、1 帧 MIND 过载硬线、2 槽 LOS 记忆 + `REARM` 穿透与不重复扣费、统一 `NoAmmoWeapon`/`AirburstWeapon` 母弹标志路由、联机 `FrameSendRate` 发送帧对齐与单调 `staggerSeed`、录像/战败观战保护及 M-1 协议边界加固；离线回归 `19/19` 单元测试 + `70` 局真实规则竞技场全部通过。
+- **既定边界与后续跟进**：
+  - **`AircraftClass`**：51 种机场战机按既定产品决策维持原版逻辑，不新增专用分支。
+  - **剩余联机协议与工具改进**：统一在 [08-active-review-backlog.md](08-active-review-backlog.md) 追踪。
 
 ### Step 5（可选扩展）：局部战术微操 V3
 - **核心任务**：基于现有空间网格叠加威胁热力图，逐步按需开启残血后撤、长手装填期风筝（自动跳过 `IsSelfRootOnFire` 单位）、慢弹规避。
