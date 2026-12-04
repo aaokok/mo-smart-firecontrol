@@ -419,7 +419,8 @@ struct RulesMoDb::Impl {
         // Projectile flags (matching YR & shooter_builder.cpp:124-130)
         const std::string projName = wSec->GetStr("projectile");
         bool isInviso = false;
-        if (const IniSection* pSec = FindSection(projName)) {
+        const IniSection* pSec = FindSection(projName);
+        if (pSec) {
             const bool aa = pSec->GetBool("aa", false);
             const bool ag = pSec->GetBool("ag", true);
             const bool projAllowsGroundTechno = ag || !aa;
@@ -436,6 +437,40 @@ struct RulesMoDb::Impl {
         } else {
             out.CanAA = false;
             out.CanAG = !isLandNotOk;
+        }
+
+        // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst carriers
+        // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag).
+        if (pSec && out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
+            const std::string abName = pSec->GetStr("airburstweapon");
+            if (!abName.empty() && ToLowerStr(abName) != ToLowerStr(wpnName)) {
+                if (const IniSection* abSec = FindSection(abName)) {
+                    const double abDmg = abSec->GetDouble("damage", 0.0);
+                    const std::string abWhName = abSec->GetStr("warhead");
+                    const bool abOk = (abDmg > 15.0) && !abSec->GetBool("suicide", false) &&
+                                      !abSec->GetBool("areafire", false) && !IsDummyWarheadName(abWhName);
+                    if (abOk) {
+                        const uint32_t abWhId = GetOrParseWarhead(abWhName);
+                        if (abWhId > 0u) {
+                            const WarheadParsed& abWp = Warheads[abWhId - 1u];
+                            if (abWp.AffectsEnemies) {
+                                const int cluster = std::clamp(pSec->GetInt("cluster", 1), 1, 2);
+                                out.WarheadName = abWp.Name;
+                                out.WarheadId = abWhId;
+                                out.Damage = abDmg * static_cast<double>(cluster);
+                                out.VolleyDamage = out.Damage * static_cast<double>(out.Burst);
+                                out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(abWp.CellSpread * 256.0));
+                                out.PercentAtMax = abWp.PercentAtMax;
+                                out.AffectsAllies = abWp.AffectsAllies;
+                                out.AffectsEnemies = abWp.AffectsEnemies;
+                                if (out.RadLevel <= 0) {
+                                    out.RadLevel = abSec->GetInt("radlevel", 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         const int wSpeed = wSec->GetInt("speed", 100);
@@ -738,6 +773,8 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.IsGattling = sec->GetBool("isgattling", false);
     u.MaxAmmo = sec->GetInt("ammo", -1);
     u.ReloadFrames = std::max(sec->GetInt("emptyreload", 0), sec->GetInt("reload", 0));
+    u.NoAmmoWeapon = static_cast<int8_t>(sec->GetInt("noammoweapon", -1));
+    u.NoAmmoAmount = sec->GetInt("noammoamount", 0);
 
     // LandTargeting / NavalTargeting
     const int landTgt = sec->GetInt("landtargeting", 0);
@@ -794,6 +831,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
         if (w.IsSuicide) u.IsSuicide = true;
         if ((w.ControlMask & ControlBits::Emp) != 0u) u.HasEmpEffect = true;
         if (w.IsMindControl) {
+            u.SlotChannel[wi] = ChannelBits::MindControl;
             u.Channel = ChannelBits::MindControl;
             u.MaxControlNodes = static_cast<int16_t>(std::max(1, sec->GetInt("damage", 1)));
             // Mastermind has Damage=3 / MultipleMindControlTank -> InfiniteMindControl=yes
@@ -805,8 +843,15 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
                 u.MaxControlNodes = 1;
                 u.InfiniteMindControl = false;
             }
-        } else if (w.IsTemporal && u.Channel == ChannelBits::Direct) {
-            u.Channel = ChannelBits::Temporal;
+        } else if (w.IsTemporal) {
+            u.SlotChannel[wi] = ChannelBits::Temporal;
+            if (u.Channel == ChannelBits::Direct) {
+                u.Channel = ChannelBits::Temporal;
+            }
+        } else if (w.IsControlOnly) {
+            u.SlotChannel[wi] = ChannelBits::Control;
+        } else if (w.VolleyDamage > 0.0 && !IsDummyWarheadName(w.WarheadName)) {
+            u.SlotChannel[wi] = ChannelBits::Direct;
         }
         double dps = (w.VolleyDamage * 30.0) / w.EffROF;
         if (w.SplashRadiusLeptons >= solver_cfg::kAoeMinRadiusLeptons) dps *= 1.35;

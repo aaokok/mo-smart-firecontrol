@@ -170,30 +170,47 @@ void FillResolvedWeapon(
         return;
     }
 
-    FillWeaponProjectileAndRange(rw, pRangeWpn, pEvalWpn, slotIdx, isLandNotOk);
+    // For non-ChargeGattling carrier weapons (pRangeWpn == pEvalWpn), promote micro-damage Airburst carriers
+    // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag) while keeping
+    // the carrier's range, projectile flags, ROF, and burst cadence.
+    WeaponTypeClass* pActualEval = pEvalWpn;
+    WeaponTypeClass* pTimingWpn  = pEvalWpn;
+    int32_t subMult = 1;
+    if (pRangeWpn == pEvalWpn) {
+        const WeaponPayloadInfo payload = UnitProfileCache::ResolveWeaponPayload(pEvalWpn);
+        if (payload.IsPromotedAirburst && payload.EvalWeapon && payload.EvalWeapon->Warhead) {
+            pActualEval = payload.EvalWeapon;
+            pTimingWpn  = pRangeWpn;
+            subMult     = std::max(1, payload.SubMunitionMult);
+        }
+    }
+
+    FillWeaponProjectileAndRange(rw, pRangeWpn, pActualEval, slotIdx, isLandNotOk);
     if (!rw.EvalWeapon) {
         return;
     }
 
-    const BurstTimingInfo timing = UnitProfileCache::ComputeBurstTiming(pType, pEvalWpn);
-    const double baseRof = ComputeReadOnlyROF(pUnit, pEvalWpn, aresExt, pRules);
+    const BurstTimingInfo timing = UnitProfileCache::ComputeBurstTiming(pType, pTimingWpn);
+    const double baseRof = ComputeReadOnlyROF(pUnit, pTimingWpn, aresExt, pRules);
     const double totalCycle = baseRof + static_cast<double>(timing.InterShotDelaySum);
+    const double perReleaseDmg = static_cast<double>(pActualEval->Damage * subMult);
     if (timing.IsSpacedBurst) {
-        rw.BaseVolleyDmg = static_cast<double>(pEvalWpn->Damage) * effFirepower;
+        rw.BaseVolleyDmg = perReleaseDmg * effFirepower;
         rw.EffROF        = totalCycle / static_cast<double>(timing.Burst);
     } else {
-        rw.BaseVolleyDmg = static_cast<double>(pEvalWpn->Damage) * static_cast<double>(timing.Burst) * effFirepower;
+        rw.BaseVolleyDmg = perReleaseDmg * static_cast<double>(timing.Burst) * effFirepower;
         rw.EffROF        = totalCycle;
     }
 
-    WarheadTypeClass* pWH = pEvalWpn->Warhead;
+    WarheadTypeClass* pWH = pActualEval->Warhead;
     rw.IsLocomotor = pWH->IsLocomotor;
     const int32_t spreadLeptons = static_cast<int32_t>(pWH->CellSpread * 256.0f);
     if (spreadLeptons >= kAoeMinRadiusLeptons) {
         rw.IsAoe               = true;
         rw.SplashRadiusLeptons = spreadLeptons;
         rw.SplashRadiusSq      = static_cast<int64_t>(spreadLeptons) * static_cast<int64_t>(spreadLeptons);
-        rw.RadLevel            = (pEvalWpn->RadLevel > 0) ? pEvalWpn->RadLevel : 0;
+        const int32_t radLvl   = (pActualEval->RadLevel > 0) ? pActualEval->RadLevel : pRangeWpn->RadLevel;
+        rw.RadLevel            = (radLvl > 0) ? radLvl : 0;
         rw.PercentAtMax        = std::clamp(pWH->PercentAtMax, 0.05f, 1.0f);
         rw.AffectsAllies       = pWH->AffectsAllies;
         rw.HasRadiation        = (rw.RadLevel > 0) || pWH->Radiation;
@@ -643,7 +660,63 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             registerWeapon(rw);
         };
 
-        if (activeChannel == ChannelBits::MindControl) {
+        // Unified Ammo == 0 / NoAmmoWeapon gate across ALL non-MindControl channels (Direct, Control, Temporal, Hybrid):
+        // Mirrors Ares 3.0 TechnoClass_SelectWeapon_NoAmmoWeapon (Hooks.Ammo.cpp:119) so empty-ammo units either:
+        //  1) cleanly skip if genuinely ammo-blocked (e.g. CHRTNK InitialAmmo=0 -> ILLEGAL/AMMO), OR
+        //  2) dynamically route to the live fallback slot & channel (e.g. SEITAAD/CBRIS Control->Direct, COMA/ABRM/HTNK/COND/HCAN slot 1).
+        const bool isHybridControlPrimaryLoaded =
+            !prof.HasMindControl && !prof.HasTemporal && !pType->IsGattling && !pType->Gunner &&
+            pType->Ammo > 0 && pUnit->Ammo > 0 &&
+            prof.SlotChannel[0] == ChannelBits::Control &&
+            prof.SlotChannel[1] == ChannelBits::Direct;
+
+        if (!prof.HasMindControl && pType->Ammo > 0 && pUnit->Ammo == 0) {
+            auto tryProbeEmptyAmmo = [&](TechnoClass* pProbe) -> int {
+                if (!pProbe) {
+                    return -1;
+                }
+                const int wIdx = pUnit->SelectWeapon(pProbe);
+                if (wIdx < 0) {
+                    return -1;
+                }
+                const FireError fe = pUnit->GetFireError(pProbe, wIdx, false);
+                if (fe == FireError::AMMO || fe == FireError::ILLEGAL) {
+                    return -1;
+                }
+                return wIdx;
+            };
+
+            TechnoClass* pPrimaryProbe = pCurTgt ? pCurTgt : (ctx.SampleGroundEnemy ? ctx.SampleGroundEnemy : ctx.SampleAirEnemy);
+            int liveWpnIdx = tryProbeEmptyAmmo(pPrimaryProbe);
+            if (liveWpnIdx < 0 && pPrimaryProbe != ctx.SampleGroundEnemy && ctx.SampleGroundEnemy != nullptr) {
+                liveWpnIdx = tryProbeEmptyAmmo(ctx.SampleGroundEnemy);
+            }
+            if (liveWpnIdx >= 0) {
+                if (WeaponStruct* pSlot = pUnit->GetWeapon(liveWpnIdx)) {
+                    if (WeaponTypeClass* pLiveWpn = pSlot->WeaponType) {
+                        const WeaponPayloadInfo livePayload = UnitProfileCache::ResolveWeaponPayload(pLiveWpn);
+                        const uint8_t liveChannel = UnitProfileCache::ClassifyWeaponChannel(pLiveWpn, livePayload);
+                        if (liveChannel != ChannelBits::None && liveChannel != ChannelBits::MindControl) {
+                            activeChannel = liveChannel;
+                            f.ActiveChannel = liveChannel;
+                            if (liveChannel == ChannelBits::Direct) {
+                                addDirectWeapon(pLiveWpn, pLiveWpn, static_cast<int8_t>(liveWpnIdx));
+                            } else {
+                                addSpecialWeapon(pLiveWpn, pLiveWpn, static_cast<int8_t>(liveWpnIdx));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (isHybridControlPrimaryLoaded) {
+            // Loaded ammo-based Control+Direct hybrid (e.g. SEITAAD EMP shell, CBRIS SpaceComEMP):
+            // Use Channel C for the primary EMP/debuff shot; switches automatically to Direct slot 1 once Ammo == 0.
+            activeChannel = ChannelBits::Control;
+            f.ActiveChannel = ChannelBits::Control;
+            if (WeaponStruct* pSlot0 = pUnit->GetWeapon(0)) {
+                addSpecialWeapon(pSlot0->WeaponType, pSlot0->WeaponType, 0);
+            }
+        } else if (activeChannel == ChannelBits::MindControl) {
             WeaponStruct* pSlot0 = pUnit->GetWeapon(0);
             WeaponTypeClass* pWpn = (pSlot0 && pSlot0->WeaponType && pSlot0->WeaponType->Warhead && pSlot0->WeaponType->Warhead->MindControl)
                 ? pSlot0->WeaponType
@@ -652,29 +725,13 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                 addSpecialWeapon(pWpn, pWpn, (pSlot0 && pSlot0->WeaponType == pWpn) ? 0 : prof.ControlWeaponIdx);
             }
         } else if (activeChannel == ChannelBits::Temporal) {
-            // Respect Ammo == 0 gate (e.g., CHRTNK InitialAmmo=0 returns ILLEGAL until charged)
-            bool ammoBlocked = false;
-            if (pType->Ammo > 0 && pUnit->Ammo == 0) {
-                TechnoClass* pProbeTgt = pCurTgt ? pCurTgt : (ctx.SampleGroundEnemy ? ctx.SampleGroundEnemy : ctx.SampleAirEnemy);
-                if (!pProbeTgt) {
-                    ammoBlocked = true;
-                } else {
-                    const int wIdx = pUnit->SelectWeapon(pProbeTgt);
-                    const FireError fe = (wIdx >= 0) ? pUnit->GetFireError(pProbeTgt, wIdx, false) : FireError::ILLEGAL;
-                    if (fe == FireError::AMMO || fe == FireError::ILLEGAL) {
-                        ammoBlocked = true;
-                    }
-                }
-            }
-            if (!ammoBlocked) {
-                WeaponStruct* pSlot0 = pUnit->GetWeapon(0);
-                WeaponTypeClass* pWpn = (pSlot0 && pSlot0->WeaponType && pSlot0->WeaponType->Warhead && pSlot0->WeaponType->Warhead->Temporal)
-                    ? pSlot0->WeaponType
-                    : prof.ControlWeapon;
-                if (pWpn) {
-                    const int8_t tempSlot = (pSlot0 && pSlot0->WeaponType == pWpn) ? 0 : prof.ControlWeaponIdx;
-                    addSpecialWeapon(pWpn, pWpn, tempSlot);
-                }
+            WeaponStruct* pSlot0 = pUnit->GetWeapon(0);
+            WeaponTypeClass* pWpn = (pSlot0 && pSlot0->WeaponType && pSlot0->WeaponType->Warhead && pSlot0->WeaponType->Warhead->Temporal)
+                ? pSlot0->WeaponType
+                : prof.ControlWeapon;
+            if (pWpn) {
+                const int8_t tempSlot = (pSlot0 && pSlot0->WeaponType == pWpn) ? 0 : prof.ControlWeaponIdx;
+                addSpecialWeapon(pWpn, pWpn, tempSlot);
             }
         } else if (activeChannel == ChannelBits::Control) {
             if (pType->IsGattling) {
@@ -726,19 +783,6 @@ ShooterBuildSummary BuildFriendShootersAndSort(
                     ? pCurOddSlot->WeaponType
                     : prof.PayloadAAWeapon;
                 addDirectWeapon(pRngOdd, prof.PayloadAAWeapon, static_cast<int8_t>(curEvenSlot + 1));
-            }
-        } else if (pType->Ammo > 0 && pUnit->Ammo == 0) {
-            TechnoClass* pProbeTgt = pCurTgt ? pCurTgt : (ctx.SampleGroundEnemy ? ctx.SampleGroundEnemy : ctx.SampleAirEnemy);
-            if (pProbeTgt) {
-                const int wIdx = pUnit->SelectWeapon(pProbeTgt);
-                if (wIdx >= 0) {
-                    const FireError fe = pUnit->GetFireError(pProbeTgt, wIdx, false);
-                    if (fe != FireError::AMMO && fe != FireError::ILLEGAL) {
-                        if (WeaponStruct* pSlot = pUnit->GetWeapon(wIdx)) {
-                            addDirectWeapon(pSlot->WeaponType, pSlot->WeaponType, static_cast<int8_t>(wIdx));
-                        }
-                    }
-                }
             }
         } else if (rtti == AbstractType::Infantry && pType->DeployFire) {
             TechnoClass* pProbeTgt = pCurTgt ? pCurTgt : (ctx.SampleGroundEnemy ? ctx.SampleGroundEnemy : ctx.SampleAirEnemy);

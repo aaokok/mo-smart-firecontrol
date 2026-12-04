@@ -229,21 +229,22 @@ Name=第3场-红方-重甲慢推方阵
 Group=-1
 
 [01000000]
-0=30,E2
-1=15,SHOCK
+0=60,E2
+1=25,SHOCK
 2=4,YURI
 Name=对称阵型-前排动员兵x30
 Group=-1
 
 [01000001]
-0=2,AERO2
-1=6,MAMM
+0=4,AERO2
+1=8,MAMM
 2=8,PANTHER
+3=6,ABRM
 Name=对称阵型-中排猛虎x10
 Group=-1
 
 [01000002]
-0=4,TTNK
+0=6,TTNK
 1=2,CHRTNK
 2=2,COON
 Name=对称阵型-后排磁能巡航x4
@@ -251,16 +252,18 @@ Group=-1
 
 [01000037]
 0=3,CRYO
+1=6,COMA
+2=25,JUMPJET
 Name=对称阵型-中排秃鹰x2
 Group=-1
 
 [01000043]
-0=2,EMPR
+0=4,EMPR
 Name=对称阵型-后排女娲x2
 Group=-1
 
 [01000044]
-0=1,BFRT
+0=4,SEITAAD
 Name=对称阵型-后排心灵之主x1
 Group=-1
 
@@ -275,7 +278,7 @@ Name=兜底寻敌-1xEMPR
 Group=-1
 
 [01000047]
-0=1,MIND
+0=2,MIND
 Name=兜底寻敌-1xMIND
 Group=-1
 
