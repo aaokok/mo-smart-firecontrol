@@ -36,8 +36,11 @@ bool IsVisibleToPlayer(TechnoClass* pEnemy, HouseClass* pPlayer) noexcept {
         if (!pCell) {
             return false;
         }
-        const auto playerIdx = static_cast<unsigned int>(pPlayer->ArrayIndex);
-        if (!pCell->Sensors_InclHouse(playerIdx)) {
+        const int playerIdx = pPlayer->ArrayIndex;
+        if (playerIdx < 0 || static_cast<unsigned int>(playerIdx) >= 24u) {
+            return false;
+        }
+        if (!pCell->Sensors_InclHouse(static_cast<unsigned int>(playerIdx))) {
             return false;
         }
     }

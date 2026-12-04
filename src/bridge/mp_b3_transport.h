@@ -58,15 +58,22 @@ public:
 
     static constexpr int kMaxRetargetPerFrame     = 16;
     static constexpr int kMaxTotalPacketsPerFrame = 20; // Extra +4 priority reserve for emergency CeaseFire
-    static constexpr int kRetargetOutListLimit    = 96; // Reserve >=32 OutList slots for human commands
+    static constexpr int kRetargetOutListLimit    = 96; // Reserve >=32 OutList slots for human/system commands
     static constexpr int kCeaseOutListLimit       = 104;
+    static constexpr uint32_t kMaxSensorHouses    = 24u; // Matches CellClass::SensorsOfHouses[0x18]
 
     static void ResetMatch() noexcept;
+
+    // Session & frame guards shared by Hook A / Hook C / Hook D / Solver:
+    static bool IsReplayPlayback() noexcept;
+    static bool IsLocalSpectatorOrDefeated() noexcept;
+    static bool IsCombatSendFrame(int currentFrame) noexcept;
+    static bool IsProtocolBlocked() noexcept;
 
     // Called once per logic frame from Hook A (0x0055DE3A) BEFORE solver/guard ticks.
     static void BeginFrame(int currentFrame) noexcept;
 
-    // Periodic telemetry logging + Shift+F12 sync ping + Observer F7 HUD toggle.
+    // Periodic telemetry logging + deferred ModeStatus retry + Shift+F12 sync ping + Observer F7 HUD toggle.
     static void OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept;
 
     // Called from Hook E (0x004C6CB0, EventClass::Execute entry) on EVERY client (players & observers).
@@ -88,6 +95,9 @@ public:
 
     // Broadcast local player's F8 fire-control mode change transparently to all players & observers.
     static bool BroadcastModeStatus(FireControlMode mode) noexcept;
+
+    // Queue a ModeStatus broadcast with automatic retry (and Frame >= 1 deferral at match start).
+    static void RequestModeStatusBroadcast(FireControlMode mode) noexcept;
 
     // Virtual target lookahead: returns non-zero target UniqueID if this own unit currently has
     // an unexpired in-flight SilentRetarget packet, allowing the solver to reserve AllocHp and
