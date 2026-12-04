@@ -456,6 +456,51 @@ bool Test8_RearmDoesNotDoubleChargeLosBudget() noexcept {
     return (tel.Retargets == 20 && tel.LosChecks == 20u && !tel.BudgetHit);
 }
 
+// T9: Monotonic staggerSeed guarantees all 3 lazy-LOS stagger buckets (0, 1, 2) are probed
+// even when MP FrameSendRate=3/6 causes (currentFrame >> 2) % 3 to skip bucket 1 or 2 forever.
+bool Test9_StaggerSeedCoversAllBucketsUnderSendRate3() noexcept {
+    ResetTestEnv();
+
+    // Two enemies: E0 (blocked behind cliff, current target of all 3 shooters) and E1 (open fallback)
+    const int e0 = AddEnemy(kUnitPanther, 100u, 1600, 1000);
+    const int e1 = AddEnemy(kUnitPanther, 101u, 1600, 1250);
+    (void)e1;
+
+    // 3 ready obstacle-sensitive shooters with UniqueId % 3 == 0, 1, 2, all currently stuck on E0
+    for (int i = 0; i < 3; ++i) {
+        const int fi = AddFriend(kUnitPanther, static_cast<uint32_t>(300 + i), 1000, 1000 + i * 80, static_cast<int16_t>(e0));
+        FriendSnap& f = g_testCtx.Friends[fi];
+        f.RearmLeft = 0;
+        f.IsMoving = false;
+        f.Weapons[0].SubjectToObstacles = true;
+        f.NeedsObstacleFallback = true;
+    }
+
+    TestAssignRecord rec{};
+    MockEngineOps ops{ &rec, &g_testCtx };
+    for (int i = 0; i < 3; ++i) {
+        ops.BlockedPairs[i][0] = true; // E0 blocked for all 3 shooters
+    }
+
+    // Run 3 solve cycles on SendRate=3/6-like frames (3, 9, 15 where (frame >> 2) % 3 = 0, 2, 0 -> misses bucket 1!)
+    const int kFrames[3] = { 3, 9, 15 };
+    bool retargeted[3] = { false, false, false };
+    for (uint32_t cycle = 0; cycle < 3u; ++cycle) {
+        RunEnemySemanticPreprocess(g_testCtx);
+        SortFriendShooters(g_testCtx);
+        rec.Reset();
+        SolveCycleTelemetry tel{};
+        RunSolveAndDispatch(g_testCtx, kFrames[cycle], 64, ops, tel, false, 0, cycle);
+        for (int i = 0; i < 3; ++i) {
+            if (rec.AssignedEnemy[i] == 1) {
+                retargeted[i] = true;
+                g_testCtx.Friends[i].CurEnemyIdx = 1;
+            }
+        }
+    }
+    return retargeted[0] && retargeted[1] && retargeted[2];
+}
+
 } // namespace
 
 UnitTestSummary RunOfflineUnitTests() noexcept {
@@ -471,7 +516,8 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T5_RiotDualWeaponSwitch (A8)",      Test5_RiotDualWeaponSwitch },
         { "T6_MindControlOverload&Split (A5)", Test6_MindControlSafetyAndAntiCollision },
         { "T7_CliffTwoSlotLosMemo (B1)",       Test7_CliffTwoSlotLosMemo },
-        { "T8_RearmNoDoubleLosBudget",         Test8_RearmDoesNotDoubleChargeLosBudget }
+        { "T8_RearmNoDoubleLosBudget",         Test8_RearmDoesNotDoubleChargeLosBudget },
+        { "T9_StaggerSeedUnderSendRate3",      Test9_StaggerSeedCoversAllBucketsUnderSendRate3 }
     };
 
     UnitTestSummary sum{};
@@ -1033,12 +1079,14 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
     const bool partA =
         (dSeit->MaxAmmo == 1 && dSeit->NoAmmoWeapon == 1 && dSeit->WeaponCount == 2u &&
          dSeit->SlotChannel[0] == ChannelBits::Control && dSeit->SlotChannel[1] == ChannelBits::Direct &&
-         dSeit->Weapons[1].WarheadName == "SeitaadMissileFragWH" && dSeit->Weapons[1].VolleyDamage >= 150.0) &&
+         dSeit->Weapons[1].WarheadName == "SeitaadMissileFragWH" && dSeit->Weapons[1].VolleyDamage >= 150.0 &&
+         !dSeit->Weapons[1].IsInaccurate && !dSeit->Weapons[1].FlakScatter && !dSeit->Weapons[1].CanAA && dSeit->Weapons[1].CanAG) &&
         (dCbris->MaxAmmo == 1 && dCbris->NoAmmoWeapon == 1 && dCbris->WeaponCount == 2u &&
          dCbris->SlotChannel[0] == ChannelBits::Control && dCbris->SlotChannel[1] == ChannelBits::Direct &&
          dCbris->Weapons[1].VolleyDamage >= 100.0) &&
         (dBaneN->WeaponCount >= 1u && dBaneN->SlotChannel[0] == ChannelBits::Direct &&
-         dBaneN->Weapons[0].WarheadName == "GodsbaneFragWH" && dBaneN->Weapons[0].VolleyDamage >= 150.0);
+         dBaneN->Weapons[0].WarheadName == "GodsbaneFragWH" && dBaneN->Weapons[0].VolleyDamage >= 150.0 &&
+         !dBaneN->Weapons[0].IsInaccurate && !dBaneN->Weapons[0].FlakScatter && !dBaneN->Weapons[0].CanAA && dBaneN->Weapons[0].CanAG);
 
     // Part B: Empty-ammo SEITAAD (Ammo=0 -> NoAmmoWeapon=1, Channel Direct, slot=1)
     ResetRealTestCtx(db);

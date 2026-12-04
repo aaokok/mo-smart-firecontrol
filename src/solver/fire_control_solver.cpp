@@ -42,6 +42,7 @@ SolverContext g_ctx{};
 SolverContext g_snapCtx{};
 SnapshotBuffer g_snapBuf{};
 int           g_lastSolveFrame = -999;
+uint32_t      g_solveCycleSeq  = 0u;
 LARGE_INTEGER g_qpcFreq{};
 #if !SFC_AUTO_EDITION
 constexpr double   kPerfSpikeThresholdUs  = 5000.0; // Log rare >= 5 ms slow frames in Debug edition
@@ -117,6 +118,7 @@ int LatencyHistBucket(double us) noexcept {
 void FireControlSolver::ResetMatch() noexcept {
     g_ctx.ResetAll();
     g_lastSolveFrame = -999;
+    g_solveCycleSeq  = 0u;
 #if !SFC_AUTO_EDITION
     g_perfSpikeCount = 0u;
 #endif
@@ -243,7 +245,14 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
 #endif
     }
 
-    if (currentFrame >= g_lastSolveFrame && (currentFrame - g_lastSolveFrame) < kSolveIntervalFrames) {
+    // In MP under MULTI_E_COMP with FrameSendRate >= 3 (e.g. CnCNet ProtocolZero SendRate=3 or LAN SendRate=5),
+    // every send frame already throttles cadence; avoid superimposing kSolveIntervalFrames=4 on SendRate=3
+    // (which would skip every second send frame and degrade cadence to 6 frames).
+    const int minSolveInterval = (isMp && SessionClass::Instance.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP &&
+                                  SessionClass::Instance.FrameSendRate >= 3)
+        ? SessionClass::Instance.FrameSendRate
+        : kSolveIntervalFrames;
+    if (currentFrame >= g_lastSolveFrame && (currentFrame - g_lastSolveFrame) < minSolveInterval) {
         return;
     }
     g_lastSolveFrame = currentFrame;
@@ -300,7 +309,7 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         : OrderDispatcher::kMaxOrdersPerFrame;
     const int autoCooldownPad = isMp ? SessionClass::Instance.MaxAhead : 0;
     SolveCycleTelemetry tel{};
-    RunSolveAndDispatch(g_ctx, currentFrame, orderLimit, LiveEngineOps{}, tel, true, autoCooldownPad);
+    RunSolveAndDispatch(g_ctx, currentFrame, orderLimit, LiveEngineOps{}, tel, true, autoCooldownPad, g_solveCycleSeq++);
 
     QueryPerformanceCounter(&t1);
     auto& st = FireControlState::Stats();

@@ -439,9 +439,11 @@ struct RulesMoDb::Impl {
             out.CanAG = !isLandNotOk;
         }
 
-        // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst carriers
+        // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst/Splits carriers
         // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag).
-        if (pSec && out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
+        // Matches Antares BulletTypeExt::HasSplitBehavior() = Airburst || Splits.
+        if (pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
+            out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
             const std::string abName = pSec->GetStr("airburstweapon");
             if (!abName.empty() && ToLowerStr(abName) != ToLowerStr(wpnName)) {
                 if (const IniSection* abSec = FindSection(abName)) {

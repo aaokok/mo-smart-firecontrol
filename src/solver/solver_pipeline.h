@@ -227,11 +227,15 @@ inline void RunSolveAndDispatch(
     EngineOps&& ops,
     SolveCycleTelemetry& outTel,
     bool recordAutoCooldown = true,
-    int autoCooldownPadFrames = 0) noexcept {
+    int autoCooldownPadFrames = 0,
+    uint32_t staggerSeed = UINT32_MAX) noexcept {
     outTel = SolveCycleTelemetry{};
     int losChecksThisCycle = 0;
     int lazyLosChecksThisCycle = 0;
-    const uint32_t staggerBucket = static_cast<uint32_t>(currentFrame >> 2) % 3u;
+    // Prefer a monotonic solve-cycle seed when supplied so MP FrameSendRate=3/6 never leaves a dead bucket.
+    const uint32_t staggerBucket = (staggerSeed != UINT32_MAX)
+        ? (staggerSeed % 3u)
+        : (static_cast<uint32_t>(currentFrame >> 2) % 3u);
 
     for (int oi = 0; oi < ctx.FriendCount; ++oi) {
         FriendSnap& f = ctx.Friends[ctx.FriendOrder[oi]];

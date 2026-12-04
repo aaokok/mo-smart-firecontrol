@@ -127,6 +127,9 @@ WeaponPayloadInfo ResolveWeaponPayloadImpl(const WeaponTypeClass* pWpn, UnitProf
 
     // Promote carrier->AirburstWeapon when a micro-damage carrier shell (Damage <= 15, e.g. SEITAAD SeitaadMissile,
     // BANE_N GodsbaneMissile) carries the unit's actual high-damage combat payload inside Projectile->AirburstWeapon.
+    // Note (Antares BulletTypeExt::HasSplitBehavior = Airburst || Splits): in MO 3.3.6 rulesmo.ini, GodsbaneP uses
+    // Ares Splits=yes WITHOUT vanilla Airburst=yes, and 0/94 AirburstWeapon projectiles disable both; therefore do NOT
+    // gate solely on vanilla Projectile->Airburst here.
     if (pWpn->Damage >= 0 && static_cast<float>(pWpn->Damage) <= kDedicatedControlMaxDmg &&
         pWpn->Projectile != nullptr && pWpn->Projectile->AirburstWeapon != nullptr) {
         WeaponTypeClass* pSub = pWpn->Projectile->AirburstWeapon;

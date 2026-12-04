@@ -103,7 +103,8 @@ void FillWeaponProjectileAndRange(
     WeaponTypeClass* pRangeWpn,
     WeaponTypeClass* pEvalWpn,
     int8_t slotIdx,
-    bool isLandNotOk) noexcept {
+    bool isLandNotOk,
+    bool useRangeProjectileFlags = false) noexcept {
     const int rawMax = (pRangeWpn->Range > 0) ? pRangeWpn->Range : pEvalWpn->Range;
     const int minRng = (pRangeWpn->MinimumRange > 0) ? pRangeWpn->MinimumRange : 0;
     const int margin = (rawMax <= 384) ? (rawMax / 4) : kDefaultRangeMarginLeptons;
@@ -121,9 +122,17 @@ void FillWeaponProjectileAndRange(
     rw.MinRangeSq    = static_cast<int64_t>(minRng) * static_cast<int64_t>(minRng);
     rw.EffMaxRangeSq = static_cast<int64_t>(effMax) * static_cast<int64_t>(effMax);
     rw.SlotIdx       = slotIdx;
-    rw.OmniFire      = pRangeWpn->OmniFire || pEvalWpn->OmniFire;
+    rw.OmniFire      = useRangeProjectileFlags
+        ? pRangeWpn->OmniFire
+        : (pRangeWpn->OmniFire || pEvalWpn->OmniFire);
 
-    if (BulletTypeClass* pProj = pEvalWpn->Projectile) {
+    // For promoted Airburst/Splits carriers (useRangeProjectileFlags == true), the engine checks
+    // AA/AG/Arcing/SubjectToElevation/SubjectToCliffs/SubjectToWalls solely on the carrier weapon's
+    // projectile (techno.cpp:1557-1600, 3017-3022; findpath2.cpp:67-110), NOT on the downward sub-munition.
+    BulletTypeClass* pProj = useRangeProjectileFlags
+        ? (pRangeWpn->Projectile ? pRangeWpn->Projectile : pEvalWpn->Projectile)
+        : pEvalWpn->Projectile;
+    if (pProj) {
         // Engine quirk (techno.cpp:3017-3042): TechnoClass::Can_Fire ONLY checks Bullet->AG when target is a
         // non-Techno cell/terrain object; against ground TechnoClass* targets it checks LandTargeting != Land_Not_OK!
         // MO [CRYO] sets AG=no & AA=no on InvisibleCryo/CryobeamIP solely to block Ctrl+Click ground pre-charging,
@@ -145,7 +154,7 @@ void FillWeaponProjectileAndRange(
         rw.SubjectToElevation = false;
         rw.SubjectToObstacles = false;
     }
-    if (pRangeWpn != pEvalWpn && pRangeWpn->Projectile != nullptr) {
+    if (!useRangeProjectileFlags && pRangeWpn != pEvalWpn && pRangeWpn->Projectile != nullptr) {
         const BulletTypeClass* pRngProj = pRangeWpn->Projectile;
         rw.SubjectToObstacles = rw.SubjectToObstacles || pRngProj->SubjectToCliffs || pRngProj->SubjectToWalls || pRngProj->Arcing;
     }
@@ -176,16 +185,18 @@ void FillResolvedWeapon(
     WeaponTypeClass* pActualEval = pEvalWpn;
     WeaponTypeClass* pTimingWpn  = pEvalWpn;
     int32_t subMult = 1;
+    bool isPromotedAirburst = false;
     if (pRangeWpn == pEvalWpn) {
         const WeaponPayloadInfo payload = UnitProfileCache::ResolveWeaponPayload(pEvalWpn);
         if (payload.IsPromotedAirburst && payload.EvalWeapon && payload.EvalWeapon->Warhead) {
             pActualEval = payload.EvalWeapon;
             pTimingWpn  = pRangeWpn;
             subMult     = std::max(1, payload.SubMunitionMult);
+            isPromotedAirburst = true;
         }
     }
 
-    FillWeaponProjectileAndRange(rw, pRangeWpn, pActualEval, slotIdx, isLandNotOk);
+    FillWeaponProjectileAndRange(rw, pRangeWpn, pActualEval, slotIdx, isLandNotOk, isPromotedAirburst);
     if (!rw.EvalWeapon) {
         return;
     }
@@ -690,6 +701,9 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             int liveWpnIdx = tryProbeEmptyAmmo(pPrimaryProbe);
             if (liveWpnIdx < 0 && pPrimaryProbe != ctx.SampleGroundEnemy && ctx.SampleGroundEnemy != nullptr) {
                 liveWpnIdx = tryProbeEmptyAmmo(ctx.SampleGroundEnemy);
+            }
+            if (liveWpnIdx < 0 && pPrimaryProbe != ctx.SampleAirEnemy && ctx.SampleAirEnemy != nullptr) {
+                liveWpnIdx = tryProbeEmptyAmmo(ctx.SampleAirEnemy);
             }
             if (liveWpnIdx >= 0) {
                 if (WeaponStruct* pSlot = pUnit->GetWeapon(liveWpnIdx)) {
