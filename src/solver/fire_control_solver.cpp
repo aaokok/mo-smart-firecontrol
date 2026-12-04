@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "bridge/logger.h"
+#include "bridge/mp_b3_transport.h"
 #include "control/fire_control_state.h"
 #include "control/order_dispatcher.h"
 #include "solver/battlefield_snapshot.h"
@@ -49,12 +50,16 @@ uint32_t           g_perfSpikeCount       = 0u;
 #endif
 
 bool IsAllowedActivePlayerSession() noexcept {
+    // Never run local solver/guard during replay playback (Hook E still replays recorded B3 packets).
+    if (MpB3Transport::IsReplayPlayback()) {
+        return false;
+    }
     // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
-    // Observers NEVER run local solver or transmit packets (they still execute Hook E in sync).
+    // Observers and defeated players NEVER run local solver or transmit packets (they still execute Hook E in sync).
     if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
         return false;
     }
-    if (!HouseClass::CurrentPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (MpB3Transport::IsLocalSpectatorOrDefeated()) {
         return false;
     }
     return true;
@@ -188,6 +193,16 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         return;
     }
 
+    const bool isMp = SessionClass::IsMultiplayer();
+    if (isMp) {
+        // Align MP guard + solver submission to engine Process_Send_Period (Frame % FrameSendRate == 0)
+        // and skip Frame 0 or incompatible protocol sessions so B3 packets never pre-occupy OutList
+        // between send ticks while players micro large armies.
+        if (MpB3Transport::IsProtocolBlocked() || !MpB3Transport::IsCombatSendFrame(currentFrame)) {
+            return;
+        }
+    }
+
     // SelectedOnly empty-selection fast early exit (keeps HUD fresh & avoids scanning battlefield when idle)
     if (mode == FireControlMode::SelectedOnly && ObjectClass::CurrentObjects.Count == 0) {
         auto& st = FireControlState::Stats();
@@ -280,7 +295,6 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         BuildFriendShootersAndSort(g_ctx, pPlayer, pRules, currentFrame, mode);
 
     // Step 3 & Step 4: Pure-data scoring (Direct + Special Channels), budgeted LOS + fallback & silent dispatch
-    const bool isMp = SessionClass::IsMultiplayer();
     const int orderLimit = isMp
         ? MpB3Transport::kMaxRetargetPerFrame
         : OrderDispatcher::kMaxOrdersPerFrame;

@@ -39,15 +39,17 @@ namespace {
 
 constexpr uint32_t kMagicPrefix         = 0x53460000u; // 'SF' in high 16 bits
 constexpr uint8_t  kPingCheckByte       = 0xA5u;
-constexpr uint8_t  kRetargetMagicHi     = 0xA0u;
-constexpr uint8_t  kRetargetFlagMove    = 0x01u;
-constexpr uint8_t  kRetargetFlagSpecial = 0x02u;
-constexpr uint8_t  kCeaseCheckByte      = 0xA3u;
-constexpr uint8_t  kStatusCheckByte     = 0xA4u;
+constexpr uint8_t  kRetargetMagicHi      = 0xA0u;
+constexpr uint8_t  kRetargetFlagMove     = 0x01u;
+constexpr uint8_t  kRetargetFlagSpecial  = 0x02u;
+constexpr uint8_t  kRetargetReservedMask = 0x0Cu; // Reserved bits 2..3 must be zero
+constexpr uint8_t  kCeaseCheckByte       = 0xA3u;
+constexpr uint8_t  kStatusCheckByte      = 0xA4u;
 
-constexpr double   kInvulnArmorThresh   = 5.0;
-constexpr int      kMaxTrackedHouses    = 16;
-constexpr uint32_t kPendingTableSize    = 1024u;
+constexpr double   kInvulnArmorThresh    = 5.0;
+constexpr int      kMaxTrackedHouses     = 24; // Matches CellClass::SensorsOfHouses[0x18]
+constexpr uint8_t  kMaxStatusRetries     = 16u;
+constexpr uint32_t kPendingTableSize     = 1024u;
 constexpr uint32_t kPendingTableMask    = kPendingTableSize - 1u;
 constexpr uint32_t kPendingProbeLimit   = 32u;
 
@@ -73,11 +75,17 @@ struct RemoteHouseMode {
 };
 
 struct MpB3RuntimeState {
-    bool InitLogged          = false;
-    bool PrevShiftF12Down    = false;
-    bool PrevObsF7Down       = false;
+    bool InitLogged              = false;
+    bool PrevShiftF12Down        = false;
+    bool PrevObsF7Down           = false;
 
-    uint16_t TxSeq           = 0;
+    bool ProtocolMismatchBlocked = false;
+    uint8_t MismatchProtoVer     = 0u;
+    bool PendingStatusBroadcast  = false;
+    FireControlMode PendingStatusMode = FireControlMode::Off;
+    uint8_t StatusBroadcastRetries = 0u;
+
+    uint16_t TxSeq               = 0;
     int32_t  CurrentFrame    = -1;
     int32_t  LastNetLogFrame = -999;
 
@@ -246,7 +254,11 @@ bool IsEnemyVisibleToHouse(TechnoClass* pEnemy, HouseClass* pHouse) noexcept {
         if (!pCell) {
             return false;
         }
-        if (!pCell->Sensors_InclHouse(static_cast<unsigned int>(pHouse->ArrayIndex))) {
+        const int houseIdx = pHouse->ArrayIndex;
+        if (houseIdx < 0 || static_cast<uint32_t>(houseIdx) >= MpB3Transport::kMaxSensorHouses) {
+            return false;
+        }
+        if (!pCell->Sensors_InclHouse(static_cast<unsigned int>(houseIdx))) {
             return false;
         }
     }
@@ -311,8 +323,12 @@ void FormatHouseDisplayName(HouseClass* pHouse, int houseIdx, wchar_t* outBuf, s
 }
 
 void SendDiagnosticPing() noexcept {
+    if (MpB3Transport::IsReplayPlayback() || MpB3Transport::IsLocalSpectatorOrDefeated() ||
+        Unsorted::CurrentFrame <= 0) {
+        return;
+    }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
-    if (!pPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (!pPlayer) {
         return;
     }
 
@@ -412,15 +428,38 @@ void HandleRxModeStatus(const EventClass* pEvent, HouseClass* pSenderHouse, int 
         return;
     }
 
-    ++g_mp.Stats.RxStatus;
     const uint8_t protoVer = static_cast<uint8_t>((payload1 >> 8) & 0xFFu);
     const uint8_t rawMode  = static_cast<uint8_t>(payload1 & 0xFFu);
-    FireControlMode mode = FireControlMode::Off;
-    if (rawMode == 1u) {
-        mode = FireControlMode::SelectedOnly;
-    } else if (rawMode >= 2u) {
-        mode = FireControlMode::AllUnits;
+
+    if (protoVer != MpB3Transport::kProtocolVersion) {
+        ++g_mp.Stats.RxBadPacket;
+        const bool firstMismatch = !g_mp.ProtocolMismatchBlocked;
+        g_mp.ProtocolMismatchBlocked = true;
+        g_mp.MismatchProtoVer = protoVer;
+        Logger::Log("[MP-B3][COMPAT] Protocol mismatch ExecF=%d House=%d remote=v%u local=v%u -> local TX blocked!",
+            Unsorted::CurrentFrame, houseIdx,
+            static_cast<unsigned>(protoVer), static_cast<unsigned>(MpB3Transport::kProtocolVersion));
+        if (firstMismatch) {
+            wchar_t who[48]{};
+            FormatHouseDisplayName(pSenderHouse, houseIdx, who, 48);
+            wchar_t warnMsg[180]{};
+            std::swprintf(warnMsg, 180,
+                L"[智能火控 B3] 警告: %ls 协议版本不匹配 (远端v%u != 本机v%u)，本机已自动禁发",
+                who, static_cast<unsigned>(protoVer), static_cast<unsigned>(MpB3Transport::kProtocolVersion));
+            MessageListClass::Instance.PrintMessage(warnMsg, 240);
+        }
+        return;
     }
+
+    if (rawMode > static_cast<uint8_t>(FireControlMode::AllUnits)) {
+        ++g_mp.Stats.RxBadPacket;
+        Logger::Log("[MP-B3][RX-BAD][STATUS-MODE] ExecF=%d House=%d RawMode=%u",
+            Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(rawMode));
+        return;
+    }
+
+    ++g_mp.Stats.RxStatus;
+    const FireControlMode mode = static_cast<FireControlMode>(rawMode);
 
     if (houseIdx >= 0 && houseIdx < kMaxTrackedHouses) {
         g_mp.HouseModes[houseIdx].Known = true;
@@ -452,7 +491,7 @@ void HandleRxSilentRetarget(const EventClass* pEvent, HouseClass* pSenderHouse, 
     const uint32_t tgtUid  = static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID);
     const uint8_t  flags   = pEvent->Archive.Whom2.m_RTTI;
 
-    if ((flags & 0xF0u) != kRetargetMagicHi) {
+    if ((flags & 0xF0u) != kRetargetMagicHi || (flags & kRetargetReservedMask) != 0u) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][RETARGET] ExecF=%d House=%d Flags=0x%02X",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(flags));
@@ -611,8 +650,9 @@ bool ShouldApplyDeterministicCeaseFire(TechnoClass* pUnit, HouseClass* pSenderHo
     }
     case CeaseFireReason::SolverClear:
     case CeaseFireReason::General:
-    default:
         return true;
+    default:
+        return false;
     }
 }
 
@@ -625,6 +665,14 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][CEASE] ExecF=%d House=%d P2=0x%08lX Chk=0x%02X",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned long>(payload2), static_cast<unsigned>(chkByte));
+        return;
+    }
+
+    const uint32_t rawReason = (payload2 >> 12) & 0x0Fu;
+    if (rawReason > static_cast<uint32_t>(CeaseFireReason::SolverClear)) {
+        ++g_mp.Stats.RxBadPacket;
+        Logger::Log("[MP-B3][RX-BAD][CEASE-REASON] ExecF=%d House=%d Reason=%u P2=0x%08lX",
+            Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(rawReason), static_cast<unsigned long>(payload2));
         return;
     }
 
@@ -645,7 +693,7 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
         return;
     }
 
-    const auto reason = static_cast<CeaseFireReason>((payload2 >> 12) & 0x0Fu);
+    const auto reason = static_cast<CeaseFireReason>(rawReason);
     if (!ShouldApplyDeterministicCeaseFire(pUnit, pSenderHouse, reason)) {
         ++g_mp.Stats.RxStaleDrop;
         return;
@@ -659,6 +707,41 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
 
 void MpB3Transport::ResetMatch() noexcept {
     g_mp = MpB3RuntimeState{};
+}
+
+bool MpB3Transport::IsReplayPlayback() noexcept {
+    return SessionClass::Instance.Play != 0u;
+}
+
+bool MpB3Transport::IsLocalSpectatorOrDefeated() noexcept {
+    HouseClass* pPlayer = HouseClass::CurrentPlayer;
+    if (!pPlayer) {
+        return true;
+    }
+    return HouseClass::IsCurrentPlayerObserver() ||
+           HouseClass::IsCurrentPlayerDefeatedObserver ||
+           pPlayer->Defeated;
+}
+
+bool MpB3Transport::IsCombatSendFrame(int currentFrame) noexcept {
+    if (!SessionClass::IsMultiplayer()) {
+        return true;
+    }
+    // Skip Frame 0 (Queue_AI_Multiplayer skips Wait_For_Players/Execute_DoList on Frame 0).
+    if (currentFrame <= 0) {
+        return false;
+    }
+    // Align MP packet submission to Process_Send_Period (Frame % FrameSendRate == 0) under MULTI_E_COMP
+    // so B3 packets drain immediately into Send_Packets() instead of occupying OutList during non-send frames.
+    const auto& sess = SessionClass::Instance;
+    if (sess.CommProtocol == COMM_PROTOCOL_MULTI_E_COMP && sess.FrameSendRate > 1) {
+        return (currentFrame % sess.FrameSendRate) == 0;
+    }
+    return true;
+}
+
+bool MpB3Transport::IsProtocolBlocked() noexcept {
+    return g_mp.ProtocolMismatchBlocked;
 }
 
 void MpB3Transport::BeginFrame(int currentFrame) noexcept {
@@ -681,7 +764,8 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
 
     const auto& sess = SessionClass::Instance;
     const int frame = Unsorted::CurrentFrame;
-    const bool isObs = HouseClass::IsCurrentPlayerObserver();
+    const bool isReplay = IsReplayPlayback();
+    const bool isSpectatorOrDefeated = isReplay || IsLocalSpectatorOrDefeated();
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
 
     if (!g_mp.InitLogged) {
@@ -689,21 +773,36 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
         AresInterop::Initialize();
         const auto& ares = AresInterop::GetStatus();
         Logger::Log(
-            "[MP-B3][INIT] F=%d GameMode=%d(%s) Obs=%d PlayerHouse=%d Houses=%d | "
+            "[MP-B3][INIT] F=%d GameMode=%d(%s) Play=%d Obs=%d Defeated=%d PlayerHouse=%d Houses=%d | "
             "CommProto=%d MaxAhead=%d SendRate=%d DesiredFPS=%d | Ares=%s(0x%08X)",
             frame, static_cast<int>(sess.GameMode), GameModeName(sess.GameMode),
-            isObs ? 1 : 0, pPlayer ? pPlayer->ArrayIndex : -1, HouseClass::Array.Count,
+            isReplay ? 1 : 0,
+            HouseClass::IsCurrentPlayerObserver() ? 1 : 0,
+            (pPlayer && pPlayer->Defeated) ? 1 : 0,
+            pPlayer ? pPlayer->ArrayIndex : -1, HouseClass::Array.Count,
             static_cast<int>(sess.CommProtocol), sess.MaxAhead, sess.FrameSendRate, sess.DesiredFrameRate,
             ares.VersionLabel, ares.PeTimestamp);
 
-        if (isObs) {
+        if (isSpectatorOrDefeated) {
 #if !SFC_AUTO_EDITION
             wchar_t initMsg[180]{};
             std::swprintf(initMsg, 180,
-                L"[智能火控 B3] 观战同步模式已就绪 (%S | 延迟:%df) | 自动同步双方火控指令 | F7:显隐HUD",
-                GameModeName(sess.GameMode), sess.MaxAhead);
+                L"[智能火控 B3] %ls同步模式已就绪 (%S | 延迟:%df) | 自动同步双方火控指令 | F7:显隐HUD",
+                isReplay ? L"录像" : L"观战", GameModeName(sess.GameMode), sess.MaxAhead);
             MessageListClass::Instance.PrintMessage(initMsg, 210);
 #endif
+        }
+    }
+
+    // Retry deferred ModeStatus broadcast on valid send frames (handles Frame 0 deferral & OutList saturation)
+    if (!isSpectatorOrDefeated && g_mp.PendingStatusBroadcast && IsCombatSendFrame(frame)) {
+        if (BroadcastModeStatus(g_mp.PendingStatusMode)) {
+            g_mp.PendingStatusBroadcast = false;
+            g_mp.StatusBroadcastRetries = 0u;
+        } else if (++g_mp.StatusBroadcastRetries >= kMaxStatusRetries) {
+            g_mp.PendingStatusBroadcast = false;
+            Logger::Log("[MP-B3][STATUS] Deferred ModeStatus broadcast gave up after %u retries (F=%d OutList=%d)",
+                static_cast<unsigned>(g_mp.StatusBroadcastRetries), frame, EventClass::OutList.Count);
         }
     }
 
@@ -726,8 +825,8 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
         return;
     }
 
-    // Observers get F7 / Shift+F7 HUD controls (active players handle F7/F8/F9 in probe_hooks.cpp)
-    if (isObs) {
+    // Observers, defeated players, and replay playback get F7 / Shift+F7 HUD controls only
+    if (isSpectatorOrDefeated) {
         const bool f7Down = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
         if (f7Down && !g_mp.PrevObsF7Down) {
 #if SFC_AUTO_EDITION
@@ -811,15 +910,21 @@ bool MpB3Transport::SubmitSilentRetarget(
     TechnoClass* pTarget,
     bool isMoving,
     bool isSpecialChannel) noexcept {
+    if (IsReplayPlayback() || IsLocalSpectatorOrDefeated() || g_mp.ProtocolMismatchBlocked) {
+        return false;
+    }
+    const int32_t frame = Unsorted::CurrentFrame;
+    if (!IsCombatSendFrame(frame)) {
+        return false;
+    }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
-    if (!pUnit || !pTarget || !pPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (!pUnit || !pTarget || !pPlayer) {
         return false;
     }
     if (pUnit->Owner != pPlayer || pUnit->Target == pTarget) {
         return false;
     }
 
-    const int32_t frame = Unsorted::CurrentFrame;
     const uint32_t unitUid = static_cast<uint32_t>(pUnit->UniqueID);
     const uint32_t tgtUid  = static_cast<uint32_t>(pTarget->UniqueID);
 
@@ -880,15 +985,21 @@ bool MpB3Transport::SubmitSilentRetarget(
 bool MpB3Transport::SubmitSilentCeaseFire(
     TechnoClass* pUnit,
     CeaseFireReason reason) noexcept {
+    if (IsReplayPlayback() || IsLocalSpectatorOrDefeated() || g_mp.ProtocolMismatchBlocked) {
+        return false;
+    }
+    const int32_t frame = Unsorted::CurrentFrame;
+    if (!IsCombatSendFrame(frame)) {
+        return false;
+    }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
-    if (!pUnit || !pPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (!pUnit || !pPlayer) {
         return false;
     }
     if (pUnit->Owner != pPlayer) {
         return false;
     }
 
-    const int32_t frame = Unsorted::CurrentFrame;
     const uint32_t unitUid = static_cast<uint32_t>(pUnit->UniqueID);
 
     // Prevent 1-frame FastCeaseFireGuard from flooding identical CeaseFire packets while in flight
@@ -929,8 +1040,14 @@ bool MpB3Transport::SubmitSilentCeaseFire(
 }
 
 bool MpB3Transport::BroadcastModeStatus(FireControlMode mode) noexcept {
+    if (!SessionClass::IsMultiplayer() || IsReplayPlayback() || IsLocalSpectatorOrDefeated()) {
+        return false;
+    }
+    if (Unsorted::CurrentFrame <= 0) {
+        return false;
+    }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
-    if (!SessionClass::IsMultiplayer() || !pPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (!pPlayer) {
         return false;
     }
 
@@ -947,6 +1064,20 @@ bool MpB3Transport::BroadcastModeStatus(FireControlMode mode) noexcept {
         ++g_mp.Stats.TxStatus;
     }
     return ok;
+}
+
+void MpB3Transport::RequestModeStatusBroadcast(FireControlMode mode) noexcept {
+    if (!SessionClass::IsMultiplayer() || IsReplayPlayback() || IsLocalSpectatorOrDefeated()) {
+        g_mp.PendingStatusBroadcast = false;
+        return;
+    }
+    g_mp.PendingStatusMode = mode;
+    g_mp.StatusBroadcastRetries = 0u;
+    if (IsCombatSendFrame(Unsorted::CurrentFrame) && BroadcastModeStatus(mode)) {
+        g_mp.PendingStatusBroadcast = false;
+        return;
+    }
+    g_mp.PendingStatusBroadcast = true;
 }
 
 uint32_t MpB3Transport::GetPendingRetargetTarget(uint32_t unitUid, int currentFrame) noexcept {
@@ -981,7 +1112,8 @@ void MpB3Transport::DrawMultiplayerHud(
     }
 
     const auto& sess = SessionClass::Instance;
-    const bool isObs = HouseClass::IsCurrentPlayerObserver();
+    const bool isReplay = IsReplayPlayback();
+    const bool isObs = isReplay || IsLocalSpectatorOrDefeated();
     RectangleStruct rect = pSurface->GetRect();
     Point2D pos1{ 14, 34 };
     Point2D pos2{ 14, 52 };
@@ -990,7 +1122,8 @@ void MpB3Transport::DrawMultiplayerHud(
         const COLORREF colObs = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 255));
         wchar_t line1[224]{};
         std::swprintf(line1, 224,
-            L"智能火控 [观战同步·%S | 延迟:%df] | 同步执行 切靶:%u 停火:%u 拦截:%u | [F7]隐HUD",
+            L"智能火控 [%ls同步·%S | 延迟:%df] | 同步执行 切靶:%u 停火:%u 拦截:%u | [F7]隐HUD",
+            isReplay ? L"录像" : L"观战",
             GameModeName(sess.GameMode), sess.MaxAhead,
             g_mp.Stats.RxRetarget, g_mp.Stats.RxCease, g_mp.Stats.RxStaleDrop);
         pSurface->DrawText(line1, &rect, &pos1, colObs, 0, TextPrintType::UseGradPal | TextPrintType::Background);
@@ -1025,6 +1158,16 @@ void MpB3Transport::DrawMultiplayerHud(
         colLine1 = static_cast<COLORREF>(Drawing::RGB_To_Int(120, 255, 150));
     }
     const COLORREF colLine2 = static_cast<COLORREF>(Drawing::RGB_To_Int(235, 235, 160));
+
+    if (g_mp.ProtocolMismatchBlocked) {
+        const COLORREF colWarn = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 110, 110));
+        wchar_t warnLine[200]{};
+        std::swprintf(warnLine, 200,
+            L"智能火控 [联机B3·协议不兼容 v%u!=v%u | 已禁发] | 请全员安装同版本 DLL",
+            static_cast<unsigned>(g_mp.MismatchProtoVer), static_cast<unsigned>(kProtocolVersion));
+        pSurface->DrawText(warnLine, &rect, &pos1, colWarn, 0, TextPrintType::UseGradPal | TextPrintType::Background);
+        return;
+    }
 
     if (compact) {
         wchar_t line1[200]{};

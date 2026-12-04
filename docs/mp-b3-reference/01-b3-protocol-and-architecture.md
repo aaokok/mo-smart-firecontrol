@@ -53,8 +53,9 @@
 2. **虚拟目标前瞻（Virtual Target Lookahead）**：
    - 在 [shooter_builder.cpp](../../src/solver/shooter_builder.cpp) 中，若单位有未过期且仍存活的在途 `PendingRetarget`，直接将该目标视作单位的虚拟当前目标 `CurEnemyIdx`。
    - 效果：在 21~42 帧飞行窗口内，求解器能正确扣除该单位的 `AllocHp` 预留伤害，避免多辆坦克在延迟期间重复集火同一残血敌人，同时 0 冗余发包。
-3. **单帧限流与人类指令带宽保留**：
-   - 普通切靶：`<= 16 包/帧` 且 `EventClass::OutList.Count < 96`（`OutList` 容量 128，至少保留 32 槽给人类微操）。
+3. **发送帧对齐、单帧限流与人类指令带宽保留**：
+   - **发送帧对齐（防大团战拉扯吃操作）**：在 `COMM_PROTOCOL_MULTI_E_COMP`（`FrameSendRate > 1`，实测 7 帧）下，联机 Guard 与求解器仅在 `Frame > 0 && Frame % FrameSendRate == 0` 触发发包——紧接 `Queue_AI()` 抽干 `OutList`，非发送帧火控对 `OutList` 的占用恒为 `0`，确保人类全选 100+ 单位拉扯独享完整 128 槽。
+   - 普通切靶：`<= 16 包/帧` 且 `EventClass::OutList.Count < 96`（`OutList` 容量 128，至少保留 32 槽给人类/系统指令）。
    - 紧急停火熔断（如反治疗/无敌壳）：享有 `+4` 优先级余量（`<= 20 包/帧` 且 `OutList.Count < 104`）。
 4. **人类手动操作优先 + `MaxAhead` 延迟补偿**：
    - `Hook C1` / `Hook C2` 捕获玩家手动点击攻击/停火/部署时，保护窗自动叠加 `SessionClass::Instance.MaxAhead`，确保保护时间从命令**实际生效帧**算起，同时立即清空该单位的在途火控表项。
@@ -84,7 +85,8 @@
 
 - **联机默认关闭**：每次进入联机对局，第一逻辑帧强制将模式设为 `Off`（不覆盖玩家 `SmartFireControl.ini` 中的单机偏好），避免未约定情况下误开。
 - **单机偏好自动恢复**：同一进程内从联机返回单机遭遇战时，自动恢复 `SmartFireControl.ini` 保存的单机模式。
-- **状态透明广播**：玩家在联机按 `F8` 切换模式时，自动通过 `0xF4` 广播给对手与观战者，所有人屏幕左上角消息栏均可见谁在何时开启/关闭了火控。
+- **状态透明广播与版本熔断**：玩家在联机按 `F8` 切换模式（或 Auto 版开局延至首个发送帧）时，通过 `0xF4` 广播给对手与观战者（队列满时自动重试）；若收到不匹配的协议版本号（`protoVer != kProtocolVersion`），本机立刻触发告警并熔断禁发战斗包。
+- **录像回放与战败观战保护**：当 `SessionClass::Instance.Play != 0`（录像回放）或本机玩家处于观战 / 战败观战状态（`Defeated` / `IsCurrentPlayerDefeatedObserver`）时，自动禁跑 `Hook A` 本地求解与发包，仅由 `Hook E` 确定性同步执行/重放 B3 事件。
 - **快捷键总览**：
   - `F8`：切换火控模式（`关闭 -> 仅选中单位 -> 全军自动`）
   - `F7`：显隐左上角 HUD；`Shift+F7`：切换极简 / 详细遥测 HUD

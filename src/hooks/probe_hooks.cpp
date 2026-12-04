@@ -68,12 +68,16 @@ struct ProbeState {
 ProbeState g_state{};
 
 bool IsAllowedSession() noexcept {
+    // Never run local solver/hotkeys during replay playback (Hook E still replays recorded B3 packets).
+    if (MpB3Transport::IsReplayPlayback()) {
+        return false;
+    }
     // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
-    // Observers never run local solver/hotkeys (they still execute Hook E in lockstep).
+    // Observers and defeated players never run local solver/hotkeys (they still execute Hook E in lockstep).
     if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
         return false;
     }
-    if (!HouseClass::CurrentPlayer || HouseClass::IsCurrentPlayerObserver()) {
+    if (MpB3Transport::IsLocalSpectatorOrDefeated()) {
         return false;
     }
     return true;
@@ -472,8 +476,8 @@ void HandleCycleMode(const char* source) {
     const auto nextMode = FireControlState::CycleMode();
     if (SessionClass::IsMultiplayer()) {
         // Keep MP matches explicit opt-in without overwriting the player's SP INI preference,
-        // and transparently announce the mode change to all peers & observers.
-        MpB3Transport::BroadcastModeStatus(nextMode);
+        // and transparently announce the mode change to all peers & observers (with retry).
+        MpB3Transport::RequestModeStatusBroadcast(nextMode);
     } else {
 #if !SFC_AUTO_EDITION
         Config::SaveDefaultMode(nextMode);
@@ -756,10 +760,11 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
 
 #if SFC_AUTO_EDITION
         // Auto Clean Edition: always start directly in AllUnits with zero top-left HUD / popup banners.
+        // In MP, defer the initial ModeStatus broadcast and combat TX until Frame >= 1 (first send frame).
         sfc::g_state.HudEnabled = true;
         sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
         if (SessionClass::IsMultiplayer()) {
-            sfc::MpB3Transport::BroadcastModeStatus(sfc::FireControlMode::AllUnits);
+            sfc::MpB3Transport::RequestModeStatusBroadcast(sfc::FireControlMode::AllUnits);
         }
 #else
         if (SessionClass::IsMultiplayer()) {
@@ -846,7 +851,8 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
     if (!isMp && !isSp) {
         return 0;
     }
-    const bool isObs = isMp && HouseClass::IsCurrentPlayerObserver();
+    const bool isReplay = sfc::MpB3Transport::IsReplayPlayback();
+    const bool isObs = isReplay || (isMp && sfc::MpB3Transport::IsLocalSpectatorOrDefeated());
     if (!isObs && !sfc::IsAllowedSession()) {
         return 0;
     }
@@ -861,9 +867,15 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
 
     COLORREF col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 155));
     const wchar_t* text = L"智能火控: 全军自动";
-    if (isObs) {
+    if (isReplay) {
+        col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
+        text = L"智能火控: 录像同步";
+    } else if (isObs) {
         col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
         text = L"智能火控: 观战同步";
+    } else if (isMp && sfc::MpB3Transport::IsProtocolBlocked()) {
+        col = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 110, 110));
+        text = L"智能火控: 协议不兼容";
     } else {
         const auto mode = sfc::FireControlState::GetMode();
         if (mode == sfc::FireControlMode::Off) {
