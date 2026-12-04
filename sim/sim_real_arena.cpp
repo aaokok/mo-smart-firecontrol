@@ -156,11 +156,18 @@ CachedVerses QueryVersesFull(uint32_t whId, uint32_t armorIdx) noexcept {
     return DamageMatrixCache::Query(MakeWarheadHandle(whId), armorIdx);
 }
 
-// Mirrors Ares 3.0 What_Weapon_Should_I_Use (Antares Hooks.Verses.cpp:19-35)
+// Mirrors Ares 3.0 What_Weapon_Should_I_Use + Hooks.Ammo.cpp:119 (NoAmmoWeapon)
 int PickRealWeaponIndex(const RealSimUnit& shooter, const RealSimUnit& target) noexcept {
     const RealUnitDef& sd = *shooter.Def;
     const RealUnitDef& td = *target.Def;
     if (sd.WeaponCount == 0) return -1;
+
+    // Ares 3.0 TechnoClass_SelectWeapon_NoAmmoWeapon: unconditional fallback when Ammo <= NoAmmoAmount
+    if (sd.MaxAmmo > 0 && sd.NoAmmoWeapon >= 0 && sd.NoAmmoWeapon < sd.WeaponCount &&
+        shooter.Ammo <= sd.NoAmmoAmount) {
+        return sd.NoAmmoWeapon;
+    }
+
     if (sd.WeaponCount == 1) return 0;
 
     // Air target prefers AA secondary (like PANTHER/MAMM Gattling even stage)
@@ -351,7 +358,8 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
     }
 
     auto consumeAmmo = [&]() {
-        if (sd.MaxAmmo > 0 && s.Ammo > 0) {
+        const bool isFreeNoAmmoFallback = (sd.NoAmmoWeapon >= 0 && wpnIdx == sd.NoAmmoWeapon);
+        if (!isFreeNoAmmoFallback && sd.MaxAmmo > 0 && s.Ammo > 0) {
             --s.Ammo;
             if (s.ReloadTimer <= 0 && sd.ReloadFrames > 0) {
                 s.ReloadTimer = sd.ReloadFrames;
@@ -528,7 +536,8 @@ struct RealArenaEngineOps {
         if (su.EmpFrames > 0 || su.DisableWeaponFrames > 0) return FireError::CANT;
         const RealWeaponDef& wp = su.Def->Weapons[nativeSlot];
         if (eu.Def->IsInAir ? !wp.CanAA : !wp.CanAG) return FireError::ILLEGAL;
-        if (su.Def->MaxAmmo > 0 && su.Ammo <= 0) return FireError::AMMO;
+        const bool isNoAmmoFallback = (su.Def->NoAmmoWeapon >= 0 && nativeSlot == su.Def->NoAmmoWeapon);
+        if (!isNoAmmoFallback && su.Def->MaxAmmo > 0 && su.Ammo <= 0) return FireError::AMMO;
         if (su.Rearm > 0) return FireError::REARM;
 
         const double d = Dist2D(su.X, su.Y, eu.X, eu.Y);
@@ -585,11 +594,12 @@ struct RealArenaEngineOps {
 
     bool AssignTarget(const FriendSnap& f, const EnemySnap& /*e*/, int enemyIdx, int8_t weaponIdx) const noexcept {
         const int uIdx = FindUnitFromFriend(f);
-        if (W->Units[uIdx].TargetIdx != EnemyToUnit[enemyIdx] || W->Units[uIdx].TargetWpnIdx != weaponIdx) {
+        const int8_t nativeSlot = (weaponIdx >= 0 && weaponIdx < f.WeaponCount) ? f.Weapons[weaponIdx].SlotIdx : 0;
+        if (W->Units[uIdx].TargetIdx != EnemyToUnit[enemyIdx] || W->Units[uIdx].TargetWpnIdx != nativeSlot) {
             W->Units[uIdx].BurstIndex = 0;
         }
         W->Units[uIdx].TargetIdx = EnemyToUnit[enemyIdx];
-        W->Units[uIdx].TargetWpnIdx = weaponIdx;
+        W->Units[uIdx].TargetWpnIdx = nativeSlot;
         return true;
     }
 
@@ -711,14 +721,23 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
         const RealSimUnit& u = w.Units[i];
         if (!u.Alive || u.Team != team || u.Def->WeaponCount == 0) continue;
         if (u.Def->IsSuicide || u.EmpFrames > 0 || u.DisableWeaponFrames > 0) continue;
-        if (u.Def->MaxAmmo > 0 && u.Ammo <= 0) continue;
+
+        const RealUnitDef& d = *u.Def;
+        const bool isEmptyWithFallback =
+            (d.MaxAmmo > 0 && u.Ammo <= d.NoAmmoAmount && d.NoAmmoWeapon >= 0 && d.NoAmmoWeapon < d.WeaponCount);
+        if (d.MaxAmmo > 0 && u.Ammo <= 0 && !isEmptyWithFallback) continue;
         // Fixed-slot MC unit (YURI) already holding max nodes is skipped by Step 2
-        if (u.Def->Channel == ChannelBits::MindControl &&
-            !u.Def->InfiniteMindControl && u.ControlledCount >= u.Def->MaxControlNodes) {
+        if (d.Channel == ChannelBits::MindControl &&
+            !d.InfiniteMindControl && u.ControlledCount >= d.MaxControlNodes) {
             continue;
         }
 
-        const RealUnitDef& d = *u.Def;
+        const bool isLoadedControlDirectHybrid =
+            (d.MaxAmmo > 0 && u.Ammo > d.NoAmmoAmount &&
+             d.WeaponCount >= 2u &&
+             d.SlotChannel[0] == ChannelBits::Control &&
+             d.SlotChannel[1] == ChannelBits::Direct);
+
         const int fIdx = ctx.FriendCount++;
         FriendSnap& f = ctx.Friends[fIdx];
         f = FriendSnap{};
@@ -744,19 +763,35 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
         f.MaxControlNodes = d.MaxControlNodes;
         f.SelfHealthRatio = static_cast<float>(std::clamp(u.Hp / u.MaxHp, 0.0, 1.0));
         f.InfiniteMindControl = d.InfiniteMindControl;
-        f.WeaponCount = d.WeaponCount;
-        for (uint8_t wi = 0; wi < d.WeaponCount; ++wi) {
-            f.Weapons[wi] = BuildResolvedWeaponFromReal(d.Weapons[wi], static_cast<int8_t>(wi));
-            f.Weapons[wi].BaseVolleyDmg *= u.FirepowerMult;
-            if (f.Weapons[wi].EffMaxRange > f.MaxQueryRadius) {
-                f.MaxQueryRadius = f.Weapons[wi].EffMaxRange;
+
+        auto pushWeaponSlot = [&](uint8_t nativeSlot) {
+            if (f.WeaponCount >= 2u || nativeSlot >= d.WeaponCount) return;
+            ResolvedWeapon rw = BuildResolvedWeaponFromReal(d.Weapons[nativeSlot], static_cast<int8_t>(nativeSlot));
+            rw.BaseVolleyDmg *= u.FirepowerMult;
+            f.Weapons[f.WeaponCount++] = rw;
+            if (rw.EffMaxRange > f.MaxQueryRadius) {
+                f.MaxQueryRadius = rw.EffMaxRange;
             }
-            if (f.Weapons[wi].BaseVolleyDmg > f.PeakShotDmg) {
-                f.PeakShotDmg = f.Weapons[wi].BaseVolleyDmg;
+            if (rw.BaseVolleyDmg > f.PeakShotDmg) {
+                f.PeakShotDmg = rw.BaseVolleyDmg;
             }
-            if (f.Weapons[wi].IsAoe) f.HasAoeWeapon = true;
-            if (f.Weapons[wi].SubjectToObstacles) f.NeedsObstacleFallback = true;
-            f.ProfileControlMask |= f.Weapons[wi].ControlMask;
+            if (rw.IsAoe) f.HasAoeWeapon = true;
+            if (rw.SubjectToObstacles) f.NeedsObstacleFallback = true;
+            f.ProfileControlMask |= rw.ControlMask;
+        };
+
+        if (isEmptyWithFallback) {
+            const uint8_t fbSlot = static_cast<uint8_t>(d.NoAmmoWeapon);
+            const uint8_t fbCh = (d.SlotChannel[fbSlot] != ChannelBits::None) ? d.SlotChannel[fbSlot] : ChannelBits::Direct;
+            f.ActiveChannel = fbCh;
+            pushWeaponSlot(fbSlot);
+        } else if (isLoadedControlDirectHybrid) {
+            f.ActiveChannel = ChannelBits::Control;
+            pushWeaponSlot(0u);
+        } else {
+            for (uint8_t wi = 0; wi < d.WeaponCount; ++wi) {
+                pushWeaponSlot(wi);
+            }
         }
         ctx.ResolveLosBlockedForShooter(f.UniqueId, f.Coord, frame, f.LosBlockedEnemyIdx);
         if (f.CurEnemyIdx >= 0 && f.IsEnemyLosMemoBlocked(f.CurEnemyIdx)) {
@@ -793,7 +828,8 @@ const char* kRealScenarioNames[] = {
     "R3_InfTank_Counter",
     "R4_Dtruck_Rush",
     "R5_FourChannel_Real",
-    "R6_CliffElevation_Real"
+    "R6_CliffElevation_Real",
+    "R7_NoAmmo_Hybrid_Real"
 };
 
 void SetupRealScenario(RealArenaWorld& w, int scenarioIdx) noexcept {
@@ -890,12 +926,22 @@ void SetupRealScenario(RealArenaWorld& w, int scenarioIdx) noexcept {
         }
         break;
     }
-    case 5:
-    default: { // R6_CliffElevation_Real: Real MO ElevationIncrement=4 (+2 cells!) + midfield cliff
+    case 5: { // R6_CliffElevation_Real: Real MO ElevationIncrement=4 (+2 cells!) + midfield cliff
         w.Cliff = RealCliffWall{ true, 2150.0, 1200.0, 1520.0 };
         spawnMirror("PANTHER", 10, 10, 1100.0, 3200.0, 900.0, 105.0, 120.0, 4, 0);
         spawnMirror("MAMM",     4,  4,  960.0, 3340.0, 980.0, 250.0, 140.0, 4, 0);
         spawnMirror("RIOT",     4,  4, 1220.0, 3080.0, 960.0, 260.0, 100.0, 4, 0);
+        break;
+    }
+    case 6:
+    default: { // R7_NoAmmo_Hybrid_Real: SEITAAD + CBRIS + COMA + ABRM + BANE_N + MAMM + E2
+        spawnMirror("E2",      12, 6, 1620.0, 2780.0,  940.0, 110.0,  85.0);
+        spawnMirror("ABRM",     6, 6, 1440.0, 2960.0,  940.0, 120.0, 120.0);
+        spawnMirror("MAMM",     4, 4, 1300.0, 3100.0, 1000.0, 165.0, 140.0);
+        spawnMirror("COMA",     4, 4, 1180.0, 3220.0, 1020.0, 160.0, 120.0);
+        spawnMirror("SEITAAD",  4, 4, 1040.0, 3360.0, 1000.0, 170.0, 120.0);
+        spawnMirror("CBRIS",    4, 4, 1100.0, 3300.0, 1060.0, 150.0, 120.0);
+        spawnMirror("BANE_N",   4, 4, 1220.0, 3180.0, 1040.0, 155.0, 120.0);
         break;
     }
     }
@@ -1080,7 +1126,7 @@ ArenaResult RunRealArenaScenario(
             if (moveGoalIdx < 0) continue;
 
             const RealSimUnit& goal = g_rworld.Units[moveGoalIdx];
-            const int wi = (u.TargetIdx >= 0) ? static_cast<int>(u.TargetWpnIdx) : PickRealWeaponIndex(u, goal);
+            const int wi = PickRealWeaponIndex(u, goal);
             if (wi < 0 || wi >= u.Def->WeaponCount) continue;
             const RealWeaponDef& wp = u.Def->Weapons[wi];
 
@@ -1095,7 +1141,8 @@ ArenaResult RunRealArenaScenario(
             const bool blocked = wp.SubjectToObstacles && !u.Def->IsInAir && !goal.Def->IsInAir &&
                 SegmentHitsCliff(g_rworld.Cliff, u.X, u.Y, goal.X, goal.Y);
 
-            const bool hasAmmo = (u.Def->MaxAmmo <= 0) || (u.Ammo > 0);
+            const bool isNoAmmoFallback = (u.Def->NoAmmoWeapon >= 0 && wi == u.Def->NoAmmoWeapon);
+            const bool hasAmmo = isNoAmmoFallback || (u.Def->MaxAmmo <= 0) || (u.Ammo > 0);
             const bool canFireNow =
                 (u.TargetIdx >= 0) &&
                 hasAmmo &&

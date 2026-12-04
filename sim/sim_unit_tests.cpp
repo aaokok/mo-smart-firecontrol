@@ -404,6 +404,58 @@ bool Test7_CliffTwoSlotLosMemo() noexcept {
     return cycle1Ok && cycle2Ok;
 }
 
+// T8: Cooling obstacle-sensitive units whose GetFireError returns REARM must NOT double-charge
+// heavy LOS budget (REARM short-circuits in engine before raycast; only IsCloseEnough runs LOS).
+bool Test8_RearmDoesNotDoubleChargeLosBudget() noexcept {
+    ResetTestEnv();
+
+    // 4 heavy enemy tanks in range
+    for (int i = 0; i < 4; ++i) {
+        AddEnemy(kUnitPanther, static_cast<uint32_t>(100 + i), 1600, 1000 + i * 90);
+    }
+
+    // 20 cooling obstacle-sensitive shooters (with old double-charge bug, 20 * 2 = 40 > 32 -> BudgetHit!)
+    for (int i = 0; i < 20; ++i) {
+        const int fi = AddFriend(kUnitPanther, static_cast<uint32_t>(200 + i), 1000, 900 + i * 35);
+        FriendSnap& f = g_testCtx.Friends[fi];
+        f.RearmLeft = 20;
+        f.IsReadySoon = false;
+        f.Weapons[0].SubjectToObstacles = true;
+        f.NeedsObstacleFallback = true;
+    }
+
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+
+    TestAssignRecord rec{};
+    rec.Reset();
+    struct RearmOps {
+        TestAssignRecord* Rec = nullptr;
+        const SolverContext* Ctx = nullptr;
+        int SelectWeapon(const FriendSnap& f, const EnemySnap&) const noexcept { return f.Weapons[0].SlotIdx; }
+        FireError GetFireError(const FriendSnap&, const EnemySnap&, int) const noexcept { return FireError::REARM; }
+        bool IsCloseEnough(const FriendSnap&, const EnemySnap&, int) const noexcept { return true; }
+        bool VerifySpecialGate(const FriendSnap&, const EnemySnap&) const noexcept { return true; }
+        bool AssignTarget(const FriendSnap& f, const EnemySnap&, int enemyIdx, int8_t wi) const noexcept {
+            for (int i = 0; i < Ctx->FriendCount; ++i) {
+                if (Ctx->Friends[i].UniqueId == f.UniqueId) {
+                    Rec->AssignedEnemy[i] = enemyIdx;
+                    Rec->AssignedWpn[i] = wi;
+                    break;
+                }
+            }
+            return true;
+        }
+        void CeaseFire(const FriendSnap&) const noexcept {}
+    } ops{ &rec, &g_testCtx };
+
+    SolveCycleTelemetry tel{};
+    RunSolveAndDispatch(g_testCtx, 120, 64, ops, tel);
+
+    // Exactly 1 heavy LOS check per cooling retarget (20 total, NOT 40), zero false BudgetHit, all 20 retargeted!
+    return (tel.Retargets == 20 && tel.LosChecks == 20u && !tel.BudgetHit);
+}
+
 } // namespace
 
 UnitTestSummary RunOfflineUnitTests() noexcept {
@@ -418,7 +470,8 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T4_AoeSevereFriendlyFireCease (A5)",Test4_AoeSevereFriendlyFireCease },
         { "T5_RiotDualWeaponSwitch (A8)",      Test5_RiotDualWeaponSwitch },
         { "T6_MindControlOverload&Split (A5)", Test6_MindControlSafetyAndAntiCollision },
-        { "T7_CliffTwoSlotLosMemo (B1)",       Test7_CliffTwoSlotLosMemo }
+        { "T7_CliffTwoSlotLosMemo (B1)",       Test7_CliffTwoSlotLosMemo },
+        { "T8_RearmNoDoubleLosBudget",         Test8_RearmDoesNotDoubleChargeLosBudget }
     };
 
     UnitTestSummary sum{};
@@ -543,12 +596,14 @@ struct RealBoundaryEngineOps {
     mutable int IsCloseEnoughCalls = 0;
     int  AssignedEnemy[16]{};
     int8_t AssignedWpn[16]{};
+    int8_t ForceSlot[16]{};
     bool Ceased[16]{};
 
     RealBoundaryEngineOps() noexcept {
         for (int i = 0; i < 16; ++i) {
             AssignedEnemy[i] = -1;
             AssignedWpn[i] = -1;
+            ForceSlot[i] = -1;
             Ceased[i] = false;
         }
     }
@@ -561,10 +616,14 @@ struct RealBoundaryEngineOps {
     }
 
     int SelectWeapon(const FriendSnap& f, const EnemySnap& e) const noexcept {
-        if (f.WeaponCount <= 1) return 0;
+        const int fi = FriendIndex(f);
+        if (fi >= 0 && fi < 16 && ForceSlot[fi] >= 0) {
+            return ForceSlot[fi];
+        }
+        if (f.WeaponCount <= 1) return (f.WeaponCount == 1) ? f.Weapons[0].SlotIdx : 0;
         const CachedVerses cv0 = DamageMatrixCache::Query(f.Weapons[0].Warhead, e.ArmorIdx);
-        if (!cv0.Valid || cv0.Verses <= 0.0001f) return 1;
-        return 0;
+        if (!cv0.Valid || cv0.Verses <= 0.0001f) return f.Weapons[1].SlotIdx;
+        return f.Weapons[0].SlotIdx;
     }
 
     FireError GetFireError(const FriendSnap& f, const EnemySnap& e, int /*nativeSlot*/) const noexcept {
@@ -957,6 +1016,100 @@ bool TestReal_InaccurateScatterDoesNotFalseKill1x1Tower(RulesMoDb& db) noexcept 
     return partA && partB && partC;
 }
 
+// R-T10: Real MO 3.3.6 NoAmmoWeapon + AirburstWeapon + Hybrid Channel routing (SEITAAD, CBRIS, BANE_N).
+// Verifies:
+//  A) Rules resolution promotes SeitaadMissile->SeitaadMissileFrag & GodsbaneMissile->GodsbaneFrag,
+//     and classifies SEITAAD/CBRIS as hybrid SlotChannel[0]=Control, SlotChannel[1]=Direct with NoAmmoWeapon=1.
+//  B) Empty-ammo SEITAAD routes dynamically to Direct slot=1 (SeitaadMissileFrag), accepts SelectWeapon==1
+//     with zero slot mismatch, and prefers heavy armor (MAMM, 100%) over infantry (E2, 30%).
+//  C) Loaded-ammo SEITAAD routes to Channel C slot=0 (SeitaadEMPCannon), skipping already-EMP'd MAMM
+//     to paralyze the fresh high-threat MAMM.
+bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
+    const RealUnitDef* dSeit  = db.ResolveUnit("SEITAAD");
+    const RealUnitDef* dCbris = db.ResolveUnit("CBRIS");
+    const RealUnitDef* dBaneN = db.ResolveUnit("BANE_N");
+    if (!dSeit || !dCbris || !dBaneN) return false;
+
+    const bool partA =
+        (dSeit->MaxAmmo == 1 && dSeit->NoAmmoWeapon == 1 && dSeit->WeaponCount == 2u &&
+         dSeit->SlotChannel[0] == ChannelBits::Control && dSeit->SlotChannel[1] == ChannelBits::Direct &&
+         dSeit->Weapons[1].WarheadName == "SeitaadMissileFragWH" && dSeit->Weapons[1].VolleyDamage >= 150.0) &&
+        (dCbris->MaxAmmo == 1 && dCbris->NoAmmoWeapon == 1 && dCbris->WeaponCount == 2u &&
+         dCbris->SlotChannel[0] == ChannelBits::Control && dCbris->SlotChannel[1] == ChannelBits::Direct &&
+         dCbris->Weapons[1].VolleyDamage >= 100.0) &&
+        (dBaneN->WeaponCount >= 1u && dBaneN->SlotChannel[0] == ChannelBits::Direct &&
+         dBaneN->Weapons[0].WarheadName == "GodsbaneFragWH" && dBaneN->Weapons[0].VolleyDamage >= 150.0);
+
+    // Part B: Empty-ammo SEITAAD (Ammo=0 -> NoAmmoWeapon=1, Channel Direct, slot=1)
+    ResetRealTestCtx(db);
+    const int eE2   = AddRealEnemy(db, "E2",   1600, 1000, 1.0, 0.0);
+    const int eMamm = AddRealEnemy(db, "MAMM", 1600, 1200, 1.0, 0.0);
+    if (eE2 < 0 || eMamm < 0) return false;
+
+    const int fSeitEmpty = g_testCtx.FriendCount++;
+    {
+        FriendSnap& f = g_testCtx.Friends[fSeitEmpty];
+        f = FriendSnap{};
+        f.Ptr = reinterpret_cast<TechnoClass*>(static_cast<uintptr_t>(0x50000 + fSeitEmpty * 16));
+        f.Coord = CoordStruct{ 800, 1100, 0 };
+        f.UniqueId = static_cast<uint32_t>(4000 + fSeitEmpty);
+        f.CurEnemyIdx = -1;
+        f.ActiveChannel = ChannelBits::Direct;
+        f.IsReadySoon = true;
+        f.HasTurret = true;
+        f.WeaponCount = 1;
+        f.Weapons[0] = BuildResolvedWeaponFromReal(dSeit->Weapons[1], 1); // Native slot 1!
+        f.PeakShotDmg = f.Weapons[0].BaseVolleyDmg;
+        f.MaxQueryRadius = f.Weapons[0].EffMaxRange;
+        g_testCtx.FriendOrder[fSeitEmpty] = static_cast<int16_t>(fSeitEmpty);
+    }
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+
+    RealBoundaryEngineOps opsB{};
+    // Real Ares NoAmmoWeapon=1 ALWAYS returns native slot 1 when Ammo == 0!
+    opsB.ForceSlot[fSeitEmpty] = 1;
+    SolveCycleTelemetry telB{};
+    RunSolveAndDispatch(g_testCtx, 200, 64, opsB, telB);
+    const bool partB = (opsB.AssignedEnemy[fSeitEmpty] == eMamm && telB.Retargets == 1 && telB.EngineProbes <= 2);
+
+    // Part C: Loaded-ammo SEITAAD (Ammo=1 -> Primary EMP slot=0, Channel C)
+    ResetRealTestCtx(db);
+    const int eEmpd  = AddRealEnemy(db, "MAMM", 1600, 1000, 1.0, 0.0);
+    const int eFresh = AddRealEnemy(db, "MAMM", 1600, 1200, 1.0, 0.0);
+    if (eEmpd < 0 || eFresh < 0) return false;
+    g_testCtx.Enemies[eEmpd].ControlStatusMask |= ControlBits::Emp;
+
+    const int fSeitLoaded = g_testCtx.FriendCount++;
+    {
+        FriendSnap& f = g_testCtx.Friends[fSeitLoaded];
+        f = FriendSnap{};
+        f.Ptr = reinterpret_cast<TechnoClass*>(static_cast<uintptr_t>(0x50000 + fSeitLoaded * 16));
+        f.Coord = CoordStruct{ 800, 1100, 0 };
+        f.UniqueId = static_cast<uint32_t>(4000 + fSeitLoaded);
+        f.CurEnemyIdx = -1;
+        f.ActiveChannel = ChannelBits::Control;
+        f.IsReadySoon = true;
+        f.HasTurret = true;
+        f.WeaponCount = 1;
+        f.Weapons[0] = BuildResolvedWeaponFromReal(dSeit->Weapons[0], 0); // Native slot 0!
+        f.ProfileControlMask = f.Weapons[0].ControlMask;
+        f.PeakShotDmg = f.Weapons[0].BaseVolleyDmg;
+        f.MaxQueryRadius = f.Weapons[0].EffMaxRange;
+        g_testCtx.FriendOrder[fSeitLoaded] = static_cast<int16_t>(fSeitLoaded);
+    }
+    RunEnemySemanticPreprocess(g_testCtx);
+    SortFriendShooters(g_testCtx);
+
+    RealBoundaryEngineOps opsC{};
+    opsC.ForceSlot[fSeitLoaded] = 0;
+    SolveCycleTelemetry telC{};
+    RunSolveAndDispatch(g_testCtx, 240, 64, opsC, telC);
+    const bool partC = (opsC.AssignedEnemy[fSeitLoaded] == eFresh && telC.SpecialOrders == 1);
+
+    return partA && partB && partC;
+}
+
 } // namespace
 
 UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
@@ -973,7 +1126,8 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T6_DummyWeaponBuildingStaysTier2",  TestReal_DummyWeaponBuildingStaysTier2 },
         { "R_T7_FinishAliveArmedTowerBeforeTier2", TestReal_FinishAliveArmedTowerBeforeTier2Power },
         { "R_T8_CoolingDeductionPreventsPingPong", TestReal_CoolingDeductionPreventsPingPong },
-        { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower }
+        { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower },
+        { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting }
     };
 
     UnitTestSummary sum{};

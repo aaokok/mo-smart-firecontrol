@@ -64,9 +64,12 @@ struct RealUnitDef {
     double      SpeedLeptonsPerFrame = 0.0;
     double      StaticThreatDps = 0.0;
     int32_t     TurnRateROT = 8;
-    int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2)
+    int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2, SEITAAD=1)
     int32_t     ReloadFrames = 0;        // Reload / EmptyReload frames when Ammo > 0
+    int8_t      NoAmmoWeapon = -1;       // Ares NoAmmoWeapon (-1 = none; 0/1 = fallback slot when Ammo <= NoAmmoAmount)
+    int32_t     NoAmmoAmount = 0;        // Ares NoAmmoAmount (default 0)
     uint8_t     Channel = ChannelBits::Direct;
+    uint8_t     SlotChannel[2]{};        // Per-slot ChannelBits (e.g. SEITAAD/CBRIS Control + Direct)
     uint8_t     NavalTargeting = 0u;
     uint8_t     WeaponCount = 0u;
     RealWeaponDef Weapons[2]{};

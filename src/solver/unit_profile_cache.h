@@ -26,6 +26,13 @@ constexpr uint8_t SpeedDown     = 1u << 3;
 constexpr uint8_t MindControl   = 1u << 4;
 } // namespace ControlBits
 
+struct WeaponPayloadInfo {
+    WeaponTypeClass* EvalWeapon = nullptr; // Usually pWpn; promoted to AirburstWeapon when carrier Damage <= 15 & sub-weapon deals real combat damage
+    int32_t SubMunitionMult = 1;           // Conservative single-target hit multiplier (1 for direct; capped for Cluster/Splits airburst)
+    uint8_t ControlMask = ControlBits::None;
+    bool IsPromotedAirburst = false;
+};
+
 struct UnitProfile {
     const TechnoTypeClass* Type = nullptr;
     TechnoTypeClass* SpawnPayloadType = nullptr; // Non-null for carriers like VCARR -> VENTREX
@@ -38,6 +45,7 @@ struct UnitProfile {
     uint8_t ChannelMask = ChannelBits::None;
     uint8_t ControlEffectMask = ControlBits::None;
     uint8_t SlotControlMask[2]{};      // Per-slot ControlBits for Primary(0) / Secondary(1) (e.g. COON Emp vs FirepowerDown)
+    uint8_t SlotChannel[2]{};          // Per-slot ChannelBits for Primary(0) / Secondary(1) (e.g. SEITAAD/CBRIS Control + Direct)
 
     bool IsChargeGattling = false;     // IsGattling && RateDown >= 100
     bool IsGunner = false;             // Dynamic multi-slot IFV/AMC/TENGU (slot 0 static only; live CurrentWeaponNumber in Step 2)
@@ -88,6 +96,13 @@ public:
 
     // Pure read-only inspection of a weapon + Airburst/Shrapnel chain (depth <= 4) returning its ControlBits mask.
     static uint8_t ComputeWeaponControlMask(const WeaponTypeClass* pWpn) noexcept;
+
+    // Single source of truth for carrier->AirburstWeapon payload promotion (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag,
+    // BANE_N GodsbaneMissile -> GodsbaneFrag) and control-bit extraction.
+    static WeaponPayloadInfo ResolveWeaponPayload(const WeaponTypeClass* pWpn) noexcept;
+
+    // Pure per-weapon channel classification (MindControl / Temporal / Control / Direct / None).
+    static uint8_t ClassifyWeaponChannel(const WeaponTypeClass* pWpn, const WeaponPayloadInfo& payload) noexcept;
 
     // Returns true for placeholder warheads (DummyWH / Special / None) used on 0-damage fake primaries (e.g. COYO).
     static bool IsDummyWarhead(const WarheadTypeClass* pWH) noexcept;

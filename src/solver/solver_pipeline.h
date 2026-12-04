@@ -268,23 +268,38 @@ inline void RunSolveAndDispatch(
             continue;
         }
 
-        // Staggered lazy LOS probe on current target to break cliff/wall firing deadlocks
+        // Staggered lazy LOS probe on current target to break cliff/wall firing deadlocks.
+        // Only probe when the predicted active weapon against curIdx is actually obstacle-sensitive
+        // (avoids wasting LOS probes when e.g. COMA uses non-obstacle laser or MAMM shoots air with AA missiles).
         if (curIdx >= 0 && f.NeedsObstacleFallback && f.RearmLeft == 0 && !f.IsMoving && !f.CurTargetLosBlocked &&
             lazyLosChecksThisCycle < solver_cfg::kMaxLazyLosChecksPerCycle &&
             losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
             outTel.EngineProbes < solver_cfg::kMaxEngineProbesPerCycle &&
             ((f.UniqueId & 0xFFu) % 3u) == staggerBucket) {
             const EnemySnap& curE = ctx.Enemies[curIdx];
-            const int curWpnIdx = ops.SelectWeapon(f, curE);
-            const FireError curFe = ops.GetFireError(f, curE, curWpnIdx);
-            ++lazyLosChecksThisCycle;
-            ++losChecksThisCycle;
-            ++outTel.EngineProbes;
-            ++outTel.LosChecks;
-            if (IsFireErrorHardBlocked(curFe)) {
-                f.CurTargetLosBlocked = true;
-                ++outTel.LosBlocked;
-                ctx.RecordLosBlocked(f.UniqueId, f.Coord, curE.UniqueId, curE.Coord, currentFrame);
+            bool curWpnNeedsLos = true;
+            if (f.WeaponCount > 1) {
+                CachedVerses tmpCv{};
+                bool tmpHaveCv = false;
+                const int8_t predCurWi = PredictDualWeaponIndex(f, curE, tmpCv, tmpHaveCv);
+                curWpnNeedsLos = (predCurWi >= 0) && f.Weapons[predCurWi].SubjectToObstacles;
+            } else {
+                curWpnNeedsLos = f.Weapons[0].SubjectToObstacles;
+            }
+            if (curWpnNeedsLos) {
+                const int curWpnIdx = ops.SelectWeapon(f, curE);
+                const FireError curFe = ops.GetFireError(f, curE, curWpnIdx);
+                ++lazyLosChecksThisCycle;
+                ++outTel.EngineProbes;
+                if (curFe != FireError::REARM && curFe != FireError::BUSY) {
+                    ++losChecksThisCycle;
+                    ++outTel.LosChecks;
+                }
+                if (IsFireErrorHardBlocked(curFe)) {
+                    f.CurTargetLosBlocked = true;
+                    ++outTel.LosBlocked;
+                    ctx.RecordLosBlocked(f.UniqueId, f.Coord, curE.UniqueId, curE.Coord, currentFrame);
+                }
             }
         }
 
@@ -363,6 +378,7 @@ inline void RunSolveAndDispatch(
                     const int nativeSlot = ops.SelectWeapon(f, candE);
                     const int8_t actualWi = ResolveNativeWeaponIndex(f, nativeSlot);
                     if (actualWi < 0) {
+                        ++outTel.EngineProbes;
                         continue;
                     }
 
@@ -399,17 +415,19 @@ inline void RunSolveAndDispatch(
 
                     FireError fe = ops.GetFireError(f, candE, nativeSlot);
                     ++outTel.EngineProbes;
-                    if (actualHeavyLos) {
+
+                    // Engine fact (techno.cpp:3069): Can_Fire returns REARM/BUSY BEFORE In_Range & cliff LOS raycast!
+                    // Therefore a REARM/BUSY return performed NO heavy LOS raycast and must NOT consume heavy LOS budget.
+                    // Only charge heavy LOS when GetFireError actually ran the raycast, OR when IsCloseEnough() pierces REARM/BUSY.
+                    const bool rearmShortCircuit = (fe == FireError::REARM || fe == FireError::BUSY);
+                    if (actualHeavyLos && !rearmShortCircuit) {
                         ++losChecksThisCycle;
                         ++outTel.LosChecks;
                         ++unitHeavyLosUsed;
                     }
 
-                    // Engine fact (techno.cpp:3069): Can_Fire returns REARM/BUSY BEFORE In_Range & cliff LOS raycast!
-                    // For obstacle-sensitive weapons in cooldown, pierce REARM/BUSY with native IsCloseEnough()
-                    // (which invokes In_Range + FindFirstImpenetrableObstacle directly without REARM short-circuit).
                     if (actualHeavyLos &&
-                        (fe == FireError::REARM || fe == FireError::BUSY) &&
+                        rearmShortCircuit &&
                         !f.UsesPassengerWeapon &&
                         losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
                         outTel.EngineProbes < solver_cfg::kMaxEngineProbesPerCycle) {

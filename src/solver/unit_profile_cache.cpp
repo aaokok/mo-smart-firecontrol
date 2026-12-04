@@ -116,6 +116,37 @@ uint8_t InspectWeaponChain(const WeaponTypeClass* pWpn, int depth, UnitProfile* 
     return mask;
 }
 
+WeaponPayloadInfo ResolveWeaponPayloadImpl(const WeaponTypeClass* pWpn, UnitProfile* pProf) noexcept {
+    WeaponPayloadInfo info{};
+    if (!pWpn) {
+        return info;
+    }
+    info.EvalWeapon = const_cast<WeaponTypeClass*>(pWpn);
+    info.SubMunitionMult = 1;
+    info.ControlMask = InspectWeaponChain(pWpn, 0, pProf);
+
+    // Promote carrier->AirburstWeapon when a micro-damage carrier shell (Damage <= 15, e.g. SEITAAD SeitaadMissile,
+    // BANE_N GodsbaneMissile) carries the unit's actual high-damage combat payload inside Projectile->AirburstWeapon.
+    if (pWpn->Damage >= 0 && static_cast<float>(pWpn->Damage) <= kDedicatedControlMaxDmg &&
+        pWpn->Projectile != nullptr && pWpn->Projectile->AirburstWeapon != nullptr) {
+        WeaponTypeClass* pSub = pWpn->Projectile->AirburstWeapon;
+        if (pSub != pWpn && pSub->Warhead != nullptr &&
+            !pSub->Suicide && !pSub->AreaFire && !IsDummyWarheadId(pSub->Warhead->ID) &&
+            static_cast<float>(pSub->Damage) > kDedicatedControlMaxDmg) {
+            const AresWarheadExtInfo subExt = AresInterop::ReadWarheadExt(pSub->Warhead);
+            if (!subExt.Valid || subExt.AffectsEnemies) {
+                info.EvalWeapon = pSub;
+                const int rawCluster = (pWpn->Projectile->Cluster > 1) ? pWpn->Projectile->Cluster : 1;
+                // Cap effective single-target hit multiplier at 2 so splitting/cluster salvos (e.g. Cluster=12)
+                // value accurate armor counters without falsely marking full-HP targets AlreadyLethal in one volley.
+                info.SubMunitionMult = std::clamp(rawCluster, 1, 2);
+                info.IsPromotedAirburst = true;
+            }
+        }
+    }
+    return info;
+}
+
 UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
     UnitProfile prof{};
     prof.Type = pType;
@@ -246,6 +277,9 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             prof.HasAnyWeapon = true;
             prof.HasMindControl = true;
             prof.ChannelMask |= ChannelBits::MindControl;
+            if (s < 2) {
+                prof.SlotChannel[s] = ChannelBits::MindControl;
+            }
             if (prof.StaticThreatDPS < 180.0f) {
                 prof.StaticThreatDPS = 180.0f;
             }
@@ -261,6 +295,9 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             prof.HasAnyWeapon = true;
             prof.HasTemporal = true;
             prof.ChannelMask |= ChannelBits::Temporal;
+            if (s < 2) {
+                prof.SlotChannel[s] = ChannelBits::Temporal;
+            }
             if (prof.StaticThreatDPS < 110.0f) {
                 prof.StaticThreatDPS = 110.0f;
             }
@@ -271,10 +308,13 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        // Inspect full weapon -> projectile -> airburst/shrapnel chain for hidden EMP & AttachEffect debuffs
-        const uint8_t slotControlMask = InspectWeaponChain(pWpn, 0, &prof);
+        // Inspect full weapon -> projectile -> airburst/shrapnel chain for both hidden debuffs
+        // AND promoted high-damage AirburstWeapon payloads (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag).
+        const WeaponPayloadInfo payload = ResolveWeaponPayloadImpl(pWpn, &prof);
+        const uint8_t slotControlMask = payload.ControlMask;
         if (s < 2) {
             prof.SlotControlMask[s] = slotControlMask;
+            prof.SlotChannel[s] = UnitProfileCache::ClassifyWeaponChannel(pWpn, payload);
         }
         if (slotControlMask != ControlBits::None) {
             prof.HasAnyWeapon = true;
@@ -292,7 +332,11 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        if (pWpn->Damage == 0) {
+        WeaponTypeClass* pEvalWpn = payload.EvalWeapon ? payload.EvalWeapon : pWpn;
+        WarheadTypeClass* pEvalWH = pEvalWpn->Warhead ? pEvalWpn->Warhead : pWH;
+        const int32_t effBaseDmg = pEvalWpn->Damage * payload.SubMunitionMult;
+
+        if (effBaseDmg == 0) {
             // Non-dummy 0-damage enemy-affecting warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel.
             if (!IsDummyWarheadId(pWH->ID) && !pWpn->AreaFire) {
                 prof.HasAnyWeapon = true;
@@ -308,7 +352,7 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
             continue;
         }
 
-        if (IsDummyWarheadId(pWH->ID)) {
+        if (IsDummyWarheadId(pEvalWH->ID)) {
             continue;
         }
 
@@ -325,25 +369,25 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
         prof.ChannelMask |= ChannelBits::Direct;
 
         const BurstTimingInfo timing = UnitProfileCache::ComputeBurstTiming(pType, pWpn);
-        const float fullVolley = static_cast<float>(pWpn->Damage * timing.Burst);
-        const float singleRelease = timing.IsSpacedBurst ? static_cast<float>(pWpn->Damage) : fullVolley;
+        const float fullVolley = static_cast<float>(effBaseDmg * timing.Burst);
+        const float singleRelease = timing.IsSpacedBurst ? static_cast<float>(effBaseDmg) : fullVolley;
         const float rof = (pWpn->ROF > 1) ? static_cast<float>(pWpn->ROF) : 15.0f;
         const float totalCycle = rof + static_cast<float>(timing.InterShotDelaySum);
         float effThreatDps = fullVolley * (30.0f / totalCycle);
 
         // P0-4a: Account for AOE area-of-effect & lingering radiation in StaticThreatDPS
-        if (pWH->CellSpread >= 0.5f) {
-            const float spreadClamped = std::min(pWH->CellSpread, 2.5f);
+        if (pEvalWH->CellSpread >= 0.5f) {
+            const float spreadClamped = std::min(pEvalWH->CellSpread, 2.5f);
             float aoeMult = 1.0f + spreadClamped * 0.80f;
-            if (pWpn->RadLevel > 0) {
+            if (pWpn->RadLevel > 0 || pEvalWpn->RadLevel > 0) {
                 aoeMult += 0.35f;
             }
             effThreatDps *= aoeMult;
         }
 
         // P0-4b: Discount cheap pure-anti-infantry rifles (Cost <= 250 & weak vs heavy armor)
-        if (unitCost <= 250 && pWH->CellSpread < 0.5f) {
-            const CachedVerses cvHeavy = DamageMatrixCache::Query(pWH, kVanillaHeavyArmor);
+        if (unitCost <= 250 && pEvalWH->CellSpread < 0.5f) {
+            const CachedVerses cvHeavy = DamageMatrixCache::Query(pEvalWH, kVanillaHeavyArmor);
             if (cvHeavy.Valid && cvHeavy.Verses <= 0.35f) {
                 effThreatDps *= 0.45f;
             }
@@ -491,6 +535,47 @@ BurstTimingInfo UnitProfileCache::ComputeBurstTiming(TechnoTypeClass* pType, con
 
 uint8_t UnitProfileCache::ComputeWeaponControlMask(const WeaponTypeClass* pWpn) noexcept {
     return InspectWeaponChain(pWpn, 0, nullptr);
+}
+
+WeaponPayloadInfo UnitProfileCache::ResolveWeaponPayload(const WeaponTypeClass* pWpn) noexcept {
+    return ResolveWeaponPayloadImpl(pWpn, nullptr);
+}
+
+uint8_t UnitProfileCache::ClassifyWeaponChannel(const WeaponTypeClass* pWpn, const WeaponPayloadInfo& payload) noexcept {
+    if (!pWpn || !pWpn->Warhead || pWpn->Suicide || pWpn->AreaFire || pWpn->NeverUse || pWpn->Range <= 0) {
+        return ChannelBits::None;
+    }
+    WarheadTypeClass* pWH = pWpn->Warhead;
+    if (pWH->MindControl) {
+        return ChannelBits::MindControl;
+    }
+    if (pWH->Temporal) {
+        return ChannelBits::Temporal;
+    }
+    if (pWpn->Damage < 0) {
+        return ChannelBits::None;
+    }
+    const AresWarheadExtInfo whExt = AresInterop::ReadWarheadExt(pWH);
+    if (whExt.Valid && !whExt.AffectsEnemies) {
+        return ChannelBits::None;
+    }
+
+    const WeaponTypeClass* pEval = payload.EvalWeapon ? payload.EvalWeapon : pWpn;
+    const WarheadTypeClass* pEvalWH = pEval->Warhead ? pEval->Warhead : pWH;
+    const float effShotDmg = (pEval->Damage > 0)
+        ? static_cast<float>(pEval->Damage * std::max(1, payload.SubMunitionMult))
+        : 0.0f;
+
+    if (payload.ControlMask != ControlBits::None && effShotDmg <= kDedicatedControlMaxDmg) {
+        return ChannelBits::Control;
+    }
+    if (effShotDmg <= 0.0f) {
+        return IsDummyWarheadId(pWH->ID) ? ChannelBits::None : ChannelBits::Control;
+    }
+    if (IsDummyWarheadId(pEvalWH->ID)) {
+        return ChannelBits::None;
+    }
+    return ChannelBits::Direct;
 }
 
 bool UnitProfileCache::IsDummyWarhead(const WarheadTypeClass* pWH) noexcept {
