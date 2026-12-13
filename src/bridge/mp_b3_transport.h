@@ -1,6 +1,7 @@
 #pragma once
 
 #include "control/fire_control_state.h"
+#include "bridge/session_policy.h"
 
 #include <cstdint>
 
@@ -50,11 +51,12 @@ struct MpB3Stats {
 //   exact same AssignTargetSilent / CeaseFireSilent on every peer (players + observers).
 class MpB3Transport {
 public:
-    static constexpr uint8_t kProtocolVersion     = 1u;
+    static constexpr uint8_t kProtocolVersion     = LanAdmission::Version;
     static constexpr uint8_t kTagPing             = 0xF1u;
     static constexpr uint8_t kTagSilentRetarget   = 0xF2u;
     static constexpr uint8_t kTagSilentCeaseFire  = 0xF3u;
     static constexpr uint8_t kTagModeStatus       = 0xF4u;
+    static constexpr uint8_t kTagCapability       = 0xF5u;
 
     static constexpr int kMaxRetargetPerFrame     = 16;
     static constexpr int kMaxTotalPacketsPerFrame = 20; // Extra +4 priority reserve for emergency CeaseFire
@@ -65,6 +67,9 @@ public:
     static void ResetMatch() noexcept;
 
     // Session & frame guards shared by Hook A / Hook C / Hook D / Solver:
+    static SessionScope Scope() noexcept;
+    static SessionAccess Access() noexcept;
+    static bool CanSubmitOrders() noexcept;
     static bool IsReplayPlayback() noexcept;
     static bool IsLocalSpectatorOrDefeated() noexcept;
     static bool IsCombatSendFrame(int currentFrame) noexcept;

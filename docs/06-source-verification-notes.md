@@ -158,7 +158,7 @@
 1. **`Syringe 0.7.3.0 mo` 兼容性核实**（已检查本机 `d:\心灵终结\Syringe.exe` 与 `Resources\ClientDefinitions.ini`）：
    - 扫描目录内 `*.dll`，优先解析 PE 节 `.syhks00`（无则回退 `<dll>.inj`），并调用导出的 `SyringeHandshake(SyringeHandshakeInfo*)`（返回 `S_OK` 放行，否则打印 `DLL load was prevented`）。
    - `ClientDefinitions.ini` 的 `ForbiddenFiles` 仅列 `rulesmo.ini,artmo.ini,soundmo.ini,aimo.ini`，无内置 DLL 黑名单。
-   - **合规硬保护**：在插件 `Hook A` 入口强校验 `SessionClass::Instance.GameMode`（仅允许 `GameMode::Campaign`、`GameMode::Skirmish` 及显式开启实验开关的 `GameMode::LAN`；一旦检测到 `GameMode::Internet` 或 `HouseClass::IsCurrentPlayerObserver()` 立即完全静默并清零状态）。
+   - **会话策略**　Hook A、Hook E 和派发器共同落实 [B3 v2 准入规则](mp-b3-reference/01-b3-protocol-and-architecture.md)。Internet 始终静默。实验 LAN 初始观战端仅可发送一次兼容确认。观战、战败与录像均不运行本机求解，录像不发包。
 2. **MSVC x86 C++20 编译基线（对照无 Phobos 依赖的 `references/yrpp-spawner/Spawner.props`）**：
    - 平台严格 **Win32 (`x86`)**，语言标准 `/std:c++20`，字符集 **NotSet（ANSI/MBCS）**。
    - 必须定义 `SYR_VER=2;HAS_EXCEPTIONS=0;NOMINMAX;_CRT_SECURE_NO_WARNINGS`，并配合 `YRpp/Syringe.h` 的 `DEFINE_HOOK`（内置 `_YR_LINKER_FORCE_INCLUDE`，确保 `/OPT:REF` 不裁掉 `.syhks00` 节）。

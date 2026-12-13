@@ -25,6 +25,6 @@ ArenaResult RunRealArenaScenario(
     uint32_t seed = 1337u,
     int controlledTeam = 0) noexcept;
 
-void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept;
+bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept;
 
 } // namespace sfc::sim

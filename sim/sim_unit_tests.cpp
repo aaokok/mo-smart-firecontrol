@@ -5,6 +5,7 @@
 #include "sim_unit_db.h"
 
 #include "control/fire_control_state.h"
+#include "bridge/session_policy.h"
 #include "solver/damage_matrix_cache.h"
 #include "solver/solver_context.h"
 #include "solver/solver_pipeline.h"
@@ -501,6 +502,231 @@ bool Test9_StaggerSeedCoversAllBucketsUnderSendRate3() noexcept {
     return retargeted[0] && retargeted[1] && retargeted[2];
 }
 
+enum class TestGameMode { Campaign, Skirmish, LAN, Internet, Unknown };
+
+bool TestSessionScope() noexcept {
+    using M = TestGameMode;
+    using S = SessionScope;
+    for (auto mode : { M::Internet, M::Unknown, M::LAN }) {
+        for (bool optIn : { false, true }) {
+            for (int count : { 0, 1, 2, 8, 9 }) {
+                const bool allowed = mode == M::LAN && optIn && count >= 2 && count <= 8;
+                const auto scope = ClassifySession(mode, optIn, count);
+                if (scope != (allowed ? S::ExperimentalLan : S::Silent)) return false;
+            }
+        }
+    }
+    for (auto mode : { M::Campaign, M::Skirmish }) {
+        const auto scope = ClassifySession(mode, false, 0);
+        const auto player = EvaluateAccess(scope, {}, 0, false, false, false);
+        if (!player.LocalControl || player.Transmit || player.Announce || player.Execute ||
+            EvaluateAccess(scope, {}, 0, true, false, false).LocalControl ||
+            EvaluateAccess(scope, {}, 0, false, true, false).LocalControl ||
+            EvaluateAccess(scope, {}, 0, false, false, true).LocalControl ||
+            EvaluateAccess(scope, {}, -1, false, false, false).LocalControl) return false;
+    }
+    return true;
+}
+
+bool TestLanQuorum() noexcept {
+    constexpr auto scope = SessionScope::ExperimentalLan;
+    LanRoster roster;
+    if (!roster.Add(0, false) || !roster.Add(5, false) || !roster.Add(23, true) ||
+        roster.Add(5, false) || roster.Add(-1, false) || roster.Add(24, true)) return false;
+    LanAdmission lan;
+    lan.Observe(roster, 2, 3, 100, 200, 300);
+    lan.Observe(roster, 3, 3, 100, 200, 0);
+    if (lan.Roster.Members || lan.Ready()) return false;
+    lan.Observe(roster, 3, 3, 100, 200, 300);
+    if (lan.RecordMode(0, lan.Version, 2) || lan.CanOrder(0)) return false;
+    auto legacy = lan;
+    if (legacy.RecordMode(0, 1, 2) || !legacy.Blocked) return false;
+    const auto obs = EvaluateAccess(scope, lan, 23, false, true, false);
+    if (!obs.Announce || obs.Transmit || obs.LocalControl || obs.Execute ||
+        EvaluateAccess(scope, lan, 23, true, true, false).Announce) return false;
+    // Debug Off and Auto have identical membership requirements. Neither a
+    // duplicate nor a local queue success can stand in for a missing observer.
+    for (int i : { 5, 0, 5 }) {
+        lan.Confirm(i, lan.Version, lan.Fingerprint, lan.Rules);
+        const auto a = EvaluateAccess(scope, lan, 0, false, false, false);
+        if (a.Transmit || a.LocalControl || a.Execute || lan.CanIssue(0)) return false;
+    }
+    lan.Confirm(23, lan.Version, lan.Fingerprint, lan.Rules);
+    if (lan.CanOrder(0) || lan.RecordMode(23, lan.Version, 2) ||
+        lan.RecordMode(0, lan.Version, 3) || !lan.RecordMode(0, lan.Version, 2) ||
+        !lan.CanOrder(0) || lan.CanOrder(5) || !lan.RecordMode(0, lan.Version, 0) ||
+        lan.CanOrder(0)) return false;
+    const auto player = EvaluateAccess(scope, lan, 0, false, false, false);
+    if (!player.LocalControl || !player.Transmit || !player.Execute || player.Announce ||
+        !lan.CanIssue(5) || lan.CanIssue(23) || lan.CanIssue(1)) return false;
+    for (auto a : { EvaluateAccess(scope, lan, 23, false, true, false),
+                    EvaluateAccess(scope, lan, 5, false, false, true),
+                    EvaluateAccess(scope, lan, -1, true, false, false) }) {
+        if (!a.Execute || a.LocalControl || a.Transmit || a.Announce) return false;
+    }
+    const auto silent = EvaluateAccess(SessionScope::Silent, lan, 0, false, false, false);
+    if (silent.Execute || silent.LocalControl || silent.Transmit || silent.Announce) return false;
+    for (int reason = 0; reason < 6; ++reason) {
+        auto bad = lan;
+        switch (reason) {
+        case 0: bad.Confirm(5, 1, lan.Fingerprint, lan.Rules); break;
+        case 1: bad.Confirm(5, lan.Version, lan.Fingerprint + 1, lan.Rules); break;
+        case 2: bad.Confirm(5, lan.Version, lan.Fingerprint, lan.Rules + 1); break;
+        case 3: bad.Confirm(7, lan.Version, lan.Fingerprint, lan.Rules); break;
+        case 4: bad.Observe(roster, 2, 3, 100, 200, 300); break;
+        case 5: bad.Observe(roster, 3, 3, 100, 201, 300); break;
+        }
+        bad.Observe(roster, 3, 3, 100, 200, 300);
+        bad.Confirm(5, lan.Version, lan.Fingerprint, lan.Rules);
+        const auto denied = EvaluateAccess(scope, bad, 0, false, false, false);
+        if (!bad.Blocked || denied.Execute || denied.Transmit || denied.Announce || denied.LocalControl)
+            return false;
+    }
+    return true;
+}
+
+bool TestSyncedOrderAdmission() noexcept {
+    // Separate copies for two players, an observer and a recording. Deliberately
+    // vary local roles while replaying the same ordered stream on all four.
+    LanAdmission copies[4]{};
+    LanRoster roster;
+    roster.Add(1, false);
+    roster.Add(2, false);
+    roster.Add(3, true);
+    for (auto& peer : copies) peer.Observe(roster, 3, 3, 100, 200, 300);
+    for (int sender : {3, 1, 2}) {
+        for (auto& peer : copies) {
+            peer.Confirm(sender, LanAdmission::Version, copies[sender - 1].Fingerprint, 300);
+            if (peer.CanOrder(1) || peer.Ready() != (sender == 2)) return false;
+        }
+    }
+    for (int i = 0; i < 4; ++i) {
+        auto& peer = copies[i];
+        const auto access = EvaluateAccess(SessionScope::ExperimentalLan, peer, i + 1, i == 3, i == 2, false);
+        if (!access.Execute || access.Announce || access.Transmit != (i < 2)) return false;
+        if (!peer.RecordMode(1, peer.Version, 2) || !peer.RecordMode(2, peer.Version, 0)) return false;
+        if (!peer.CanOrder(1) || peer.CanOrder(2) || peer.CanOrder(3)) return false;
+        if (!peer.RecordMode(1, peer.Version, 0) || peer.CanOrder(1)) return false;
+        peer = LanAdmission{}; // match reset
+        if (peer.Ready() || peer.CanOrder(1) || peer.Confirmed) return false;
+    }
+    return true;
+}
+
+struct BudgetOps : MockEngineOps {
+    uint32_t FinalUid = 0;
+    FireError Response = FireError::OK;
+    int Calls = 0, RangeChecks = 0, Assignments = 0;
+    bool VerifySpecialGate(const FriendSnap& f, const EnemySnap&) noexcept {
+        ++Calls;
+        return f.UniqueId >= FinalUid;
+    }
+    int SelectWeapon(const FriendSnap& f, const EnemySnap&) noexcept {
+        ++Calls;
+        return f.UniqueId < FinalUid ? -1 : 0;
+    }
+    FireError GetFireError(const FriendSnap&, const EnemySnap&, int) noexcept {
+        ++Calls;
+        return Response;
+    }
+    bool IsCloseEnough(const FriendSnap&, const EnemySnap&, int) noexcept {
+        ++Calls;
+        ++RangeChecks;
+        return true;
+    }
+    bool AssignTarget(const FriendSnap&, const EnemySnap&, int, int8_t) noexcept {
+        ++Assignments;
+        return true;
+    }
+};
+
+bool TestProbeBoundary() noexcept {
+    for (auto response : { FireError::REARM, FireError::BUSY, FireError::OK }) {
+        const bool special = response == FireError::OK;
+        for (int prefix : { 60, 61, 62, 63, 64 }) {
+            ResetTestEnv();
+            auto& ctx = g_testCtx;
+            AddEnemy(kUnitPanther, 101, 1500, 1000);
+            for (int i = 0; i <= prefix; ++i) {
+                auto& f = ctx.Friends[AddFriend(special ? kUnitCryo : kUnitPanther, 200u + i, 1000, 1000)];
+                f.Weapons[0].SubjectToObstacles = f.NeedsObstacleFallback = !special;
+            }
+            RunEnemySemanticPreprocess(ctx);
+            SortFriendShooters(ctx);
+            const double hp = ctx.Enemies[0].AllocHp;
+            BudgetOps ops{};
+            ops.FinalUid = 200u + prefix;
+            ops.Response = response;
+            SolveCycleTelemetry tel{};
+            RunSolveAndDispatch(ctx, 100, 20, ops, tel);
+            // Invalid slots / failed gates cost one each. Both last paths require three probes.
+            const bool fits = prefix + 3 <= 64;
+            if (ops.Calls != std::min(prefix + 3, 64) || tel.EngineProbes != ops.Calls ||
+                tel.BudgetHit == fits || ops.Assignments != int(fits) || tel.Retargets != int(fits) ||
+                ops.RangeChecks != int(fits && !special) || tel.LosChecks != unsigned(ops.RangeChecks) ||
+                FireControlState::IsInAutoRetargetCooldown(ops.FinalUid, 100) != fits) return false;
+            if (!fits && (ctx.Enemies[0].PendingControlMask || ctx.Enemies[0].AllocHp != hp ||
+                          tel.LosBlocked || tel.CeaseFires)) return false;
+        }
+    }
+    return true;
+}
+
+bool TestHeavyLosBoundary() noexcept {
+    for (int count : { 31, 32, 33 }) {
+        ResetTestEnv();
+        AddEnemy(kUnitPanther, 101, 1500, 1000, 100000);
+        for (int i = 0; i < count; ++i) {
+            auto& f = g_testCtx.Friends[AddFriend(kUnitPanther, 200u + i, 1000, 1000)];
+            f.NeedsObstacleFallback = f.Weapons[0].SubjectToObstacles = true;
+        }
+        RunEnemySemanticPreprocess(g_testCtx);
+        SortFriendShooters(g_testCtx);
+        BudgetOps ops{};
+        SolveCycleTelemetry tel{};
+        RunSolveAndDispatch(g_testCtx, 100, 64, ops, tel);
+        const int accepted = std::min(count, 32);
+        if (tel.LosChecks != unsigned(accepted) || ops.Calls != 2 * accepted ||
+            tel.Retargets != accepted || tel.BudgetHit != (count > 32)) return false;
+    }
+    return NeedsRangeRecheck(FireError::REARM) && NeedsRangeRecheck(FireError::BUSY) &&
+        !NeedsRangeRecheck(FireError::OK) && !HasCaptureSlot(false, 1, 1) &&
+        HasCaptureSlot(false, 0, 1) && HasCaptureSlot(true, 3, 1);
+}
+
+bool TestLosCollision() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    const CoordStruct xy{1000, 1000, 0};
+    for (uint32_t uid : {1000u, 1001u, 1002u}) AddEnemy(kUnitPanther, uid, xy.X, xy.Y);
+    ctx.RecordLosBlocked(1, xy, 1000, xy, 0);
+    ctx.RecordLosBlocked(611, xy, 1001, xy, 50);
+    ctx.RecordLosBlocked(611, xy, 1002, xy, 80);
+    int16_t idx[2]{};
+    ctx.ResolveLosBlockedForShooter(611, xy, 81, idx);
+    int copies = 0;
+    for (const auto& entry : ctx.LosMemo) copies += entry.ShooterUid == 611;
+    return ctx.HashUid(1) == ctx.HashUid(611) && copies == 1 &&
+        ((idx[0] == 1 && idx[1] == 2) || (idx[0] == 2 && idx[1] == 1));
+}
+
+bool TestWarpReservation() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    AddEnemy(kUnitPanther, 101, 1500, 1000);
+    AddFriend(kUnitCleg, 200, 1000, 1000);
+    RunEnemySemanticPreprocess(ctx);
+    SortFriendShooters(ctx);
+    MockEngineOps ops{ nullptr, &ctx };
+    SolveCycleTelemetry tel{};
+    RunSolveAndDispatch(ctx, 100, 20, ops, tel);
+    auto& target = ctx.Enemies[0];
+    if (tel.Retargets != 1 || !target.PendingWarp || target.IsBeingWarped) return false;
+    target.IsBeingWarped = true;
+    RunEnemySemanticPreprocess(ctx);
+    return !target.PendingWarp && target.IsBeingWarped;
+}
+
 } // namespace
 
 UnitTestSummary RunOfflineUnitTests() noexcept {
@@ -517,7 +743,14 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T6_MindControlOverload&Split (A5)", Test6_MindControlSafetyAndAntiCollision },
         { "T7_CliffTwoSlotLosMemo (B1)",       Test7_CliffTwoSlotLosMemo },
         { "T8_RearmNoDoubleLosBudget",         Test8_RearmDoesNotDoubleChargeLosBudget },
-        { "T9_StaggerSeedUnderSendRate3",      Test9_StaggerSeedCoversAllBucketsUnderSendRate3 }
+        { "T9_StaggerSeedUnderSendRate3",      Test9_StaggerSeedCoversAllBucketsUnderSendRate3 },
+        { "T10_SessionScope",                  TestSessionScope },
+        { "T11_LanQuorumPlayersObserverReplay", TestLanQuorum },
+        { "T12_NativeProbeBudgetBoundary",     TestProbeBoundary },
+        { "T13_HeavyLosBudgetBoundary",         TestHeavyLosBoundary },
+        { "T14_LosMemoExpiredCollision",        TestLosCollision },
+        { "T15_WarpInputVsReservation",         TestWarpReservation },
+        { "T16_SyncedOrderAdmission",           TestSyncedOrderAdmission }
     };
 
     UnitTestSummary sum{};

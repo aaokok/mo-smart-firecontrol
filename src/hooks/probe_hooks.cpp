@@ -68,19 +68,7 @@ struct ProbeState {
 ProbeState g_state{};
 
 bool IsAllowedSession() noexcept {
-    // Never run local solver/hotkeys during replay playback (Hook E still replays recorded B3 packets).
-    if (MpB3Transport::IsReplayPlayback()) {
-        return false;
-    }
-    // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
-    // Observers and defeated players never run local solver/hotkeys (they still execute Hook E in lockstep).
-    if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
-        return false;
-    }
-    if (MpB3Transport::IsLocalSpectatorOrDefeated()) {
-        return false;
-    }
-    return true;
+    return MpB3Transport::Access().LocalControl;
 }
 
 void SyncConfigStateOnce() noexcept {
@@ -96,6 +84,7 @@ void ResetMatchState(const char* reason) {
     FireControlSolver::LogMatchPerfSummary(reason);
     SyncConfigStateOnce();
     g_state.SelfTestDoneThisMatch = false;
+    g_state.PrevF7Down = g_state.PrevF8Down = g_state.PrevF9Down = false;
     g_state.LastSampleFrame = -999;
     g_state.TechnoCount = 0;
     g_state.SelectedCount = 0;
@@ -107,6 +96,7 @@ void ResetMatchState(const char* reason) {
     std::snprintf(g_state.LastHumanCmdText, sizeof(g_state.LastHumanCmdText), "None");
 
     FireControlState::ResetMatch();
+    FireControlState::SetMode(FireControlMode::Off);
     FireControlSolver::ResetMatch();
     MpB3Transport::ResetMatch();
 
@@ -161,7 +151,6 @@ void MeasureBulletScan() {
 
 void DumpDetailedProbeSnapshot(const char* trigger) {
     if (!IsAllowedSession()) {
-        Logger::Log("[PROBE] Dump skipped (not in allowed single-player session).");
         return;
     }
 
@@ -744,10 +733,14 @@ DEFINE_HOOK(0x004C6CB0, SFC_HookE_EventClass_Execute, 0x6) {
 
 // Hook A: Main_Loop immediately after Logic.AI() and before Queue_AI (0x0055DE3A, sz=0x6)
 DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
+    const auto scope = sfc::MpB3Transport::Scope();
+    if (scope == sfc::SessionScope::Silent) return 0;
     sfc::SyncConfigStateOnce();
     const int frame = Unsorted::CurrentFrame;
-    sfc::MpB3Transport::BeginFrame(frame);
-    sfc::MpB3Transport::OnMainLoopTick(sfc::g_state.HudEnabled, sfc::g_state.HudCompact);
+    if (scope == sfc::SessionScope::ExperimentalLan) {
+        sfc::MpB3Transport::BeginFrame(frame);
+        sfc::MpB3Transport::OnMainLoopTick(sfc::g_state.HudEnabled, sfc::g_state.HudCompact);
+    }
 
     if (!sfc::IsAllowedSession()) {
         return 0;
@@ -760,7 +753,7 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
 
 #if SFC_AUTO_EDITION
         // Auto Clean Edition: always start directly in AllUnits with zero top-left HUD / popup banners.
-        // In MP, defer the initial ModeStatus broadcast and combat TX until Frame >= 1 (first send frame).
+        // The LAN quorum must already have been confirmed in the event stream.
         sfc::g_state.HudEnabled = true;
         sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
         if (SessionClass::IsMultiplayer()) {
@@ -770,6 +763,7 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
         if (SessionClass::IsMultiplayer()) {
             // Multiplayer matches always start Off (explicit opt-in via F8 for fair ON vs OFF / BOTH ON testing).
             sfc::FireControlState::SetMode(sfc::FireControlMode::Off);
+            sfc::MpB3Transport::RequestModeStatusBroadcast(sfc::FireControlMode::Off);
             wchar_t initMsg[180]{};
             std::swprintf(initMsg, 180,
                 L"[智能火控 B3联机] 已就绪 (默认关闭) | F8:开关/切模式  F7:显隐HUD (Shift+F7:详细)  Shift+F12:同步检测");
@@ -841,21 +835,16 @@ DEFINE_HOOK(0x0055DE3A, SFC_HookA_MainLoop_PreQueueAI, 0x6) {
 
 // Hook D: GScreenClass_DrawText (0x004F4583, sz=0x6)
 DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
-    if (!sfc::g_state.HudEnabled) {
+    const auto scope = sfc::MpB3Transport::Scope();
+    if (!sfc::g_state.HudEnabled || scope == sfc::SessionScope::Silent ||
+        (scope == sfc::SessionScope::SinglePlayer && !sfc::IsAllowedSession())) {
         return 0;
     }
 #if SFC_AUTO_EDITION
     // Auto Clean Edition: zero top-left telemetry; only a subtle bottom-left reminder above MO's bottom toolbar.
     const bool isMp = SessionClass::IsMultiplayer();
-    const bool isSp = SessionClass::IsSingleplayer();
-    if (!isMp && !isSp) {
-        return 0;
-    }
     const bool isReplay = sfc::MpB3Transport::IsReplayPlayback();
     const bool isObs = isReplay || (isMp && sfc::MpB3Transport::IsLocalSpectatorOrDefeated());
-    if (!isObs && !sfc::IsAllowedSession()) {
-        return 0;
-    }
     DSurface* pSurface = DSurface::Composite;
     if (!pSurface) {
         return 0;
@@ -867,20 +856,23 @@ DEFINE_HOOK(0x004F4583, SFC_HookD_GScreen_DrawText, 0x6) {
 
     COLORREF col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 155));
     const wchar_t* text = L"智能火控: 全军自动";
-    if (isReplay) {
+    if (isMp && !sfc::MpB3Transport::Access().Execute) {
+        col = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 180, 110));
+        text = sfc::MpB3Transport::IsProtocolBlocked() ? L"智能火控: LAN 不兼容，已停用" : L"智能火控: 等待 LAN 全员确认";
+    } else if (isReplay) {
         col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
         text = L"智能火控: 录像同步";
     } else if (isObs) {
         col = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 225, 255));
         text = L"智能火控: 观战同步";
-    } else if (isMp && sfc::MpB3Transport::IsProtocolBlocked()) {
-        col = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 110, 110));
-        text = L"智能火控: 协议不兼容";
     } else {
         const auto mode = sfc::FireControlState::GetMode();
         if (mode == sfc::FireControlMode::Off) {
             col = static_cast<COLORREF>(Drawing::RGB_To_Int(175, 175, 175));
             text = L"智能火控: 已关闭";
+        } else if (isMp && !sfc::MpB3Transport::CanSubmitOrders()) {
+            col = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 180, 110));
+            text = L"智能火控: 等待模式同步";
         } else if (mode == sfc::FireControlMode::SelectedOnly) {
             col = static_cast<COLORREF>(Drawing::RGB_To_Int(120, 230, 255));
             text = L"智能火控: 仅选中";

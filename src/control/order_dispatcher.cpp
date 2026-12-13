@@ -13,6 +13,11 @@
 namespace sfc {
 namespace {
 
+bool CanWriteWorld() noexcept {
+    const auto access = MpB3Transport::Access();
+    return SessionClass::IsSingleplayer() ? access.LocalControl : access.Execute;
+}
+
 // Do NOT extend TargetingTimer while an AttackMove unit is still marching (!HaveAttackMoveTarget).
 // TechnoClass::AI only calls FootClass::UpdateAttackMove() when TargetingTimer == 0 to transition
 // from marching into stationary Attack engagement; resetting it every 4 frames starves UpdateAttackMove().
@@ -30,6 +35,7 @@ bool OrderDispatcher::AssignTargetSilent(
     AbstractClass* pTarget,
     bool isMoving,
     bool isSpecialChannel) noexcept {
+    if (!MpB3Transport::Access().LocalControl) return false;
     if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo ||
         pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
@@ -50,6 +56,7 @@ bool OrderDispatcher::AssignTargetSilent(
 bool OrderDispatcher::CeaseFireSilent(
     TechnoClass* pUnit,
     CeaseFireReason reason) noexcept {
+    if (!MpB3Transport::Access().LocalControl) return false;
     if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo ||
         pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
@@ -65,6 +72,7 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
     AbstractClass* pTarget,
     bool isMoving,
     bool countLocalStats) noexcept {
+    if (!CanWriteWorld()) return false;
     if (!pUnit || !pTarget || !pUnit->IsAlive || pUnit->InLimbo ||
         pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
@@ -120,6 +128,7 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
 bool OrderDispatcher::ExecuteCeaseFireSilentDirect(
     TechnoClass* pUnit,
     bool countLocalStats) noexcept {
+    if (!CanWriteWorld()) return false;
     if (!pUnit || !pUnit->IsAlive || pUnit->InLimbo ||
         pUnit->SpawnManager != nullptr || pUnit->SpawnOwner != nullptr) {
         return false;
@@ -165,6 +174,7 @@ bool OrderDispatcher::DispatchMegaMissionAttack(
     TechnoClass* pUnit,
     AbstractClass* pTarget,
     int& ordersThisFrame) noexcept {
+    if (!SessionClass::IsSingleplayer() || !MpB3Transport::Access().LocalControl) return false;
     if (!pUnit || !pTarget || !pUnit->Owner) {
         return false;
     }
@@ -194,6 +204,7 @@ bool OrderDispatcher::DispatchMegaMissionAttack(
 bool OrderDispatcher::DispatchStopEvent(
     TechnoClass* pUnit,
     int& ordersThisFrame) noexcept {
+    if (!SessionClass::IsSingleplayer() || !MpB3Transport::Access().LocalControl) return false;
     if (!pUnit || !pUnit->Owner) {
         return false;
     }

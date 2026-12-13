@@ -990,7 +990,7 @@ ArenaResult RunArenaScenario(int scenarioIdx, BluePolicy policy, uint32_t seed) 
     return res;
 }
 
-void RunAllArenaComparisons(const char* filterName, uint32_t seed) noexcept {
+bool RunAllArenaComparisons(const char* filterName, uint32_t seed) noexcept {
     std::printf("====================================================================\n");
     std::printf(" [LEVEL 2] 30 FPS Offline Combat Arena (Vanilla vs SmartFire V2)\n");
     std::printf("====================================================================\n");
@@ -1071,6 +1071,7 @@ void RunAllArenaComparisons(const char* filterName, uint32_t seed) noexcept {
                     avgOkBase, avgOkV2, avgOkV2 - avgOkBase);
         std::printf("====================================================================\n");
     }
+    return scenariosRun > 0;
 }
 
 } // namespace sfc::sim

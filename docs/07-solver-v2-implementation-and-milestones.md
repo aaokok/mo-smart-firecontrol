@@ -11,7 +11,7 @@
 | 模块 | 职责与核心约束 |
 | :--- | :--- |
 | `solver_context.h` | 超参数、POD 快照结构与静态工作区（`64×64` 空间网格、32 级高地射程 LUT、每射手 2 槽 LOS 记忆表） |
-| `damage_matrix_cache.*` | `192 KB` 开放寻址 L2 静态缓存，直读 Ares 3.0 `WarheadTypeExt` 249 护甲 `Verses` 与 `PassiveAcquire`（零浮点截断） |
+| `damage_matrix_cache.*` | `192 KB` 开放寻址 L2 静态缓存，直读 Ares 3.0 `WarheadTypeExt` 249 护甲 `Verses` 与 `PassiveAcquire`（倍率按 float 缓存） |
 | `unit_profile_cache.*` | 兵种静态画像缓存：武器链递归扫描（深度 ≤ 4 识别隐藏 EMP / AttachEffect 破甲 / 负火力 / 减速）、微伤 `Airburst`/`Splits` 载弹载荷晋升（`ResolveWeaponPayload`）、逐槽通道分类（`SlotChannel[2]`）与蓄力盖特林识别 |
 | `spatial_grid.*` | `8 KB` L1 静态链表 `64×64` 空间网格（覆盖最大 `512×512` 地图） |
 | `cease_fire_guard.*` | 1 帧极速停火守卫：负火力反治疗熔断、铁幕 / 99× 冻结壳停火、无限心控过载红线、敞篷载具乘客全链路保护 |
@@ -38,12 +38,29 @@
 
 ---
 
-## 三、当前构建与离线验证基线
+## 三、当前构建与离线验证基线（2026-12-13）
 
 - **产物与 Hook 校验**：`cmd /c scripts\build_x86.bat` 零警告产出 `Debug` 与 `Auto` 双版本 x86 DLL，9 个 `.syhks00` Hook 全部通过四方冲突校验（`Ares.dll` / `Ares.dll.inj` / `cncnet5.dll` / `cncnet5mo.dll`，3,032 区间零重叠）。
 - **离线确定性回归（`sfc_sim.exe`）**：
-  - Level 1 求解管线单元测试：**9/9 PASS**（含 `T8` REARM LOS 预算、`T9` `FrameSendRate=3` 单调分桶）；
+  - Level 1 合成回归 **16/16**，覆盖会话矩阵、缺端与错版、模式事件顺序、预算边界、LOS 碰撞和时空预留。另有 25 项 CLI 检查。
   - Level 1B 真实 MO 3.3.6 规则测试：**10/10 PASS**（含 `R_T10` `SEITAAD`/`CBRIS`/`BANE_N` 混合通道与母弹标志保持）+ `R_T6` 决策快照回环校验 **PASS**；
-  - Level 2 真实规则 30 FPS 对称竞技场（`R1`~`R7`，70 局交换阵营对照）：胜率 `91.4%`（`64/70`，`R7_NoAmmo_Hybrid_Real` `10/10`），平均友军误伤 `-91.9%`。
+  - Level 2 默认备份规则与 64 次改靶上限下，R1～R7 各 5 个种子换侧，V2 胜 64/70，平均友伤下降 88.4%。基线为离线最近目标策略。R4 自爆车豁免后缺少默认 AI，结果仅供同条件回归。
+
+## 四、预算和快照回放
+
+Step 4 每轮最多 64 次 `EngineOps` 查询。选槽、特殊通道门禁、开火检查、距离复核各算一次，当前目标的分桶检查也计入。重型 LOS 上限 32，其中当前目标最多 12。预算不足时不提交未验证的新目标，不写新目标预留或虚假障碍，仍可保留合法旧目标或执行独立停火保护。此预算不包括快照构建和接收端检查。
+
+F9 v2 标明试算、当前与试算模式、求解序号、改靶上限（单机 20，LAN 16）及两组 32 项高差表。模式关闭时仍试算全军。试算不会发令，默认模拟派发成功，无法代表实际队列、延迟或接收结果。时空预留 `PendingWarp` 与采样输入分离。记录表容量不足会标记截断并使导出报错。v1 仍可读，其原有 8 项表及未记录的信息无法补回。
+
+在仓库根目录运行，最后两条中的 `sample.json` 和 `rulesmo.ini` 代表实际输入路径。
+
+```powershell
+.\scripts\run_sim.bat --tests-only --strict
+python tools\check_sim_regressions.py
+.\build\x86-release\sfc_sim.exe --strict --synthetic --replay sample.json --explain all
+.\build\x86-release\sfc_sim.exe --strict --rules rulesmo.ini --replay sample.json
+```
+
+`--synthetic --replay` 使用快照自带倍率。严格回放要求动作非空、零差异、零未记录的探测回退。启用外部规则时还要求至少有一条比对、没有缺项且倍率误差小于 0.015、PassiveAcquire 相同。可去掉 `--strict` 探索差异。显式指定的规则载入失败、找不到场景、索引越界或截断快照始终返回非零。解释按当轮实际分配顺序展示原生复核前的候选，再列出已有原生查询记录。
 
 当前仍待推进的联机协议与离线工具改进项统一追踪于 [08-active-review-backlog.md](08-active-review-backlog.md)。

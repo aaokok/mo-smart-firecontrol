@@ -17,11 +17,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID /*lpReserved*/) {
         DisableThreadLibraryCalls(hModule);
         sfc::Config::Init(hModule);
         const auto& cfg = sfc::Config::Get();
-#if SFC_AUTO_EDITION
-        sfc::FireControlState::SetMode(sfc::FireControlMode::AllUnits);
-#else
-        sfc::FireControlState::SetMode(cfg.DefaultMode);
-#endif
+        // Hook A activates the edition's mode after the session is admitted.
+        sfc::FireControlState::SetMode(sfc::FireControlMode::Off);
         sfc::Logger::Init(sfc::Config::LogPath(), cfg.LogEnabled, cfg.LogMaxSizeKB);
         sfc::Logger::Log(
             "[DLL] DLL_PROCESS_ATTACH Edition=%s hModule=%p | INI Mode=%d RemMode=%d Hud=%d Compact=%d LogMaxKB=%u HumanLog=%d",

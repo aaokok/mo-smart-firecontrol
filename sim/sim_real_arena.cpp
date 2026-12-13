@@ -1204,7 +1204,7 @@ ArenaResult RunRealArenaScenario(
     return res;
 }
 
-void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept {
+bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept {
     const int seedCount = std::max(1, cfg.SeedCount);
     const int sideCount = cfg.SwapSides ? 2 : 1;
 
@@ -1217,7 +1217,8 @@ void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) no
                 "own_rem_cost,opp_rem_cost,net_econ,overkill_pct,ff_dmg,retargets,cease_fires,"
                 "los_checks,los_blocked,los_memo_skips,avg_solve_us\n");
         } else {
-            std::printf("[WARN] Could not open CSV output path '%s'\n", cfg.CsvOutputPath);
+            std::printf("[ERROR] Could not open CSV output path '%s'\n", cfg.CsvOutputPath);
+            return false;
         }
     }
 
@@ -1357,7 +1358,8 @@ void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) no
     }
 
     if (csvFile) {
-        std::fclose(csvFile);
+        const bool ok = !std::ferror(csvFile);
+        if (std::fclose(csvFile) != 0 || !ok) return false;
         std::printf("\n[CSV] Wrote paired arena metrics to '%s'\n", cfg.CsvOutputPath);
     }
 
@@ -1380,6 +1382,7 @@ void RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) no
                     (grandFfBase > 1.0) ? (100.0 * (grandFfV2 - grandFfBase) / grandFfBase) : 0.0);
         std::printf("========================================================================\n");
     }
+    return scenariosRun > 0;
 }
 
 } // namespace sfc::sim

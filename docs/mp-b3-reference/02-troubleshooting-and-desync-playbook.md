@@ -47,7 +47,7 @@ AI=4D34BF39
 | :--- | :--- | :--- |
 | 按 `F10` 游戏画面卡死，鼠标点一下才恢复 | Windows 把 `F10` 当作 `WM_SYSKEYDOWN` 系统菜单激活键 | **永远不要绑定裸 `F10`**；同步自检键已改为 `Shift+F12` |
 | 联机自定义全图测试图一交火就不同步 | 地图使用了单人触发 `Action 16 (Reveal All Map)` | 改用 `SpySat=yes` 全阵营基地开全图（参考 `test2_mp.map`） |
-| 仅一方装了 DLL 联机立刻不同步 | Route B3 需要双方及观战者运行同一份 DLL 才能解析 `0xF2`/`0xF3` 包 | 确保房间内**所有玩家和 OB** 都安装了相同时间戳的 `SmartFireControl.dll`；需要做“开 vs 不开”测试时，双方都装 DLL，一方按 `F8` 开启、另一方保持 `Off` 即可 |
+| 实验 LAN 持续等待或显示已停用 | 缺少参与端、人数不一致、观战端公告无法送达或指纹不同 | 对照 [B3 v2 全员确认](01-b3-protocol-and-architecture.md) 检查各端日志、实验配置、同批构建与规则。不要降低人数或混用旧 DLL。 |
 | `GameMode` 在 `Scenario_Start` 时打印 `4` 而非 `3(LAN)` | 引擎在 `Scenario_Start` 时尚未跑完 `Create_Connections` | 联机模式判断与默认 `Off` 初始化必须放在 Hook A 首个逻辑帧，不可依赖 `Scenario_Start` 时的 `GameMode` |
 | `tools/check_ares_hooks.py` 漏检 `cncnet5.dll` 补丁 | `cncnet5.dll` `.patch` 节第 60 项为 0 长度占位 | 脚本已修复跳过 0 长度项，确保全部 67 条补丁全量校验 |
 
@@ -56,10 +56,10 @@ AI=4D34BF39
 ## 3. 比赛对照实战测试清单（推荐流程）
 
 ### 阶段 A：基础同步校验（2 分钟）
-1. 双方（及 OB，如有）安装同一份 `SmartFireControl.dll`（确认 SHA256 或 `Timestamp` 一致）。
+1. 全体使用同一次构建的 Debug 版，按 [B3 v2 规范](01-b3-protocol-and-architecture.md) 显式配置实验 LAN，人数含观战端。
 2. 进入 `Test2 MP (Sync All-Reveal)` 或官方 1v1 联机地图。
-3. 开局确认双方左上角均显示 `智能火控 [联机B3·关闭 | 延迟:xxf]`。
-4. 任意一方按 `Shift+F12`，确认双方屏幕均弹出 `[智能火控 B3] 同步检测#1 OK`。
+3. 等待各端日志均出现 `[MP-B3][CAP]` 且 `ready=1`，确认双方模式为关闭。
+4. 任意一方按 `Shift+F12`，确认双方出现相同序号的同步检测提示。
 
 ### 阶段 B：一方开 vs 一方不开（ON vs OFF 对照）
 1. 仅 A 方按 `F8` 切到 `[仅选中单位]` 或 `[全军自动]`；确认 B 方和 OB 均收到广播 `[智能火控] P0(...) 切换火控 -> [全军自动]`。

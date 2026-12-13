@@ -12,6 +12,8 @@ int main(int argc, char** argv) {
     bool runTests = true;
     bool runArena = true;
     bool forceSynthetic = false;
+    bool strict = false;
+    bool explicitRules = false;
     bool swapSides = true;
     const char* rulesPath = sfc::sim::RulesMoDb::kDefaultMoRulesPath;
     const char* filterScenario = nullptr;
@@ -29,11 +31,14 @@ int main(int argc, char** argv) {
             runTests = false;
         } else if (std::strcmp(argv[i], "--synthetic") == 0) {
             forceSynthetic = true;
+        } else if (std::strcmp(argv[i], "--strict") == 0) {
+            strict = true;
         } else if (std::strcmp(argv[i], "--swap") == 0) {
             swapSides = true;
         } else if (std::strcmp(argv[i], "--no-swap") == 0) {
             swapSides = false;
         } else if (std::strcmp(argv[i], "--rules") == 0 && (i + 1) < argc) {
+            explicitRules = true;
             rulesPath = argv[++i];
         } else if (std::strcmp(argv[i], "--scenario") == 0 && (i + 1) < argc) {
             filterScenario = argv[++i];
@@ -61,6 +66,7 @@ int main(int argc, char** argv) {
             std::printf("  --rules <path>      Path to MO 3.3.6 rulesmo.ini (default: %s)\n",
                         sfc::sim::RulesMoDb::kDefaultMoRulesPath);
             std::printf("  --replay <json>     Replay a live F9 decision snapshot JSON & check parity/diffs\n");
+            std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
             std::printf("  --explain <all|N>   With --replay, print Top-3 candidate score breakdown\n");
             std::printf("  --synthetic         Run built-in synthetic scenarios instead of real MO rules\n");
             std::printf("  --tests-only        Run Level 1 deterministic regression tests only\n");
@@ -72,10 +78,17 @@ int main(int argc, char** argv) {
             std::printf("  --swap / --no-swap  Enable/disable Blue<->Red side swap (default: --swap)\n");
             std::printf("  --csv <path>        Export per-run paired arena metrics to CSV\n");
             return 0;
+        } else {
+            std::fprintf(stderr, "[ERROR] Unknown option or missing argument: %s\n", argv[i]);
+            return 2;
         }
     }
 
     int exitCode = 0;
+    if ((forceSynthetic && explicitRules) || (!runTests && !runArena)) {
+        std::fprintf(stderr, "[ERROR] Conflicting simulator options\n");
+        return 2;
+    }
 
     // Dedicated snapshot replay mode (Microscope)
     if (replayPath) {
@@ -83,9 +96,19 @@ int main(int argc, char** argv) {
         sfc::sim::RulesMoDb* dbPtr = nullptr;
         if (!forceSynthetic && db.LoadFromIni(rulesPath)) {
             dbPtr = &db;
+        } else if (!forceSynthetic && (explicitRules || strict)) {
+            std::fprintf(stderr, "[ERROR] Cannot load required rules '%s'\n", rulesPath);
+            return 1;
         }
         const auto rs = sfc::sim::ReplayDecisionSnapshot(replayPath, dbPtr, explainFriendIdx, false);
-        return rs.Loaded ? 0 : 1;
+        if (!rs.Loaded) return 1;
+        if (strict && (rs.Friends == 0 || rs.DiffCount || rs.UnprobedFallbacks ||
+                       rs.RulesCalibMissing || rs.RulesCalibChecked != rs.RulesCalibMatched ||
+                       (dbPtr && rs.RulesCalibChecked == 0))) {
+            std::fprintf(stderr, "[ERROR] Strict replay failed\n");
+            return 1;
+        }
+        return 0;
     }
 
     // Level 1 synthetic unit tests always run first
@@ -101,7 +124,8 @@ int main(int argc, char** argv) {
         if (db.LoadFromIni(rulesPath)) {
             db.DumpUnitSummary(dumpUnitId);
         } else {
-            std::printf("[WARN] Failed to load rulesmo.ini from '%s'\n", rulesPath);
+            std::fprintf(stderr, "[ERROR] Failed to load rulesmo.ini from '%s'\n", rulesPath);
+            return 1;
         }
         return exitCode;
     }
@@ -113,6 +137,9 @@ int main(int argc, char** argv) {
         realLoaded = db.LoadFromIni(rulesPath);
         if (realLoaded) {
             db.PrintLoadSummary();
+        } else if (explicitRules || strict) {
+            std::fprintf(stderr, "[ERROR] Cannot load required rules '%s'\n", rulesPath);
+            return 1;
         } else {
             std::printf("[INFO] Real rulesmo.ini not found at '%s'; falling back to synthetic mode.\n\n",
                         rulesPath);
@@ -134,6 +161,7 @@ int main(int argc, char** argv) {
     }
 
     if (runArena) {
+        bool ran = false;
         if (realLoaded) {
             sfc::sim::RealArenaRunConfig cfg{};
             cfg.FilterName = filterScenario;
@@ -141,9 +169,13 @@ int main(int argc, char** argv) {
             cfg.SeedCount = seedCount;
             cfg.SwapSides = swapSides;
             cfg.CsvOutputPath = csvOutputPath;
-            sfc::sim::RunAllRealArenaComparisons(db, cfg);
+            ran = sfc::sim::RunAllRealArenaComparisons(db, cfg);
         } else {
-            sfc::sim::RunAllArenaComparisons(filterScenario, seed);
+            ran = sfc::sim::RunAllArenaComparisons(filterScenario, seed);
+        }
+        if (!ran) {
+            std::fprintf(stderr, "[ERROR] No matching scenarios or arena output failed\n");
+            return 1;
         }
     }
 

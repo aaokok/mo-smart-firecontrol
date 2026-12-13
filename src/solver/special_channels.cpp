@@ -259,7 +259,7 @@ bool ScoreTemporalChannelForWeapon(
     double score = (e.TargetValue * warpRate * 100.0) / warpRemain;
 
     // Encourage multiple Temporal units to stack on the same target for faster erasure!
-    if (e.IsBeingWarped) {
+    if (e.IsBeingWarped || e.PendingWarp) {
         score *= 1.35;
     }
     if (e.Tier == 0) {
@@ -421,7 +421,7 @@ void CommitSpecialChannelTarget(
         break;
     }
     case ChannelBits::Temporal:
-        e.IsBeingWarped = true; // Encourage other Temporal units to co-focus this target in the same cycle!
+        e.PendingWarp = true;
         break;
     default:
         break;

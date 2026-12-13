@@ -17,6 +17,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -56,6 +57,11 @@ struct JsonVal {
         if (Kind != Object) return nullptr;
         auto it = Obj.find(k);
         return (it != Obj.end()) ? &it->second : nullptr;
+    }
+    bool IntegerIn(const char* key, double low, double high) const noexcept {
+        const auto* v = Field(key);
+        return v && v->Kind == Number && v->Num >= low && v->Num <= high &&
+               v->Num == std::trunc(v->Num);
     }
     int GetInt(const char* k, int def = 0) const noexcept {
         const JsonVal* v = Field(k);
@@ -118,7 +124,8 @@ struct JsonParser {
         return true;
     }
 
-    bool ParseValue(JsonVal& out) {
+    bool ParseValue(JsonVal& out, int depth = 0) {
+        if (depth > 16) return false;
         SkipWs();
         if (P >= End) return false;
         const char c = *P;
@@ -137,8 +144,8 @@ struct JsonParser {
                 if (P >= End || *P != ':') return false;
                 ++P;
                 JsonVal val;
-                if (!ParseValue(val)) return false;
-                out.Obj[std::move(key)] = std::move(val);
+                if (!ParseValue(val, depth + 1)) return false;
+                if (!out.Obj.emplace(std::move(key), std::move(val)).second) return false;
                 SkipWs();
                 if (P < End && *P == ',') {
                     ++P;
@@ -162,7 +169,7 @@ struct JsonParser {
             }
             while (P < End) {
                 JsonVal elem;
-                if (!ParseValue(elem)) return false;
+                if (!ParseValue(elem, depth + 1)) return false;
                 out.Arr.push_back(std::move(elem));
                 SkipWs();
                 if (P < End && *P == ',') {
@@ -202,7 +209,7 @@ struct JsonParser {
             char* endp = nullptr;
             out.Kind = JsonVal::Number;
             out.Num = std::strtod(P, &endp);
-            if (endp == P) return false;
+            if (endp == P || !std::isfinite(out.Num)) return false;
             P = endp;
             return true;
         }
@@ -210,10 +217,113 @@ struct JsonParser {
     }
 };
 
+// Validate references as JSON numbers before GetInt/llround and any narrowing.
+// In particular, neither 65535 nor a fractional value is a valid -1 sentinel.
+const char* ValidateSnapshot(const JsonVal& root) {
+    if (!root.IntegerIn("version", 1, 2) || !root.IntegerIn("frame", 0, INT32_MAX) ||
+        !root.IntegerIn("max_orders", 0, solver_cfg::kMaxFriends)) return "header";
+    const bool v2 = root.GetInt("version") == 2;
+    if (v2 && (!root.IntegerIn("dry_run", 1, 1) || !root.IntegerIn("truncated", 0, 0) ||
+               !root.IntegerIn("stagger_seed", 0, UINT32_MAX) ||
+               !root.IntegerIn("live_mode", -1, 2) || !root.IntegerIn("solve_mode", -1, 2)))
+        return "incomplete v2 dry run";
+
+    auto array = [](const JsonVal& obj, const char* key, size_t limit) -> const JsonVal* {
+        const auto* v = obj.Field(key);
+        return v && v->Kind == JsonVal::Array && v->Arr.size() <= limit ? v : nullptr;
+    };
+    const auto* enemies = array(root, "enemies", solver_cfg::kMaxEnemies);
+    const auto* allies = array(root, "allies", solver_cfg::kMaxAllies);
+    const auto* friends = array(root, "friends", solver_cfg::kMaxFriends);
+    const auto* probes = array(root, "probes", SnapshotBuffer::kMaxProbes);
+    const auto* decisions = array(root, "decisions", solver_cfg::kMaxFriends);
+    const auto* warheads = array(root, "warheads", SnapshotBuffer::kMaxWarheads);
+    const auto* verses = array(root, "verses", SnapshotBuffer::kMaxVerses);
+    const auto* params = root.Field("range_params");
+    if (!enemies || !allies || !friends || !probes || !decisions || !warheads || !verses || !params)
+        return "array type, capacity or missing section";
+    const int nf = static_cast<int>(friends->Arr.size());
+    const int ne = static_cast<int>(enemies->Arr.size());
+    const int na = static_cast<int>(allies->Arr.size());
+    if (decisions->Arr.size() != friends->Arr.size()) return "decision count";
+    for (const char* key : {"elev_direct", "elev_arcing"}) {
+        const auto* lut = array(*params, key, solver_cfg::kElevLutSize);
+        if (!lut || (lut->Arr.size() != solver_cfg::kElevLutSize &&
+                     (v2 || lut->Arr.size() != 8))) return "elevation table length";
+        for (const auto& v : lut->Arr) {
+            if (v.Kind != JsonVal::Number || v.Num < INT32_MIN || v.Num > INT32_MAX ||
+                v.Num != std::trunc(v.Num)) return "elevation table entry";
+        }
+    }
+    const int nw = static_cast<int>(warheads->Arr.size());
+    for (int i = 0; i < nw; ++i) {
+        if (!warheads->Arr[i].IntegerIn("id", i + 1, i + 1)) return "warhead id";
+    }
+    if (!params->IntegerIn("rad_wh_id", 0, nw)) return "radiation warhead";
+    for (const auto& v : verses->Arr) {
+        if (!v.IntegerIn("wh", 1, nw) || !v.IntegerIn("arm", 0, kOfflineMaxArmors - 1))
+            return "verses reference";
+    }
+    std::unordered_set<uint32_t> uids;
+    for (int i = 0; i < ne; ++i) {
+        const auto& e = enemies->Arr[i];
+        if (!e.IntegerIn("idx", i, i) || !e.IntegerIn("uid", 1, UINT32_MAX) ||
+            !uids.insert(e.GetU32("uid")).second || !e.IntegerIn("arm", 0, kOfflineMaxArmors - 1) ||
+            !e.IntegerIn("master", -1, ne - 1) || !e.IntegerIn("carrier", -1, ne - 1))
+            return "enemy identity or reference";
+    }
+    for (int i = 0; i < na; ++i) {
+        const auto& a = allies->Arr[i];
+        if (!a.IntegerIn("idx", i, i) || !a.IntegerIn("arm", 0, kOfflineMaxArmors - 1))
+            return "ally identity or armor";
+    }
+    uids.clear();
+    bool seen[solver_cfg::kMaxFriends]{};
+    int weaponCounts[solver_cfg::kMaxFriends]{};
+    for (int i = 0; i < nf; ++i) {
+        const auto& f = friends->Arr[i];
+        if (!f.IntegerIn("idx", i, i) || !f.IntegerIn("uid", 1, UINT32_MAX) ||
+            !uids.insert(f.GetU32("uid")).second || !f.IntegerIn("ally_idx", -1, na - 1))
+            return "friend identity or ally_idx";
+        for (const char* key : {"cur_e", "los0", "los1"}) {
+            if (!f.IntegerIn(key, -1, ne - 1)) return key;
+        }
+        const auto* weapons = array(f, "weapons", 2);
+        if (!weapons || weapons->Arr.empty()) return "weapon count";
+        weaponCounts[i] = static_cast<int>(weapons->Arr.size());
+        for (const auto& w : weapons->Arr) {
+            if (!w.IntegerIn("wh", 1, nw) || !w.IntegerIn("slot", 0, INT8_MAX))
+                return "weapon reference";
+        }
+    }
+    std::unordered_set<int> pairs;
+    for (const auto& p : probes->Arr) {
+        if (!p.IntegerIn("fi", 0, nf - 1) || !p.IntegerIn("ei", 0, ne - 1) ||
+            !pairs.insert(p.GetInt("fi") * ne + p.GetInt("ei")).second ||
+            !p.IntegerIn("slot", v2 ? -2 : -1, INT8_MAX) || !p.IntegerIn("fe", v2 ? -2 : -1, 11) ||
+            !p.IntegerIn("sg", -1, 1) || !p.IntegerIn("close", -1, 1)) return "probe";
+    }
+    for (const auto& d : decisions->Arr) {
+        if (!d.IntegerIn("fi", 0, nf - 1) || !d.IntegerIn("act", 0, 2)) return "decision";
+        const int fi = d.GetInt("fi");
+        const bool assign = d.GetInt("act") == 1;
+        if (seen[fi] || !d.IntegerIn("ei", assign ? 0 : -1, assign ? ne - 1 : -1) ||
+            !d.IntegerIn("wi", assign ? 0 : -1, assign ? weaponCounts[fi] - 1 : -1))
+            return "duplicate decision or invalid decision reference";
+        seen[fi] = true;
+    }
+    return nullptr;
+}
+
 struct ReplayEngineOps {
     const SolverContext* Ctx = nullptr;
     const SnapshotProbeEntry* Probes = nullptr;
     int ProbeCount = 0;
+    TargetChoiceResult* Choices = nullptr;
+
+    void RecordChoice(int16_t fi, const TargetChoiceResult& choice) const noexcept {
+        if (Choices) Choices[fi] = choice;
+    }
 
     mutable int UnprobedFallbacks = 0;
     SnapshotDecisionEntry ReplayDecisions[solver_cfg::kMaxFriends]{};
@@ -238,7 +348,7 @@ struct ReplayEngineOps {
         const int16_t fi = FriendIdx(f);
         const int16_t ei = EnemyIdx(e);
         if (const auto* p = FindProbe(fi, ei)) {
-            if (p->NativeSlot >= 0) return static_cast<int>(p->NativeSlot);
+            if (p->NativeSlot >= -1) return static_cast<int>(p->NativeSlot);
         }
         ++UnprobedFallbacks;
         if (f.WeaponCount <= 1) return (f.WeaponCount == 1) ? static_cast<int>(f.Weapons[0].SlotIdx) : 0;
@@ -252,7 +362,7 @@ struct ReplayEngineOps {
         const int16_t fi = FriendIdx(f);
         const int16_t ei = EnemyIdx(e);
         if (const auto* p = FindProbe(fi, ei)) {
-            if (p->FireErr >= 0) return static_cast<FireError>(p->FireErr);
+            if (p->FireErr >= -1) return static_cast<FireError>(p->FireErr);
         }
         ++UnprobedFallbacks;
         if (f.RearmLeft > 0) return FireError::REARM;
@@ -352,15 +462,19 @@ ReplaySummary ReplayDecisionSnapshot(
 
     JsonVal root;
     JsonParser parser{ raw.data(), raw.data() + raw.size() };
-    if (!parser.ParseValue(root) || root.Kind != JsonVal::Object) {
+    const bool parsed = parser.ParseValue(root);
+    parser.SkipWs();
+    if (nread != static_cast<size_t>(fsize) || !parsed || parser.P != parser.End ||
+        root.Kind != JsonVal::Object) {
         if (!quiet) std::printf("[REPLAY][ERROR] Failed to parse JSON snapshot '%s'\n", snapshotPath);
         return sum;
     }
-    const int ver = root.GetInt("version", 0);
-    if (ver != 1) {
-        if (!quiet) std::printf("[REPLAY][ERROR] Unsupported snapshot version %d (expected 1)\n", ver);
+    if (const char* reason = ValidateSnapshot(root)) {
+        if (!quiet) std::printf("[REPLAY][ERROR] Invalid snapshot: %s\n", reason);
         return sum;
     }
+    const int ver = root.GetInt("version");
+    const uint32_t staggerSeed = ver == 2 ? root.GetU32("stagger_seed") : UINT32_MAX;
 
     const int frame = root.GetInt("frame", 0);
     const int maxOrders = root.GetInt("max_orders", 64);
@@ -410,13 +524,20 @@ ReplaySummary ReplayDecisionSnapshot(
         optionalRulesDb->ApplyToOfflineStub();
         if (const JsonVal* vArr = root.Field("verses"); vArr && vArr->Kind == JsonVal::Array) {
             int printedMismatches = 0;
+            std::unordered_set<uint32_t> missingWarheads;
             for (const auto& vv : vArr->Arr) {
                 const uint32_t snapWhId = vv.GetU32("wh", 0u);
                 const uint32_t armIdx = vv.GetU32("arm", 0u);
                 auto it = whNames.find(snapWhId);
-                if (it == whNames.end()) continue;
+                // ValidateSnapshot checked all warhead references before loading.
                 const uint32_t iniWhId = optionalRulesDb->FindWarheadId(it->second.c_str());
-                if (iniWhId == 0u) continue;
+                if (iniWhId == 0u) {
+                    ++sum.RulesCalibMissing;
+                    if (!quiet && missingWarheads.insert(snapWhId).second) {
+                        std::printf("  [CALIB-MISSING] WH=%s\n", it->second.c_str());
+                    }
+                    continue;
+                }
                 ++sum.RulesCalibChecked;
                 const CachedVerses iniCv = DamageMatrixCache::Query(MakeWarheadHandle(iniWhId), armIdx);
                 const float liveV = static_cast<float>(vv.GetDouble("v", 0.0));
@@ -619,6 +740,11 @@ ReplaySummary ReplayDecisionSnapshot(
             pe.FireErr = static_cast<int8_t>(pv.GetInt("fe", -1));
             pe.CloseEnough = static_cast<int8_t>(pv.GetInt("close", -1));
             pe.SpecialGate = static_cast<int8_t>(pv.GetInt("sg", -1));
+            if (ver == 1) {
+                // v1 used -1 both for missing queries and negative results.
+                if (pe.NativeSlot == -1) pe.NativeSlot = -2;
+                if (pe.FireErr == -1) pe.FireErr = -2;
+            }
             probes.push_back(pe);
         }
     }
@@ -643,8 +769,13 @@ ReplaySummary ReplayDecisionSnapshot(
     ops.Ctx = &g_replayCtx;
     ops.Probes = probes.empty() ? nullptr : probes.data();
     ops.ProbeCount = static_cast<int>(probes.size());
+    std::vector<TargetChoiceResult> choices;
+    if (!quiet && explainFriendIdx != -1) {
+        choices.resize(g_replayCtx.FriendCount);
+        ops.Choices = choices.data();
+    }
     SolveCycleTelemetry tel{};
-    RunSolveAndDispatch(g_replayCtx, frame, maxOrders, ops, tel, false);
+    RunSolveAndDispatch(g_replayCtx, frame, maxOrders, ops, tel, false, 0, staggerSeed);
 
     sum.Loaded = true;
     sum.Frame = frame;
@@ -663,12 +794,13 @@ ReplaySummary ReplayDecisionSnapshot(
     if (!quiet) {
         std::printf("========================================================================\n");
         std::printf(" [SNAPSHOT REPLAY] %s\n", snapshotPath);
+        std::printf("   Schema=v%d | dry run | MaxOrders=%d | StaggerSeed=%u\n", ver, maxOrders, staggerSeed);
         std::printf("   Frame=%d | Trigger=%s | Rules=%s | Friends=%d Enemies=%d Allies=%d Probes=%zu\n",
                     frame, trigger.c_str(), rulesLabel.c_str(),
                     g_replayCtx.FriendCount, g_replayCtx.EnemyCount, g_replayCtx.AllyCount, probes.size());
-        if (sum.RulesCalibChecked > 0) {
-            std::printf("   Rules Calibration (Live Ares vs rulesmo.ini): %d/%d matched\n",
-                        sum.RulesCalibMatched, sum.RulesCalibChecked);
+        if (sum.RulesCalibChecked > 0 || sum.RulesCalibMissing > 0) {
+            std::printf("   Rules Calibration (Live Ares vs rulesmo.ini): %d/%d matched | Missing=%d\n",
+                        sum.RulesCalibMatched, sum.RulesCalibChecked, sum.RulesCalibMissing);
         }
         std::printf("   Decision Parity : %d/%d exact matches | Diffs=%d | UnprobedFallbacks=%d\n",
                     sum.ExactMatches, sum.Friends, sum.DiffCount, sum.UnprobedFallbacks);
@@ -697,10 +829,9 @@ ReplaySummary ReplayDecisionSnapshot(
 
         // Microscope mode: inspect Top-3 candidates for selected shooter(s)
         if (explainFriendIdx != -1) {
-            // Re-run clean Step 1 so AllocHp is fresh for inspection
-            RunEnemySemanticPreprocess(g_replayCtx);
-            std::printf("  [MICROSCOPE - TOP CANDIDATES]\n");
-            for (int i = 0; i < g_replayCtx.FriendCount; ++i) {
+            std::printf("  [MICROSCOPE - RANKED BEFORE NATIVE CHECKS, IN SOLVE ORDER]\n");
+            for (int oi = 0; oi < g_replayCtx.FriendCount; ++oi) {
+                const int i = g_replayCtx.FriendOrder[oi];
                 const auto& ld = liveDec[static_cast<size_t>(i)];
                 const auto& rd = ops.ReplayDecisions[i];
                 const bool isDiff = (ld.Action != rd.Action || ld.EnemyIdx != rd.EnemyIdx || ld.WeaponIdx != rd.WeaponIdx);
@@ -708,10 +839,7 @@ ReplaySummary ReplayDecisionSnapshot(
                                   (explainFriendIdx == -2 && (isDiff || rd.Action != 0));
                 if (!show) continue;
                 const FriendSnap& f = g_replayCtx.Friends[i];
-                const bool inCd = FireControlState::IsInAutoRetargetCooldown(f.UniqueId, frame);
-                const TargetChoiceResult ch = (f.ActiveChannel == ChannelBits::Direct)
-                    ? SelectBestTargetForFriend(g_replayCtx, f, inCd)
-                    : SelectBestTargetForSpecialChannel(g_replayCtx, f, inCd);
+                const auto& ch = choices[i];
                 std::printf("    F#%02d %-10s (Ch=%u Cur=E#%d(%s) Rearm=%d) => Replay=%s E#%d(%s) W%d | Cands=%d\n",
                             i, friendNames[static_cast<size_t>(i)].c_str(),
                             static_cast<unsigned int>(f.ActiveChannel),
@@ -724,6 +852,10 @@ ReplaySummary ReplayDecisionSnapshot(
                                 ci + 1, c.EnemyIdx, enemyName(c.EnemyIdx),
                                 static_cast<unsigned int>(ce.Tier), c.Score, c.ShotDmg,
                                 static_cast<int>(c.WeaponIdx), ce.EstRawHp, ce.RealRawHp);
+                    if (const auto* p = ops.FindProbe(static_cast<int16_t>(i), c.EnemyIdx)) {
+                        std::printf("           recorded: gate=%d slot=%d fire_error=%d close=%d\n",
+                                    p->SpecialGate, p->NativeSlot, p->FireErr, p->CloseEnough);
+                    }
                 }
             }
         }
@@ -737,6 +869,10 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
 
     g_selfTestCtx.ResetAll();
     g_selfTestCtx.RangeParams = db.RangeParams();
+    for (int i : {7, 8, 31}) {
+        g_selfTestCtx.RangeParams.ElevBonusDirect[i] = 1100 + i;
+        g_selfTestCtx.RangeParams.ElevBonusArcing[i] = 2200 + i;
+    }
     db.ApplyToOfflineStub();
     FireControlState::ResetMatch();
     g_selfTestBuf.Reset();
@@ -867,19 +1003,31 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
     RecordingDryRunOps<SimpleOps> rec{ &g_selfTestCtx, &g_selfTestBuf, SimpleOps{} };
     RunSolveAndDispatch(g_selfTestCtx, g_selfTestBuf.Frame, g_selfTestBuf.MaxOrdersPerFrame, rec, g_selfTestBuf.Telemetry, false);
 
-    const char* tmpPath = "sfc_selftest_snapshot.json";
+    char dir[MAX_PATH]{}, tmpPath[MAX_PATH]{};
+    const auto n = GetTempPathA(MAX_PATH, dir);
+    if (!n || n >= MAX_PATH || !GetTempFileNameA(dir, "sfc", 0, tmpPath)) return false;
     FILE* fp = std::fopen(tmpPath, "wb");
-    if (!fp) return false;
+    if (!fp) {
+        std::remove(tmpPath);
+        return false;
+    }
     const bool wrote = WriteDecisionSnapshotJson(fp, g_selfTestCtx, g_selfTestBuf);
-    std::fclose(fp);
-    if (!wrote) return false;
+    if (std::fclose(fp) != 0 || !wrote) {
+        std::remove(tmpPath);
+        return false;
+    }
 
     const ReplaySummary rs = ReplayDecisionSnapshot(tmpPath, &db, -1, true);
     std::remove(tmpPath);
+    for (int i = 0; i < solver_cfg::kElevLutSize; ++i) {
+        if (g_replayCtx.RangeParams.ElevBonusDirect[i] != g_selfTestCtx.RangeParams.ElevBonusDirect[i] ||
+            g_replayCtx.RangeParams.ElevBonusArcing[i] != g_selfTestCtx.RangeParams.ElevBonusArcing[i])
+            return false;
+    }
     return rs.Loaded && rs.Friends == g_selfTestCtx.FriendCount &&
            rs.ExactMatches == rs.Friends && rs.DiffCount == 0 &&
            rs.UnprobedFallbacks == 0 &&
-           (rs.RulesCalibChecked > 0 && rs.RulesCalibMatched == rs.RulesCalibChecked);
+           (rs.RulesCalibChecked > 0 && !rs.RulesCalibMissing && rs.RulesCalibMatched == rs.RulesCalibChecked);
 }
 
 } // namespace sfc::sim
