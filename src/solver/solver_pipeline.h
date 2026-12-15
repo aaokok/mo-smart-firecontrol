@@ -44,6 +44,14 @@ inline bool IsFireErrorHardBlocked(FireError fe) noexcept {
     return fe == FireError::RANGE || fe == FireError::ILLEGAL || fe == FireError::CANT;
 }
 
+inline bool NeedsRangeRecheck(FireError fe) noexcept {
+    return fe == FireError::REARM || fe == FireError::BUSY;
+}
+
+inline bool HasCaptureSlot(bool infinite, int used, int capacity) noexcept {
+    return infinite || (used >= 0 && used < capacity);
+}
+
 inline int8_t ResolveNativeWeaponIndex(const FriendSnap& f, int nativeSlot) noexcept {
     if (f.UsesPassengerWeapon) {
         return (f.WeaponCount > 0) ? 0 : -1;
@@ -99,6 +107,7 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
         e.Tier = 1;
         e.IsHostageMaster = false;
         e.PendingControlMask = ControlBits::None;
+        e.PendingWarp = false;
 
         if (e.IsBuilding && !e.IsArmed) {
             roleMult = kBuildingDiscount;
@@ -209,6 +218,17 @@ struct SolveCycleTelemetry {
     uint32_t SpecialOrders = 0;
     uint32_t CeaseFires = 0;
     bool     BudgetHit = false;
+
+    // Claim each native query before executing it. Budget denial is neither
+    // permission to commit nor evidence of a blocked line of sight.
+    bool TryProbe() noexcept {
+        if (EngineProbes >= solver_cfg::kMaxEngineProbesPerCycle) {
+            BudgetHit = true;
+            return false;
+        }
+        ++EngineProbes;
+        return true;
+    }
 };
 
 // Step 3 & Step 4: Pure-data scoring (Direct + Special Channels), budgeted LOS + fallback & silent dispatch.
@@ -278,7 +298,6 @@ inline void RunSolveAndDispatch(
         if (curIdx >= 0 && f.NeedsObstacleFallback && f.RearmLeft == 0 && !f.IsMoving && !f.CurTargetLosBlocked &&
             lazyLosChecksThisCycle < solver_cfg::kMaxLazyLosChecksPerCycle &&
             losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
-            outTel.EngineProbes < solver_cfg::kMaxEngineProbesPerCycle &&
             ((f.UniqueId & 0xFFu) % 3u) == staggerBucket) {
             const EnemySnap& curE = ctx.Enemies[curIdx];
             bool curWpnNeedsLos = true;
@@ -290,19 +309,20 @@ inline void RunSolveAndDispatch(
             } else {
                 curWpnNeedsLos = f.Weapons[0].SubjectToObstacles;
             }
-            if (curWpnNeedsLos) {
+            if (curWpnNeedsLos && outTel.TryProbe()) {
                 const int curWpnIdx = ops.SelectWeapon(f, curE);
-                const FireError curFe = ops.GetFireError(f, curE, curWpnIdx);
                 ++lazyLosChecksThisCycle;
-                ++outTel.EngineProbes;
-                if (curFe != FireError::REARM && curFe != FireError::BUSY) {
-                    ++losChecksThisCycle;
-                    ++outTel.LosChecks;
-                }
-                if (IsFireErrorHardBlocked(curFe)) {
-                    f.CurTargetLosBlocked = true;
-                    ++outTel.LosBlocked;
-                    ctx.RecordLosBlocked(f.UniqueId, f.Coord, curE.UniqueId, curE.Coord, currentFrame);
+                if (curWpnIdx >= 0 && outTel.TryProbe()) {
+                    const FireError curFe = ops.GetFireError(f, curE, curWpnIdx);
+                    if (!NeedsRangeRecheck(curFe)) {
+                        ++losChecksThisCycle;
+                        ++outTel.LosChecks;
+                    }
+                    if (IsFireErrorHardBlocked(curFe)) {
+                        f.CurTargetLosBlocked = true;
+                        ++outTel.LosBlocked;
+                        ctx.RecordLosBlocked(f.UniqueId, f.Coord, curE.UniqueId, curE.Coord, currentFrame);
+                    }
                 }
             }
         }
@@ -312,6 +332,9 @@ inline void RunSolveAndDispatch(
             ? SelectBestTargetForFriend(ctx, f, inAutoCooldown)
             : SelectBestTargetForSpecialChannel(ctx, f, inAutoCooldown);
         outTel.LosMemoSkips += choice.LosMemoSkips;
+        if constexpr (requires { ops.RecordChoice(ctx.FriendOrder[oi], choice); }) {
+            ops.RecordChoice(ctx.FriendOrder[oi], choice);
+        }
 
         if (choice.CandCount == 0) {
             if (f.CurTargetInvuln || choice.MustClearCurrent || f.CurTargetLosBlocked) {
@@ -354,11 +377,6 @@ inline void RunSolveAndDispatch(
                         break;
                     }
 
-                    if (outTel.EngineProbes >= solver_cfg::kMaxEngineProbesPerCycle) {
-                        outTel.BudgetHit = true;
-                        break;
-                    }
-
                     const bool predHeavyLos = f.Weapons[cand.WeaponIdx].SubjectToObstacles;
                     if (predHeavyLos) {
                         const bool heavyExhausted = (losChecksThisCycle >= solver_cfg::kMaxLosChecksPerCycle);
@@ -373,16 +391,16 @@ inline void RunSolveAndDispatch(
 
                     const EnemySnap& candE = ctx.Enemies[cand.EnemyIdx];
                     if (!isDirect) {
-                        ++outTel.EngineProbes;
+                        if (!outTel.TryProbe()) break;
                         if (!ops.VerifySpecialGate(f, candE)) {
                             continue;
                         }
                     }
 
+                    if (!outTel.TryProbe()) break;
                     const int nativeSlot = ops.SelectWeapon(f, candE);
                     const int8_t actualWi = ResolveNativeWeaponIndex(f, nativeSlot);
-                    if (actualWi < 0) {
-                        ++outTel.EngineProbes;
+                    if (nativeSlot < 0 || actualWi < 0) {
                         continue;
                     }
 
@@ -417,26 +435,26 @@ inline void RunSolveAndDispatch(
                         }
                     }
 
+                    if (!outTel.TryProbe()) break;
                     FireError fe = ops.GetFireError(f, candE, nativeSlot);
-                    ++outTel.EngineProbes;
 
                     // Engine fact (techno.cpp:3069): Can_Fire returns REARM/BUSY BEFORE In_Range & cliff LOS raycast!
                     // Therefore a REARM/BUSY return performed NO heavy LOS raycast and must NOT consume heavy LOS budget.
                     // Only charge heavy LOS when GetFireError actually ran the raycast, OR when IsCloseEnough() pierces REARM/BUSY.
-                    const bool rearmShortCircuit = (fe == FireError::REARM || fe == FireError::BUSY);
+                    const bool rearmShortCircuit = NeedsRangeRecheck(fe);
                     if (actualHeavyLos && !rearmShortCircuit) {
                         ++losChecksThisCycle;
                         ++outTel.LosChecks;
                         ++unitHeavyLosUsed;
                     }
 
-                    if (actualHeavyLos &&
-                        rearmShortCircuit &&
-                        !f.UsesPassengerWeapon &&
-                        losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
-                        outTel.EngineProbes < solver_cfg::kMaxEngineProbesPerCycle) {
+                    if (actualHeavyLos && rearmShortCircuit) {
+                        // No verified passenger slot on the hull. Defer until ready.
+                        if (f.UsesPassengerWeapon) continue;
+                        // actualHeavyLos was admitted above and the short circuit
+                        // has not spent its LOS slot yet.
+                        if (!outTel.TryProbe()) break;
                         const bool inRangeAndLos = ops.IsCloseEnough(f, candE, nativeSlot);
-                        ++outTel.EngineProbes;
                         ++losChecksThisCycle;
                         ++outTel.LosChecks;
                         ++unitHeavyLosUsed;

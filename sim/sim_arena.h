@@ -45,6 +45,6 @@ int GetScenarioCount() noexcept;
 const char* GetScenarioName(int index) noexcept;
 
 ArenaResult RunArenaScenario(int scenarioIdx, BluePolicy policy, uint32_t seed = 1337u) noexcept;
-void RunAllArenaComparisons(const char* filterName, uint32_t seed = 1337u) noexcept;
+bool RunAllArenaComparisons(const char* filterName, uint32_t seed = 1337u) noexcept;
 
 } // namespace sfc::sim

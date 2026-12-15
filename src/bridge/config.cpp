@@ -46,6 +46,9 @@ void WriteDefaultIniIfMissing() noexcept {
         "; when RememberMode=1 / RememberHud=1.\r\n"
         "; ============================================================================\r\n"
         "[SmartFireControl]\r\n"
+        "; Isolated, consenting LAN only. Count all human clients including observers (2..8).\r\n"
+        "ExperimentalLAN=0\r\n"
+        "ExpectedLanParticipants=0\r\n"
         "; Default fire-control mode: 0=Off, 1=SelectedOnly, 2=AllUnits\r\n"
         "DefaultMode=1\r\n"
         "; Remember F8 mode changes across matches/restarts (1=Yes, 0=No)\r\n"
@@ -77,6 +80,15 @@ void Config::Init(HMODULE hModule) noexcept {
     BuildSiblingPath(hModule, "SmartFireControl.ini", g_iniPath, sizeof(g_iniPath));
     BuildSiblingPath(hModule, "SmartFireControl.log", g_logPath, sizeof(g_logPath));
     WriteDefaultIniIfMissing();
+
+    // Reject partial numbers (e.g. "1foo") and unrecognized opt-in values.
+    auto readDigit = [](const char* key) noexcept {
+        char value[8]{};
+        const DWORD n = GetPrivateProfileStringA(kSection, key, "", value, sizeof(value), g_iniPath);
+        return n == 1 && value[0] >= '0' && value[0] <= '9' ? value[0] - '0' : 0;
+    };
+    g_cfg.ExperimentalLAN = readDigit("ExperimentalLAN") == 1;
+    g_cfg.ExpectedLanParticipants = readDigit("ExpectedLanParticipants");
 
     const int rawMode = static_cast<int>(GetPrivateProfileIntA(kSection, "DefaultMode", 1, g_iniPath));
     if (rawMode <= 0) {

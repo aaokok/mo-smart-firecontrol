@@ -7,6 +7,8 @@
 
 ---
 
+**当前联机边界**　默认只允许战役和遭遇战。Internet、未知模式和未显式配置的 LAN 静默。实验 LAN 使用 [B3 v2 全员确认](docs/mp-b3-reference/01-b3-protocol-and-architecture.md)，不兼容 v1。观战端需参与一次确认，录像只接收。尚待隔离 LAN 多机实测。
+
 ## 一、项目目标
 
 原版引擎仅提供极简的 `VHPScan`（爱国者防空导弹使用的静态在飞弹道预估血量）和 `DistributedFire`（轮询分散火力），面对心灵终结 3.3.6 庞大的护甲克制、AOE 溅射、EMP、心灵控制、时空抹除与 `AttachEffect` 光环体系力不从心。
@@ -15,8 +17,8 @@
 
 1. **实时护甲克制与最优集火**：基于兰彻斯特法则 + 排序贪心虚拟血量分配，杜绝常规单位火力溢出与残血鞭尸。
 2. **MO 特殊机制语义感知**：自动识别铁幕/99 倍冻结壳跳过、心控人质溯源重定向、三档关键目标保险溢出、EMP/破甲/心控/时空独立分配通道、蓄力/最小射程/负火力停火防护、AOE 溅射与友军误伤规避。
-3. **无侵入交互与绝对玩家优先**：采用**单机/联机双轨安全发令**（单机轨 1 静默直写靶 `SetTarget` + `ShouldLoseTargetNow=true` 支持移动开火拉扯且零闪烁；联机轨 2 走 Route B3 `EventType::Archive (0x1E)` 帧同步协议全员 + OB 零不同步执行），配备 `F7`/`Shift+F7`/`F8`/`F9`/`Shift+F12` 热键与 `SmartFireControl.ini` 持久化配置、射程内缩防追击与玩家手动操作冷却接管，确保不抢操作、不卡帧（实测 95v95 稳态求解耗时仅 `20~92 μs`，300~319 单位高低地全通道混战稳态耗时仅 `104~151 μs`，1 帧 Guard `1.6~2.3 μs`，远低于 `0.3 ms` 目标）。
-4. **双版本产物与独立离线仿真回归**：一次编译同时产出 **Debug 调试版** 与 **Auto 自动纯净版**（均 100% 联机协议互通）；配套零 Hook 独立离线仿真器 `sfc_sim.exe`，直接复用生产求解管线并加载真实 MO 3.3.6 `rulesmo.ini`，支持确定性单元测试、F9 实战决策快照回放与 30 FPS 对称 A/B 竞技场。
+3. **分开处理单机和实验 LAN**。单机直接切换当前目标。实验 LAN 在全员确认后通过 B3 同步事件执行。手动操作会触发本机保护窗口，已在途事件仍有时序限制，详见[待办清单](docs/08-active-review-backlog.md)。
+4. **双版本构建和离线验证**。Debug 和 Auto 共用求解与接收逻辑。独立仿真器 `sfc_sim.exe` 支持真实规则、合成场景和 F9 试算快照。用法见[验证基线](docs/07-solver-v2-implementation-and-milestones.md)。
 
 ---
 
@@ -79,12 +81,13 @@ mo-smart-firecontrol/
   ```cmd
   cmd /c scripts\build_x86.bat
   ```
-  自动产出并校验两份标准命名的即用产物（100% 联机互通）：
+  两份产物使用标准文件名，路径分别为
   - 调试版（Debug Edition，`SFC_AUTO_EDITION=0`）：`build/release/debug/SmartFireControl.dll`
   - 自动纯净版（Auto Clean Edition，`SFC_AUTO_EDITION=1`）：`build/release/auto/SmartFireControl.dll`
 - **离线求解器回归测试 / 完整对称竞技场**：
   ```powershell
-  .\build\x86-release\sfc_sim.exe --tests-only   # Level 1/1B 单元测试 + 快照回环校验
+  .\build\x86-release\sfc_sim.exe --tests-only --strict  # 要求默认真实规则存在，含快照回环
+  python tools\check_sim_regressions.py                 # 无需游戏资源的 CLI 正反例
   cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 70 局对称竞技场
   ```
 - **本地单机 / 局域网部署与一键清理**：

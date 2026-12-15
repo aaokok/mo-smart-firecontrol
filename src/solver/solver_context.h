@@ -42,7 +42,7 @@ constexpr int     kAoeTopK                     = 5;
 constexpr int     kFallbackTopK                = 3;    // Max candidates handed to Step 4 for obstacle LOS fallback
 constexpr int     kMaxLosChecksPerCycle        = 32;   // Hard per-cycle budget for heavy cliff/wall/arcing LOS raycasts
 constexpr int     kMaxLazyLosChecksPerCycle    = 12;   // Reserve at least 20 heavy LOS checks for Step 4 dispatch
-constexpr int     kMaxEngineProbesPerCycle     = 64;   // Total Step 4 engine probe cap (SelectWeapon/GetFireError/CanCapture)
+constexpr int     kMaxEngineProbesPerCycle     = 64;   // Step 4 EngineOps queries (including lazy LOS, slot and special gates)
 constexpr int32_t kLosMemoTtlFrames            = 75;   // ~2.5s cross-cycle LOS block memory per shooter (2 slots)
 constexpr int32_t kLosMemoMoveToleranceLeptons = 192;  // 0.75 cells movement invalidates cached cliff/wall block
 constexpr int32_t kLevelLeptonHeight           = 104;  // YR LEVEL_LEPTON_H
@@ -214,6 +214,7 @@ struct EnemySnap {
     bool IsMindControllable = false;  // Pre-filtered scalar CaptureManager::CanCapture conditions
     bool IsWarpable = false;          // pType->Warpable && !IsIronCurtained
     bool IsBeingWarped = false;       // TemporalTargetingMe != nullptr (encourages Channel T focus stacking)
+    bool PendingWarp = false;         // Same-cycle claim only. Never part of the sampled world.
 };
 
 struct AllySnap {
@@ -378,6 +379,7 @@ struct SolverContext {
         constexpr uint32_t kProbeSteps = 8u;
         uint32_t idx = HashUid(shooterUid) & solver_cfg::kLosMemoTableMask;
         uint32_t replaceIdx = idx;
+        uint32_t firstExpired = solver_cfg::kLosMemoTableSize;
         int32_t oldestFrame = 0x7FFFFFFF;
         LosMemoEntry* targetEntry = nullptr;
 
@@ -388,20 +390,14 @@ struct SolverContext {
                 break;
             }
             if (e.ShooterUid == 0) {
-                e = LosMemoEntry{};
-                e.ShooterUid = shooterUid;
-                targetEntry = &e;
+                replaceIdx = idx;
                 break;
             }
             const bool bothExpired =
                 !IsLosMemoSlotValid(e.Slots[0], currentFrame) &&
                 !IsLosMemoSlotValid(e.Slots[1], currentFrame);
-            if (bothExpired) {
-                e = LosMemoEntry{};
-                e.ShooterUid = shooterUid;
-                targetEntry = &e;
-                break;
-            }
+            // An expired entry is a tombstone, not the end of a probe chain.
+            if (bothExpired && firstExpired == solver_cfg::kLosMemoTableSize) firstExpired = idx;
             if (e.LastTouchedFrame < oldestFrame) {
                 oldestFrame = e.LastTouchedFrame;
                 replaceIdx = idx;
@@ -410,6 +406,7 @@ struct SolverContext {
         }
 
         if (!targetEntry) {
+            if (firstExpired != solver_cfg::kLosMemoTableSize) replaceIdx = firstExpired;
             LosMemoEntry& evicted = LosMemo[replaceIdx];
             evicted = LosMemoEntry{};
             evicted.ShooterUid = shooterUid;

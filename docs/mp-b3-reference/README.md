@@ -8,7 +8,7 @@
 
 | 文档 | 核心内容 | 适用场景 |
 | :--- | :--- | :--- |
-| [01-b3-protocol-and-architecture.md](01-b3-protocol-and-architecture.md) | **Route B3 架构与 10 字节协议规范**：`EventType::Archive (0x1E)` 哨兵包格式（`0xF1` / `0xF2` / `0xF3` / `0xF4`）、单机/联机双轨分流、在途去重表、虚拟目标前瞻、动态 `MaxAhead` TTL、接收端确定性二次校验、观战者同步策略 | 理解联机同步原理、新增联机指令类型、调整发包限流/防过期参数 |
+| [01-b3-protocol-and-architecture.md](01-b3-protocol-and-architecture.md) | **Route B3 架构与 10 字节协议规范**：`EventType::Archive (0x1E)` 哨兵包格式（`0xF1` / `0xF2` / `0xF3` / `0xF4` / `0xF5`）、单机/联机双轨分流、在途去重表、虚拟目标前瞻、动态 `MaxAhead` TTL、接收端确定性二次校验、观战者同步策略 | 理解联机同步原理、新增联机指令类型、调整发包限流/防过期参数 |
 | [02-troubleshooting-and-desync-playbook.md](02-troubleshooting-and-desync-playbook.md) | **联机排障与不同步（Desync）排查手册**：`SYNC0.TXT` / `debug.log` / `SmartFireControl.log` 三联查法、MO 3.3.6 原版校验和基线、常见地图坑（如 `TAction 16` 单人开全图 vs `SpySat=yes` 联机对称开全图）、快捷键冲突规避、实战测试清单 | 排查 `Reconnection Error`、核对双端配置、搭建比赛对照测试环境 |
 | [03-upstream-projects-and-code-map.md](03-upstream-projects-and-code-map.md) | **上游开源项目清单与引擎关键代码定位**：`YRpp` / `Antares` / `ra2-decomp` / `SyringeEx` / `yrpp-spawner` 及社区逆向资料目录、网络同步/指令队列/AI/Ares 精确文件与行号索引、一键浅克隆还原命令 | 查阅引擎原版反编译代码、确认内存偏移/函数签名、排查 Ares 兼容问题 |
 
@@ -20,7 +20,7 @@
 | :--- | :--- | :--- |
 | **联机 B3 传输层 & 接收端** | [src/bridge/mp_b3_transport.h](../../src/bridge/mp_b3_transport.h) / [src/bridge/mp_b3_transport.cpp](../../src/bridge/mp_b3_transport.cpp) | `EventType::Archive` 哨兵编解码、1024 槽零堆分配在途去重表、单帧限流与 `OutList` 余量保护、`Hook E` 确定性校验执行、`F8` 状态广播、观战/联机 HUD |
 | **单机/联机统一发令漏斗** | [src/control/order_dispatcher.h](../../src/control/order_dispatcher.h) / [src/control/order_dispatcher.cpp](../../src/control/order_dispatcher.cpp) | 单机走 0 延迟直写（`Execute*Direct`），联机自动转走 `MpB3Transport`，从架构上杜绝本地误改帧同步状态 |
-| **Hook 挂载与生命周期** | [src/hooks/probe_hooks.cpp](../../src/hooks/probe_hooks.cpp) | 9 个零冲突 `.syhks00` Hook（含 `Hook E @ 0x004C6CB0`）、联机默认 `Off` 强约束、手动点击延迟补偿（`+MaxAhead`）与在途表清理 |
+| **Hook 挂载与生命周期** | [src/hooks/probe_hooks.cpp](../../src/hooks/probe_hooks.cpp) | 9 个零冲突 `.syhks00` Hook（含 `Hook E @ 0x004C6CB0`）、实验 LAN 全员兼容确认、手动点击延迟补偿（`+MaxAhead`）与在途表清理 |
 | **求解器与 1 帧熔断护盾** | [src/solver/fire_control_solver.cpp](../../src/solver/fire_control_solver.cpp) / [src/solver/shooter_builder.cpp](../../src/solver/shooter_builder.cpp) / [src/solver/cease_fire_guard.cpp](../../src/solver/cease_fire_guard.cpp) | 联机虚拟目标前瞻（`GetPendingRetargetTarget` 防延迟窗口内过量集火）、分原因停火熔断（防反转治疗/无敌壳/心灵过载/友军误伤） |
 | **四方 Hook 冲突检验脚本** | [tools/check_ares_hooks.py](../../tools/check_ares_hooks.py) | 自动校验 `SmartFireControl.dll` 的 `.syhks00` 与 `Ares.dll` / `Ares.dll.inj` / `cncnet5.dll` / `cncnet5mo.dll` / `gamemd.exe` 零字节重叠 |
 | **联机对称全图测试图** | [tools/Game Map/test2_mp.map](../../tools/Game%20Map/test2_mp.map) | 移除单机 `TAction 16`，使用 5 阵营基地车 `SpySat=yes` 实现联机双端 100% 对称开全图 |
@@ -41,18 +41,18 @@
 | `SFC_HookA_MainLoop_PreQueueAI` | `0x0055DE3A` | `0x6` | `89 0D 64 B5 A8 00` | `Logic.AI()` 后、`Queue_AI()` 前主循环 | 零重叠 |
 | `SFC_HookD_GScreen_DrawText` | `0x004F4583` | `0x6` | `8B 0D 40 76 88 00` | 顶层屏幕文字 HUD 渲染 | 零重叠 |
 
-## 双版本产物说明（100% 联机互通）
+## 实验 LAN 双版本产物
 
-一次编译（`cmd /c scripts\build_x86.bat`）同时产出两个版本，均使用同一套 B3 协议（选手与裁判/OB 可自由混用，零不同步）：
+同一次构建的 Debug 和 Auto 共享 B3 v2 兼容指纹。所有人都需显式配置实验 LAN，包括初始观战端。旧版本不可混用。详见 [准入与验收](01-b3-protocol-and-architecture.md)。
 
 | 版本 | 编译宏 | 产出位置（已重命名为标准名防冲突） | 特性与适用对象 |
 | :--- | :---: | :--- | :--- |
 | **调试版（Debug Edition）** | `SFC_AUTO_EDITION=0` | `build/release/debug/SmartFireControl.dll` | 联机开局默认 `Off`；左上角极简/详细遥测 HUD（`F7` / `Shift+F7`）、`F8` 切模式广播、`Shift+F12` 同步检测、`F9` 快照导出。适合开发者、OB 观战与排障。 |
-| **自动纯净版（Auto Clean Edition）** | `SFC_AUTO_EDITION=1` | `build/release/auto/SmartFireControl.dll` | **开局默认全军自动（`AllUnits`）**；零左上角 HUD、零开局/弹窗遮挡；仅在**左下角底部工具栏上方**挂一条极简状态提醒（`智能火控: 全军自动`）；保留 `F8` 随时开关与 `F7` 隐藏提醒。适合比赛选手实战测试。 |
+| **自动纯净版（Auto Clean Edition）** | `SFC_AUTO_EDITION=1` | `build/release/auto/SmartFireControl.dll` | **全员确认后默认全军自动（`AllUnits`）**；零左上角 HUD、零开局/弹窗遮挡；仅在**左下角底部工具栏上方**挂一条极简状态提醒（`智能火控: 全军自动`）；保留 `F8` 随时开关与 `F7` 隐藏提醒。仅限受控实验。 |
 
 > **常用构建与部署命令**（在仓库根目录执行）：
 > - 一键编译双版本 + 四方 Hook 校验：`cmd /c scripts\build_x86.bat`
-> - 离线求解器回归测试：`.\build\x86-release\sfc_sim.exe --tests-only`（完整 60 局对比竞技场可直接运行 `cmd /c scripts\run_sim.bat`）
+> - 离线求解器回归测试：`.\build\x86-release\sfc_sim.exe --tests-only`（完整 70 局对比竞技场可直接运行 `cmd /c scripts\run_sim.bat`）
 > - 部署调试版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition debug`
 > - 部署自动纯净版到本地 MO 目录：`.\scripts\deploy_local_test.ps1 -Action install -Edition auto`
 > - 收集日志：`.\scripts\deploy_local_test.ps1 -Action collect-log`

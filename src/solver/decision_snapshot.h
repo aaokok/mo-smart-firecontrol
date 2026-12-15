@@ -11,7 +11,7 @@
 namespace sfc {
 
 // ============================================================================
-// Decision Snapshot Recorder & JSON v1 Serializer (Zero Exceptions, Zero YRpp)
+// Decision Snapshot Recorder & JSON v2 Serializer (Zero Exceptions, Zero YRpp)
 // Shared between SmartFireControl.dll (F9 hotkey dry-run export, ZERO new hooks)
 // and sfc_sim.exe (offline replay & round-trip self-verification).
 // ============================================================================
@@ -34,8 +34,8 @@ struct SnapshotVersesEntry {
 struct SnapshotProbeEntry {
     int16_t FriendIdx = -1;
     int16_t EnemyIdx = -1;
-    int8_t  NativeSlot = -1;
-    int8_t  FireErr = -1;      // -1 = not probed
+    int8_t  NativeSlot = -2;   // -2 = not probed, -1 = actual negative result
+    int8_t  FireErr = -2;      // -2 = not probed, -1 = FireError::NONE
     int8_t  CloseEnough = -1;  // -1 = not probed, 0 = false, 1 = true
     int8_t  SpecialGate = -1;  // -1 = not probed, 0 = false, 1 = true
 };
@@ -55,6 +55,10 @@ struct SnapshotBuffer {
 
     int  Frame = 0;
     int  MaxOrdersPerFrame = 64;
+    uint32_t StaggerSeed = UINT32_MAX;
+    int LiveMode = -1; // -1 for synthetic snapshots
+    int SolveMode = -1;
+    bool Truncated = false;
     char Trigger[48]{};
     char RulesLabel[64]{};
 
@@ -81,6 +85,9 @@ struct SnapshotBuffer {
     void Reset() noexcept {
         Frame = 0;
         MaxOrdersPerFrame = 64;
+        StaggerSeed = UINT32_MAX;
+        LiveMode = SolveMode = -1;
+        Truncated = false;
         Trigger[0] = '\0';
         RulesLabel[0] = '\0';
         WarheadCount = 0;
@@ -109,6 +116,7 @@ struct SnapshotBuffer {
             }
         }
         if (WarheadCount >= kMaxWarheads) {
+            Truncated = true;
             return 0u;
         }
         SnapshotWarheadEntry& e = Warheads[WarheadCount];
@@ -142,6 +150,8 @@ struct SnapshotBuffer {
             }
             if (armorCount < kMaxArmors) {
                 uniqueArmors[armorCount++] = arm;
+            } else {
+                Truncated = true;
             }
         };
         for (int i = 0; i < ctx.EnemyCount; ++i) {
@@ -157,6 +167,7 @@ struct SnapshotBuffer {
             const uint32_t whId = Warheads[wi].Id;
             for (int ai = 0; ai < armorCount; ++ai) {
                 if (VersesCount >= kMaxVerses) {
+                    Truncated = true;
                     return;
                 }
                 const uint32_t armIdx = uniqueArmors[ai];
@@ -182,6 +193,7 @@ struct SnapshotBuffer {
             }
         }
         if (ProbeCount >= kMaxProbes) {
+            Truncated = true;
             return nullptr;
         }
         SnapshotProbeEntry& p = Probes[ProbeCount++];
@@ -307,7 +319,9 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     const uint32_t radWhId = buf.FindWarheadId(rp.RadSiteWarhead);
 
     std::fprintf(fp, "{\n");
-    std::fprintf(fp, "  \"version\": 1,\n");
+    std::fprintf(fp, "  \"version\": 2, \"dry_run\": 1, \"truncated\": %d,\n", buf.Truncated ? 1 : 0);
+    std::fprintf(fp, "  \"live_mode\": %d, \"solve_mode\": %d, \"stagger_seed\": %u,\n",
+                 buf.LiveMode, buf.SolveMode, buf.StaggerSeed);
     std::fprintf(fp, "  \"frame\": %d,\n", buf.Frame);
     std::fprintf(fp, "  \"max_orders\": %d,\n", buf.MaxOrdersPerFrame);
     std::fprintf(fp, "  \"trigger\": "); WriteJsonEscapedString(fp, buf.Trigger); std::fprintf(fp, ",\n");
@@ -316,15 +330,18 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     std::fprintf(fp, "  \"lowest_ground_z\": %d,\n", ctx.LowestGroundZ);
 
     std::fprintf(fp, "  \"range_params\": {\n");
-    std::fprintf(fp, "    \"elev_inc\": %d, \"elev_bonus\": %.4f, \"elev_cap\": %.4f, \"max_elev_bonus\": %d,\n",
+    std::fprintf(fp, "    \"elev_inc\": %d, \"elev_bonus\": %.17g, \"elev_cap\": %.17g, \"max_elev_bonus\": %d,\n",
                  rp.ElevationIncrement, rp.ElevationIncrementBonus, rp.ElevationBonusCap, rp.MaxElevBonusLeptons);
-    std::fprintf(fp, "    \"elev_direct\": [%d,%d,%d,%d,%d,%d,%d,%d],\n",
-                 rp.ElevBonusDirect[0], rp.ElevBonusDirect[1], rp.ElevBonusDirect[2], rp.ElevBonusDirect[3],
-                 rp.ElevBonusDirect[4], rp.ElevBonusDirect[5], rp.ElevBonusDirect[6], rp.ElevBonusDirect[7]);
-    std::fprintf(fp, "    \"elev_arcing\": [%d,%d,%d,%d,%d,%d,%d,%d],\n",
-                 rp.ElevBonusArcing[0], rp.ElevBonusArcing[1], rp.ElevBonusArcing[2], rp.ElevBonusArcing[3],
-                 rp.ElevBonusArcing[4], rp.ElevBonusArcing[5], rp.ElevBonusArcing[6], rp.ElevBonusArcing[7]);
-    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.4f, \"overload_safe\": %d, \"b_scat\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.4f\n",
+    auto writeLut = [&](const char* name, const auto& lut) {
+        std::fprintf(fp, "    \"%s\": [", name);
+        for (int i = 0; i < solver_cfg::kElevLutSize; ++i) {
+            std::fprintf(fp, "%s%d", i ? "," : "", lut[i]);
+        }
+        std::fprintf(fp, "],\n");
+    };
+    writeLut("elev_direct", rp.ElevBonusDirect);
+    writeLut("elev_arcing", rp.ElevBonusArcing);
+    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.17g, \"overload_safe\": %d, \"b_scat\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.17g\n",
                  rp.BunkerRangeBonusLeptons, rp.OpenToppedRangeBonusLeptons,
                  static_cast<double>(rp.OpenToppedDamageMult), rp.OverloadSafeCount,
                  rp.BallisticScatterLeptons, radWhId, rp.RadLevelFactor);
@@ -343,7 +360,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     std::fprintf(fp, "  \"verses\": [\n");
     for (int i = 0; i < buf.VersesCount; ++i) {
         const auto& v = buf.Verses[i];
-        std::fprintf(fp, "    {\"wh\": %u, \"arm\": %u, \"v\": %.5f, \"pa\": %d, \"ff\": %d, \"ret\": %d}%s\n",
+        std::fprintf(fp, "    {\"wh\": %u, \"arm\": %u, \"v\": %.17g, \"pa\": %d, \"ff\": %d, \"ret\": %d}%s\n",
                      v.WhId, v.ArmorIdx, static_cast<double>(v.Verses),
                      v.PA ? 1 : 0, v.FF ? 1 : 0, v.Ret ? 1 : 0,
                      (i + 1 < buf.VersesCount) ? "," : "");
@@ -358,8 +375,8 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         WriteJsonEscapedString(fp, buf.EnemyNames[i]);
         std::fprintf(fp,
             ", \"uid\": %u, \"x\": %d, \"y\": %d, \"z\": %d, \"arm\": %u, \"lvl\": %d, "
-            "\"arm_m\": %.4f, \"hp\": %.3f, \"inc\": %.3f, \"cost\": %.2f, \"threat\": %.3f, "
-            "\"bldg_rng\": %d, \"warp\": %d, \"hpr\": %.4f, \"master\": %d, \"carrier\": %d, "
+            "\"arm_m\": %.17g, \"hp\": %.17g, \"inc\": %.17g, \"cost\": %.17g, \"threat\": %.17g, "
+            "\"bldg_rng\": %d, \"warp\": %d, \"hpr\": %.17g, \"master\": %d, \"carrier\": %d, "
             "\"ctrl\": %u, \"air\": %d, \"water\": %d, \"bldg\": %d, \"host\": %d, \"armed\": %d, "
             "\"sui\": %d, \"msl\": %d, \"org\": %d, \"unnat\": %d, \"uw\": %d, \"hov\": %d, "
             "\"mc\": %d, \"warpable\": %d, \"warping\": %d}%s\n",
@@ -383,7 +400,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         const AllySnap& a = ctx.Allies[i];
         std::fprintf(fp,
             "    {\"idx\": %d, \"x\": %d, \"y\": %d, \"z\": %d, \"arm\": %u, "
-            "\"hp\": %.3f, \"max_hp\": %.3f, \"val\": %.3f, \"air\": %d, \"armed\": %d}%s\n",
+            "\"hp\": %.17g, \"max_hp\": %.17g, \"val\": %.17g, \"air\": %d, \"armed\": %d}%s\n",
             i, a.Coord.X, a.Coord.Y, a.Coord.Z, a.ArmorIdx,
             a.RealRawHp, a.MaxRawHp, a.TargetValue,
             a.IsInAir ? 1 : 0, a.IsArmedPlayerUnit ? 1 : 0,
@@ -400,9 +417,9 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         std::fprintf(fp,
             ", \"uid\": %u, \"x\": %d, \"y\": %d, \"z\": %d, \"face\": %u, \"lvl\": %d, "
             "\"cur_e\": %d, \"rearm\": %d, \"los0\": %d, \"los1\": %d, \"max_q\": %d, "
-            "\"air_rng\": %d, \"ext_rng\": %d, \"peak\": %.3f, \"fp\": %.4f, "
+            "\"air_rng\": %d, \"ext_rng\": %d, \"peak\": %.17g, \"fp\": %.17g, "
             "\"ch\": %u, \"nav\": %u, \"pctrl\": %u, \"cur_mc\": %d, \"max_mc\": %d, "
-            "\"self_hpr\": %.4f, \"inf_mc\": %d, \"slow\": %d, \"emp\": %d, \"dself\": %d, "
+            "\"self_hpr\": %.17g, \"inf_mc\": %d, \"slow\": %d, \"emp\": %d, \"dself\": %d, "
             "\"pass\": %d, \"hastgt\": %d, \"air\": %d, \"mov\": %d, \"tur\": %d, \"gat\": %d, "
             "\"psec\": %d, \"ovp\": %d, \"rdy\": %d, \"aoe\": %d, \"obs\": %d, \"lock\": %d, "
             "\"invuln\": %d, \"cur_blk\": %d, \"inff\": %d, \"ally_idx\": %d, \"cd\": %d, \"weapons\": [",
@@ -425,7 +442,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
             const uint32_t whId = buf.FindWarheadId(w.Warhead);
             std::fprintf(fp,
                 "%s{\"wh\": %u, \"min_r\": %d, \"max_r\": %d, \"spl\": %d, \"rad\": %d, "
-                "\"pmax\": %.4f, \"dmg\": %.3f, \"rof\": %.3f, \"slot\": %d, \"ctrl\": %u, "
+                "\"pmax\": %.17g, \"dmg\": %.17g, \"rof\": %.17g, \"slot\": %d, \"ctrl\": %u, "
                 "\"ag\": %d, \"aa\": %d, \"omni\": %d, \"aff_a\": %d, \"hrad\": %d, \"aoe\": %d, "
                 "\"loco\": %d, \"arc\": %d, \"inacc\": %d, \"flak\": %d, \"elev\": %d, \"obs\": %d, \"mc\": %d, \"tmp\": %d, \"conly\": %d}",
                 (wi > 0) ? ", " : "",
@@ -471,8 +488,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         buf.Telemetry.LosBlocked, buf.Telemetry.LosMemoSkips, buf.Telemetry.SpecialOrders,
         buf.Telemetry.CeaseFires, buf.Telemetry.BudgetHit ? 1 : 0);
     std::fprintf(fp, "}\n");
-    std::fflush(fp);
-    return true;
+    return std::fflush(fp) == 0 && std::ferror(fp) == 0 && !buf.Truncated;
 }
 
 } // namespace sfc

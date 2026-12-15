@@ -50,22 +50,6 @@ constexpr uint32_t kMaxPerfSpikesPerMatch = 10u;
 uint32_t           g_perfSpikeCount       = 0u;
 #endif
 
-bool IsAllowedActivePlayerSession() noexcept {
-    // Never run local solver/guard during replay playback (Hook E still replays recorded B3 packets).
-    if (MpB3Transport::IsReplayPlayback()) {
-        return false;
-    }
-    // Allow Singleplayer (direct Track 1) and Multiplayer (synchronized Route B3);
-    // Observers and defeated players NEVER run local solver or transmit packets (they still execute Hook E in sync).
-    if (!SessionClass::IsSingleplayer() && !SessionClass::IsMultiplayer()) {
-        return false;
-    }
-    if (MpB3Transport::IsLocalSpectatorOrDefeated()) {
-        return false;
-    }
-    return true;
-}
-
 // Single-target native Step 4 safety verification for special channels (never called inside Step 3!)
 bool VerifySpecialChannelNativeGate(const FriendSnap& f, TechnoClass* pCand) noexcept {
     if (!pCand) {
@@ -187,7 +171,7 @@ void FireControlSolver::LogMatchPerfSummary(const char* reason) noexcept {
 }
 
 void FireControlSolver::Tick(int currentFrame) noexcept {
-    if (!IsAllowedActivePlayerSession()) {
+    if (!MpB3Transport::Access().LocalControl) {
         return;
     }
     const FireControlMode mode = FireControlState::GetMode();
@@ -200,7 +184,7 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
         // Align MP guard + solver submission to engine Process_Send_Period (Frame % FrameSendRate == 0)
         // and skip Frame 0 or incompatible protocol sessions so B3 packets never pre-occupy OutList
         // between send ticks while players micro large armies.
-        if (MpB3Transport::IsProtocolBlocked() || !MpB3Transport::IsCombatSendFrame(currentFrame)) {
+        if (!MpB3Transport::CanSubmitOrders() || !MpB3Transport::IsCombatSendFrame(currentFrame)) {
             return;
         }
     }
@@ -358,7 +342,7 @@ void FireControlSolver::Tick(int currentFrame) noexcept {
 }
 
 bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentFrame) noexcept {
-    if (!IsAllowedActivePlayerSession()) {
+    if (!MpB3Transport::Access().LocalControl) {
         return false;
     }
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
@@ -375,7 +359,11 @@ bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentF
     std::memcpy(g_snapCtx.LosMemo, g_ctx.LosMemo, sizeof(g_snapCtx.LosMemo));
     g_snapBuf.Reset();
     g_snapBuf.Frame = currentFrame;
-    g_snapBuf.MaxOrdersPerFrame = OrderDispatcher::kMaxOrdersPerFrame;
+    g_snapBuf.MaxOrdersPerFrame = SessionClass::IsMultiplayer()
+        ? MpB3Transport::kMaxRetargetPerFrame : OrderDispatcher::kMaxOrdersPerFrame;
+    g_snapBuf.StaggerSeed = g_solveCycleSeq;
+    g_snapBuf.LiveMode = static_cast<int>(liveMode);
+    g_snapBuf.SolveMode = static_cast<int>(snapMode);
     std::strncpy(g_snapBuf.Trigger, trigger ? trigger : "F9", sizeof(g_snapBuf.Trigger) - 1);
     const auto& ares = AresInterop::GetStatus();
     std::snprintf(g_snapBuf.RulesLabel, sizeof(g_snapBuf.RulesLabel), "Live_%s_0x%08X",
@@ -420,7 +408,8 @@ bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentF
 
     // Dry-run Step 3+4 with read-only engine queries (ZERO gameplay orders, recordAutoCooldown=false)
     RecordingDryRunOps<LiveEngineOps> recOps{ &g_snapCtx, &g_snapBuf, LiveEngineOps{} };
-    RunSolveAndDispatch(g_snapCtx, currentFrame, g_snapBuf.MaxOrdersPerFrame, recOps, g_snapBuf.Telemetry, false);
+    RunSolveAndDispatch(g_snapCtx, currentFrame, g_snapBuf.MaxOrdersPerFrame, recOps,
+                        g_snapBuf.Telemetry, false, 0, g_snapBuf.StaggerSeed);
 
     char outName[128]{};
     std::snprintf(outName, sizeof(outName), "SmartFireControl_snapshot_f%d.json", currentFrame);
@@ -430,8 +419,11 @@ bool FireControlSolver::ExportDecisionSnapshot(const char* trigger, int currentF
         return false;
     }
     const bool ok = WriteDecisionSnapshotJson(fp, g_snapCtx, g_snapBuf);
-    std::fclose(fp);
-    Logger::Log("[SNAPSHOT] Exported '%s' (Friends=%d Enemies=%d Allies=%d Warheads=%d Verses=%d Probes=%d Retargets=%d Cease=%d)",
+    if (std::fclose(fp) != 0 || !ok) {
+        Logger::Log("[SNAPSHOT] Export failed or truncated '%s' (truncated=%d)", outName, g_snapBuf.Truncated);
+        return false;
+    }
+    Logger::Log("[SNAPSHOT] Exported dry-run '%s' (Friends=%d Enemies=%d Allies=%d Warheads=%d Verses=%d Probes=%d Retargets=%d Cease=%d)",
                 outName, g_snapCtx.FriendCount, g_snapCtx.EnemyCount, g_snapCtx.AllyCount,
                 g_snapBuf.WarheadCount, g_snapBuf.VersesCount, g_snapBuf.ProbeCount,
                 g_snapBuf.Telemetry.Retargets, g_snapBuf.Telemetry.CeaseFires);

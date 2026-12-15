@@ -40,6 +40,22 @@ set(SFC_DLL_SOURCES
     src/hooks/probe_hooks.cpp
 )
 
+# Both editions share a compatibility fingerprint. Reconfigure on source
+# changes, including headers. This detects accidental mixups, not tampering.
+file(GLOB_RECURSE SFC_HEADERS CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+    "src/*.h" "third_party/YRpp/*.h" "third_party/YRpp/*.inl")
+set(SFC_COMPAT_INPUTS CMakeLists.txt ${SFC_DLL_SOURCES} ${SFC_HEADERS})
+set(SFC_COMPAT_HASH "${CMAKE_CXX_COMPILER_VERSION}")
+foreach(input IN LISTS SFC_COMPAT_INPUTS)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+    file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${input}" digest)
+    string(APPEND SFC_COMPAT_HASH "${input}=${digest}\n")
+endforeach()
+string(SHA256 SFC_COMPAT_HASH "${SFC_COMPAT_HASH}")
+string(SUBSTRING "${SFC_COMPAT_HASH}" 0 8 SFC_COMPAT_ID)
+set_source_files_properties(src/bridge/mp_b3_transport.cpp PROPERTIES
+    COMPILE_DEFINITIONS "SFC_COMPAT_ID=0x${SFC_COMPAT_ID}u")
+
 # Strictly match YR 1.001 / Ares 3.0 / yrpp-spawner ABI baseline:
 # - /Zp8: 8-byte struct packing (critical for YRpp layout static_asserts)
 # - /EHs-c- /GR- /GS-: disable C++ exceptions, RTTI, security cookie

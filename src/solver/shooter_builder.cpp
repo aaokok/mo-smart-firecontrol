@@ -490,7 +490,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             if (!infMc) {
                 // Fixed-slot MC (YURI/YURIPR/YURIX/YAPSYT): strictly mirror vanilla CannotControlAnyMore().
                 // Never auto-switch when slots are full so captured units pulled back to base never betray the player!
-                if (curCtrlNodes >= maxCtrlNodes) {
+                if (!HasCaptureSlot(infMc, pCap->ControlNodes.Count, pCap->MaxControlNodes)) {
                     return;
                 }
             } else {

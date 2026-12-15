@@ -61,7 +61,7 @@ flowchart TD
    - **Hook E（可选目标闪烁抑制）**：**`0x004C6CB0`**（`sz=0x6`，`EventClass::Execute` 入口），仅在实测需要压制插件切靶引发的目标 7 帧闪烁时启用。
 3. **加载器与合规硬保护**
    - 优先在离线单机/遭遇战环境下验证 MO 自带 `Syringe 0.7.3.0 mo` 自动加载 `.syhks00` + `SyringeHandshake`；如需隔离实验，可用开源 `SyringeEx` 配合 `-i=` 参数独立拉起，绝不改动原版 `Syringe.exe` 与游戏目录文件。
-   - **合规硬边界**：Hook A 入口强校验 `SessionClass::Instance.GameMode`——仅允许 `Campaign`、`Skirmish`（以及显式开启实验标志的本地 `LAN`），一旦检测到 `GameMode::Internet` 或观战/录像状态立即彻底静默并清零状态。
+   - **会话边界**　`session_policy.h` 统一限制求解、发包和执行。战役和遭遇战允许本机玩家操作。Internet、未知会话、默认 LAN 静默。实验 LAN 的参与者、观战端和录像权限见 [B3 v2 规范](mp-b3-reference/01-b3-protocol-and-architecture.md)。
 
 ---
 
