@@ -34,6 +34,7 @@
 | [06-source-verification-notes.md](docs/06-source-verification-notes.md) | 源码与本机二进制底层核验记录（7 项重大静态纠偏、Ares 3.0 偏移、函数纯净性审计、4 路零碰撞 Hook 清单与实机校验项） |
 | [07-solver-v2-implementation-and-milestones.md](docs/07-solver-v2-implementation-and-milestones.md) | V2 模块化求解器现行实现基线、历史阶段修补摘要（Step 3~4C / B3 联机加固 / 武器路由与 LOS 预算）及当前回归数据 |
 | [08-active-review-backlog.md](docs/08-active-review-backlog.md) | 当前有效未闭环审查待办清单（联机 B3 协议、离线工具与边界收口优先级） |
+| [09-step5-tactical-micro-v3-design.md](docs/09-step5-tactical-micro-v3-design.md) | Step 5 局部战术微操（V3）预研与架构设计文档（短缰绳微位移、玩家意图隔离与 MO 特殊单位适配矩阵） |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
 
@@ -45,7 +46,7 @@
 mo-smart-firecontrol/
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
-├── docs/                           # 精简现行设计、核验、V2 实现基线、现行待办与联机 B3 查修中心（01~08 + mp-b3-reference/）
+├── docs/                           # 精简现行设计、核验、V2 实现基线、现行待办、V3 预研与联机 B3 查修中心（01~09 + mp-b3-reference/）
 ├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
@@ -97,3 +98,13 @@ mo-smart-firecontrol/
   .\scripts\deploy_local_test.ps1 -Action collect-log              # 收集日志至 build/logs/
   .\scripts\deploy_local_test.ps1 -Action uninstall                # 一键卸载恢复原版
   ```
+
+---
+
+## 五、开源协议与第三方致谢
+
+- **本项目开源协议**：本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 开源，详见 [LICENSE](LICENSE)（Copyright © 2026 aaokok）。基于本项目的修改与再分发须遵守 GPL-3.0 协议要求。
+- **第三方依赖致谢**：
+  - [third_party/YRpp](third_party/YRpp)：源自 [Phobos-developers/YRpp](https://github.com/Phobos-developers/YRpp)（锁定 commit `166878e`，含源自 TS++ 的 GPL-3.0-or-later 组件），用于 Yuri's Revenge 1.001 引擎结构体与 Syringe Hook 交互。
+  - 感谢 **Ares Developers**、**Phobos Developers**、**CnCNet / Syringe** 及 **Mental Omega** 社区提供的引擎生态与技术资料。
+- **非官方声明**：本项目为独立的第三方技术研究插件，与 Electronic Arts、MentalMeisters（Mental Omega）或 Ares/CnCNet 团队无官方隶属关系。
