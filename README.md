@@ -3,7 +3,7 @@
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos 引擎）** 的游戏内智能交火与战术微操插件项目文档与工程工作区。
 
 > **合规与使用边界声明**
-> 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后应随时保持游戏目录可一键回滚至原版状态（配合 `d:\心灵终结\_MO_Mod_Backup\一键恢复原版.bat`）。
+> 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后请通过 `scripts/deploy_local_test.ps1 -Action uninstall` 或直接删除游戏根目录下的 `SmartFireControl.dll` 恢复原版状态。
 
 ---
 
@@ -36,7 +36,7 @@
 | [08-active-review-backlog.md](docs/08-active-review-backlog.md) | 当前有效未闭环审查待办清单（联机 B3 协议、离线工具与边界收口优先级） |
 | [09-step5-tactical-micro-v3-design.md](docs/09-step5-tactical-micro-v3-design.md) | Step 5 局部战术微操（V3）预研与架构设计文档（短缰绳微位移、玩家意图隔离与 MO 特殊单位适配矩阵） |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
-| [references/README.md](references/README.md) | 已拉取的 5 个外部只读参考仓库清单与源码导航（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`） |
+| `references/`（本地可选目录，未入库） | 外部只读逆向参考仓库目录（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`，由 `.gitignore` 忽略，构建无需拉取；上游索引见 [03-upstream-projects-and-code-map.md](docs/mp-b3-reference/03-upstream-projects-and-code-map.md)） |
 
 ---
 
@@ -44,10 +44,11 @@
 
 ```text
 mo-smart-firecontrol/
+├── LICENSE                         # GNU General Public License v3.0 (GPL-3.0)
 ├── README.md
 ├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
 ├── docs/                           # 精简现行设计、核验、V2 实现基线、现行待办、V3 预研与联机 B3 查修中心（01~09 + mp-b3-reference/）
-├── references/                     # 外部只读逆向与轻量 DLL 参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
+├── references/                     # （本地可选，已 .gitignore）外部只读逆向参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
 │   ├── dllmain.cpp                 # SyringeHandshake 导出、Debug/Auto 双版本入口与 DLL 生命周期管理
@@ -75,6 +76,14 @@ mo-smart-firecontrol/
 ---
 
 ## 四、快速构建、测试与部署
+
+> **本地默认路径说明（外部环境复现必读）**
+> - 脚本与离线仿真器中的默认路径为作者本地开发路径（MO 根目录默认 `d:\心灵终结`，离线规则默认 `d:\心灵终结\_MO_Mod_Backup\rulesmo.ini.orig`；Visual Studio 优先通过 `vswhere.exe` 自动探测，仅在未找到时回退 `E:\Microsoft Visual Studio\Community`）。
+> - 在其他机器构建、校验或部署时，请显式传入你本机的路径参数：
+>   - Hook 校验：`python tools\check_ares_hooks.py --game-dir "<你的MO目录>" --verify-dll build\release\debug\SmartFireControl.dll`
+>   - 部署/卸载：`.\scripts\deploy_local_test.ps1 -Action install -Edition debug -GameDir "<你的MO目录>"`
+>   - 离线仿真器：`.\build\x86-release\sfc_sim.exe --rules "<你的rulesmo.ini路径>" --tests-only --strict`
+> - `docs/` 中出现的 `d:\心灵终结\...` 及 `file:///d:/心灵终结/...` 为本地开发勘测记录，在 GitHub 网页端无法直接跳转，请结合对应 MO 3.3.6 `rulesmo.ini` 节名与行号查阅。
 
 在仓库根目录执行：
 
