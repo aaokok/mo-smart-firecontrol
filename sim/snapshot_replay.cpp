@@ -827,7 +827,7 @@ ReplaySummary ReplayDecisionSnapshot(
             }
         }
 
-        // Microscope mode: inspect Top-3 candidates for selected shooter(s)
+        // Microscope mode: inspect selected candidates for selected shooter(s)
         if (explainFriendIdx != -1) {
             std::printf("  [MICROSCOPE - RANKED BEFORE NATIVE CHECKS, IN SOLVE ORDER]\n");
             for (int oi = 0; oi < g_replayCtx.FriendCount; ++oi) {

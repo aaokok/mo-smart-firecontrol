@@ -544,6 +544,9 @@ bool ScoreFriendVsEnemyInternal(
                 score *= FastOverkillPenalty(effRatio);
             }
         }
+        if (shotDmg >= allocHp) {
+            score *= (1.0 + kFinishKillBonus);
+        }
     } else {
         const double realHp = (e.RealRawHp > 1.0) ? e.RealRawHp : 1.0;
         const double denom = (realHp > shotDmg) ? realHp : shotDmg;
@@ -851,7 +854,7 @@ TargetChoiceResult SelectBestTargetForFriend(
             res.CandCount = 1;
         }
     } else if (!f.HasAoeWeapon) {
-        // Non-AOE obstacle-sensitive weapon (cliff/wall/arcing): retain fixed Top-3 candidates for Step 4 LOS fallback
+        // Non-AOE obstacle-sensitive weapon (cliff/wall/arcing): retain up to kFallbackTopK candidates for Step 4 LOS fallback
         TargetCand normTop[kFallbackTopK]{};
         int normCount = 0;
         TargetCand fallTop[kFallbackTopK]{};
@@ -901,7 +904,7 @@ TargetChoiceResult SelectBestTargetForFriend(
             }
         }
     } else {
-        // Two-Stage Top-5 AOE candidate collection + splash & friendly-fire refinement (exports Top-3 for LOS fallback)
+        // Two-Stage Top-5 AOE candidate collection + splash & friendly-fire refinement (exports up to kFallbackTopK for LOS fallback)
         AoeCand normTop[kAoeTopK]{};
         int normCount = 0;
         AoeCand fallTop[kAoeTopK]{};

@@ -613,6 +613,79 @@ bool TestSyncedOrderAdmission() noexcept {
     return true;
 }
 
+bool TestReadySoonSortUsesExactRearm() noexcept {
+    g_testCtx.FriendCount = 6;
+    auto friendAt = [](int i, int16_t rearm, double volley, uint32_t uid) {
+        auto& f = g_testCtx.Friends[i];
+        f = FriendSnap{};
+        f.RearmLeft = rearm;
+        f.IsReadySoon = rearm <= 10;
+        f.PeakShotDmg = volley;
+        f.UniqueId = uid;
+        g_testCtx.FriendOrder[i] = static_cast<int16_t>(i);
+    };
+    friendAt(0, 7, 400, 10); // All of these are ReadySoon; the stronger, later one must not leapfrog.
+    friendAt(1, 2, 80, 20);
+    friendAt(2, 2, 100, 30);
+    friendAt(3, 2, 100, 15);
+    friendAt(4, 10, 500, 1);
+    friendAt(5, 11, 1000, 2);
+    constexpr int16_t expected[]{3, 2, 1, 0, 4, 5};
+    SortFriendShooters(g_testCtx);
+    if (!std::equal(expected, expected + 6, g_testCtx.FriendOrder)) return false;
+    // Slot 5 crosses into ReadySoon next frame. It still follows slot 4.
+    for (int i = 0; i < 6; ++i) {
+        auto& f = g_testCtx.Friends[i];
+        --f.RearmLeft;
+        f.IsReadySoon = f.RearmLeft <= 10;
+    }
+    SortFriendShooters(g_testCtx);
+    return std::equal(expected, expected + 6, g_testCtx.FriendOrder);
+}
+
+bool TestSortPreservesHardLockAndChannelPriority() noexcept {
+    g_testCtx.FriendCount = 4;
+    for (int i = 0; i < 4; ++i) {
+        g_testCtx.Friends[i] = FriendSnap{};
+        g_testCtx.Friends[i].UniqueId = static_cast<uint32_t>(i + 1);
+        g_testCtx.FriendOrder[i] = static_cast<int16_t>(i);
+    }
+    g_testCtx.Friends[1].ActiveChannel = ChannelBits::Temporal;
+    g_testCtx.Friends[1].RearmLeft = 4;
+    g_testCtx.Friends[2].ActiveChannel = ChannelBits::MindControl;
+    g_testCtx.Friends[2].RearmLeft = 10;
+    g_testCtx.Friends[3].HardLocked = true;
+    g_testCtx.Friends[3].RearmLeft = 18;
+    g_testCtx.Friends[3].IsReadySoon = false;
+    constexpr int16_t expected[]{3, 2, 1, 0};
+    SortFriendShooters(g_testCtx);
+    return std::equal(expected, expected + 4, g_testCtx.FriendOrder);
+}
+
+bool TestTier0AllocationBoundary() noexcept {
+    ResetTestEnv();
+    AddAlly(kUnitPanther, 201, 1000, 1000);
+    const int master = AddEnemy(kUnitPanther, 101, 1200, 1000, 170.0);
+    const int hostage = AddEnemy(kUnitPanther, 102, 1220, 1000);
+    const int suicide = AddEnemy(kUnitPanther, 103, 1220, 1050, 170.0);
+    auto& m = g_testCtx.Enemies[master];
+    auto& h = g_testCtx.Enemies[hostage];
+    auto& s = g_testCtx.Enemies[suicide];
+    h.IsHostage = true;
+    h.MasterIdx = static_cast<int16_t>(master);
+    s.IsSuicide = true;
+    s.IncomingRawDmg = 200.0;
+
+    m.IncomingRawDmg = 199.0;
+    RunEnemySemanticPreprocess(g_testCtx);
+    if (m.Tier != 0 || !m.IsHostageMaster || !s.IsSuicide || s.Tier != 0 ||
+        m.AlreadyLethal || std::abs(m.AllocHp - 1.02) > 1e-6 ||
+        s.AlreadyLethal || std::abs(s.AllocHp - 231.2) > 1e-6) return false;
+    m.IncomingRawDmg = 200.0;
+    RunEnemySemanticPreprocess(g_testCtx);
+    return m.AllocHp == 0.0 && m.AlreadyLethal && !s.AlreadyLethal;
+}
+
 struct BudgetOps : MockEngineOps {
     uint32_t FinalUid = 0;
     FireError Response = FireError::OK;
@@ -750,7 +823,10 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T13_HeavyLosBudgetBoundary",         TestHeavyLosBoundary },
         { "T14_LosMemoExpiredCollision",        TestLosCollision },
         { "T15_WarpInputVsReservation",         TestWarpReservation },
-        { "T16_SyncedOrderAdmission",           TestSyncedOrderAdmission }
+        { "T16_SyncedOrderAdmission",           TestSyncedOrderAdmission },
+        { "T17_ReadySoonSortUsesExactRearm",    TestReadySoonSortUsesExactRearm },
+        { "T18_HardLockAndChannelPriority",     TestSortPreservesHardLockAndChannelPriority },
+        { "T19_Tier0AllocationBoundary",       TestTier0AllocationBoundary }
     };
 
     UnitTestSummary sum{};
@@ -1128,11 +1204,12 @@ bool TestReal_FinishAliveArmedTowerBeforeTier2Power(RulesMoDb& db) noexcept {
 }
 
 // R_T8: Cooling Direct shooters sort by exact ascending RearmLeft (time-translation invariant)
-// and continuously deduct AllocHp after all IsReadySoon shooters, preventing turret ping-pong
+// and deduct AllocHp in the rearm order, preventing turret ping-pong
 // when teammates transition across readyWindow; also never bypass inAutoCooldown on projected-only lethal.
 bool TestReal_CoolingDeductionPreventsPingPong(RulesMoDb& db) noexcept {
-    // Part A: Exact Zone B F=600 setup (4 cooling MAMMs: Rearm=39,43,46 on TESLA HP=476; 4th Rearm=73 on ATESLA HP=562)
-    // Earlier-cooling MAMMs deduct TESLA AllocHp (533 -> 0), so 4th MAMM stays on ATESLA (0 wasted retargets!).
+    // Part A: Zone B F=600 setup (4 cooling MAMMs: Rearm=39,43,46 on TESLA HP=476; 4th Rearm=73 on ATESLA HP=562)
+    // With kSafetyTier1=1.07, TESLA AllocHp = 476 * 1.07 = 509.32; first 2 cooling MAMMs (2 * 260 = 520)
+    // already saturate TESLA, freeing fM2 cleanly to ATESLA while fM3 stays on ATESLA (zero ping-pong!).
     ResetRealTestCtx(db);
     const int eAtesla = AddRealEnemy(db, "ATESLA", 1600, 1000, 562.0 / 850.0, 0.0);
     const int eTesla  = AddRealEnemy(db, "TESLA",  1700, 1100, 476.0 / 850.0, 0.0);
@@ -1156,8 +1233,10 @@ bool TestReal_CoolingDeductionPreventsPingPong(RulesMoDb& db) noexcept {
     RealBoundaryEngineOps opsA{};
     SolveCycleTelemetry telA{};
     RunSolveAndDispatch(g_testCtx, 600, 64, opsA, telA);
-    // All 4 keep their targets (fM3 must NOT ping-pong from ATESLA to TESLA!)
-    const bool partA = (telA.Retargets == 0 && opsA.AssignedEnemy[fM3] == -1);
+    // fM0 & fM1 stay on TESLA (520 >= 509.32); fM2 redirects cleanly to ATESLA; fM3 stays on ATESLA (no ping-pong!)
+    const bool partA = (opsA.AssignedEnemy[fM0] == -1 && opsA.AssignedEnemy[fM1] == -1 &&
+                        opsA.AssignedEnemy[fM2] == eAtesla && opsA.AssignedEnemy[fM3] == -1 &&
+                        telA.Retargets == 1);
 
     // Part B: Exact ascending RearmLeft ordering must keep ReadySoon strictly before Cooling
     // AND order earlier-cooling (Rearm=35) strictly before later-cooling (Rearm=36) regardless of UniqueId.

@@ -3,6 +3,7 @@
 #include "sim_real_arena.h"
 #include "sim_unit_tests.h"
 #include "snapshot_replay.h"
+#include "solver/solver_context.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -67,7 +68,8 @@ int main(int argc, char** argv) {
                         sfc::sim::RulesMoDb::kDefaultMoRulesPath);
             std::printf("  --replay <json>     Replay a live F9 decision snapshot JSON & check parity/diffs\n");
             std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
-            std::printf("  --explain <all|N>   With --replay, print Top-3 candidate score breakdown\n");
+            std::printf("  --explain <all|N>   With --replay, print up to %d candidate scores\n",
+                        sfc::solver_cfg::kFallbackTopK);
             std::printf("  --synthetic         Run built-in synthetic scenarios instead of real MO rules\n");
             std::printf("  --tests-only        Run Level 1 deterministic regression tests only\n");
             std::printf("  --arena-only        Run Level 2 30 FPS A/B combat arena only\n");
