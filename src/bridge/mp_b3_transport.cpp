@@ -2,10 +2,12 @@
 
 #include "bridge/ares_interop.h"
 #include "bridge/config.h"
+#include "bridge/core_rules_signature.h"
 #include "bridge/logger.h"
 #include "control/order_dispatcher.h"
 #include "solver/solver_pipeline.h"
 
+#include <BulletTypeClass.h>
 #include <CaptureManagerClass.h>
 #include <CCINIClass.h>
 #include <CellClass.h>
@@ -71,6 +73,22 @@ struct PendingOrderEntry {
     uint8_t     Reason      = 0;
 };
 
+// Local bindings detect reloads or invalidated storage. Pointers never enter the shared signature.
+struct CoreRuleBindings {
+    const void* Scenario;
+    const void* Rules;
+    const void* Technos;
+    const void* Weapons;
+    const void* Warheads;
+    int TechnoCount;
+    int WeaponCount;
+    int WarheadCount;
+    uint32_t MapToken;
+    uint32_t IniHash;
+    uint32_t AresVersion;
+    bool operator==(const CoreRuleBindings&) const = default;
+};
+
 struct MpB3RuntimeState {
     bool InitLogged              = false;
     bool PrevShiftF12Down        = false;
@@ -78,6 +96,7 @@ struct MpB3RuntimeState {
     bool PrevObsF7Down           = false;
 
     LanAdmission Admission{};
+    CoreRulesCache<CoreRuleBindings> RuleCache{};
     bool CapabilityQueued = false;
     bool PendingStatusBroadcast  = false;
     FireControlMode PendingStatusMode = FireControlMode::Off;
@@ -107,6 +126,124 @@ LanRoster ReadRoster() noexcept {
         if (house->IsHumanPlayer && !roster.Add(i, house->IsInitiallyObserver())) return {};
     }
     return roster;
+}
+
+uint32_t ComputeCoreRulesSignature(std::string_view map, uint32_t legacyHash) noexcept {
+    CoreRulesHasher h;
+    h.Name(map);
+    h.Number(legacyHash);
+    const auto* rules = RulesClass::Instance;
+    if (!rules) return 0;
+    h.Number(rules->MinDamage);
+    h.Number(rules->MaxDamage);
+    h.Number(rules->Gravity);
+    h.Number(rules->BallisticScatter);
+    auto optionalName = [](CoreRulesHasher& out, const auto* type) {
+        out.Byte(type ? 1 : 0);
+        if (type) out.Name(BoundedRuleName(type->ID));
+    };
+    if (!AddCoreTable(h, TechnoTypeClass::Array, [&](auto& out, const TechnoTypeClass& type) {
+        out.Name(BoundedRuleName(type.ID));
+        out.Number(type.Strength);
+        out.Number(type.Cost);
+        out.Number(static_cast<uint32_t>(type.Armor));
+        out.Number(type.Speed);
+        out.Number(type.Ammo);
+        out.Number(type.InitialAmmo);
+        for (const auto& slot : type.Weapon) optionalName(out, slot.WeaponType);
+        for (const auto& slot : type.EliteWeapon) optionalName(out, slot.WeaponType);
+        return true;
+    })) return 0;
+
+    if (!AddCoreTable(h, WeaponTypeClass::Array, [&](auto& out, const WeaponTypeClass& type) {
+        out.Name(BoundedRuleName(type.ID));
+        out.Number(type.Damage);
+        out.Number(type.AmbientDamage);
+        out.Number(type.ROF);
+        out.Number(type.Range);
+        out.Number(type.MinimumRange);
+        out.Number(type.Speed);
+        out.Number(type.Burst);
+        out.Byte(type.OmniFire);
+        out.Byte(type.Lobber);
+        optionalName(out, type.Warhead);
+        optionalName(out, type.Projectile);
+        if (const auto* projectile = type.Projectile) {
+            out.Byte(projectile->AA);
+            out.Byte(projectile->AG);
+            out.Byte(projectile->Inaccurate);
+            out.Byte(projectile->FlakScatter);
+            out.Byte(projectile->Arcing);
+            out.Byte(projectile->SubjectToCliffs);
+            out.Byte(projectile->SubjectToWalls);
+            out.Byte(projectile->SubjectToElevation);
+            optionalName(out, projectile->AirburstWeapon);
+        }
+        return true;
+    })) return 0;
+
+    if (!AddCoreTable(h, WarheadTypeClass::Array, [](auto& out, const WarheadTypeClass& type) {
+        out.Name(BoundedRuleName(type.ID));
+        out.Real(type.CellSpread);
+        out.Real(type.PercentAtMax);
+        out.Byte(type.AffectsAllies);
+        out.Byte(type.MindControl);
+        out.Byte(type.Temporal);
+        out.Byte(type.Wall);
+        for (double value : type.Verses) out.Real(value);
+
+        // Use read-only loaded data, not a damage probe. An inaccessible extension is not proof of compatibility.
+        const auto verses = AresInterop::ViewVersesDirect(&type);
+        if (verses.empty()) return false;
+        out.Number(static_cast<uint32_t>(verses.size()));
+        for (const auto& value : verses) {
+            out.Real(value.Verses);
+            out.Byte((value.ForceFire ? 1u : 0u) |
+                     (value.Retaliate ? 2u : 0u) |
+                     (value.PassiveAcquire ? 4u : 0u));
+        }
+        const auto ext = AresInterop::ReadWarheadExt(&type);
+        if (!ext.Valid) return false;
+        out.Number(ext.EmpDuration);
+        out.Number(ext.EmpCap);
+        out.Byte(ext.AffectsEnemies);
+        out.Number(ext.DisableWeaponsDuration);
+        out.Number(ext.AttachEffectDuration);
+        out.Byte(ext.AttachEffectCumulative);
+        out.Real(ext.AttachEffectFirepowerMult);
+        out.Real(ext.AttachEffectArmorMult);
+        out.Real(ext.AttachEffectRofMult);
+        out.Real(ext.AttachEffectSpeedMult);
+        return true;
+    })) return 0;
+
+    return h.Result();
+}
+
+uint32_t ObserveCoreRules(const LanRoster& roster, int engineCount, int expectedCount, int frame) noexcept {
+    const auto* scenario = ScenarioClass::Instance;
+    const auto* rules = RulesClass::Instance;
+    const auto fullMap = scenario ? BoundedRuleName(scenario->FileName) : std::string_view{};
+    const auto slash = fullMap.find_last_of("/\\");
+    const auto map = slash == std::string_view::npos ? fullMap : fullMap.substr(slash + 1);
+    const auto& technos = TechnoTypeClass::Array;
+    const auto& weapons = WeaponTypeClass::Array;
+    const auto& warheads = WarheadTypeClass::Array;
+    const auto& ares = AresInterop::GetStatus();
+    if (map.empty() || !rules || !ares.DirectInteropEnabled || !roster.Valid(engineCount, expectedCount) ||
+        !CoreTableReady(technos) || !CoreTableReady(weapons) || !CoreTableReady(warheads)) {
+        g_mp.RuleCache.Reset();
+        return 0;
+    }
+
+    CoreRulesHasher local;
+    local.Name(fullMap);
+    const auto legacyHash = static_cast<uint32_t>(CCINIClass::RulesHash);
+    const CoreRuleBindings bindings{scenario, rules, technos.Items, weapons.Items, warheads.Items,
+        technos.Count, weapons.Count, warheads.Count, local.Result(), legacyHash, ares.PeTimestamp};
+    return g_mp.RuleCache.Refresh(true, bindings, frame, [&]() {
+        return ComputeCoreRulesSignature(map, legacyHash);
+    });
 }
 
 inline uint32_t HashUid(uint32_t uid) noexcept {
@@ -774,11 +911,19 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
 
     auto& admission = g_mp.Admission;
     const auto& ares = AresInterop::GetStatus();
-    const bool blocked = admission.Blocked;
-    admission.Observe(ReadRoster(), sess.MPlayerCount, Config::Get().ExpectedLanParticipants,
-                      SFC_COMPAT_ID, ares.DirectInteropEnabled ? ares.PeTimestamp : 0u, CCINIClass::RulesHash);
-    if (!blocked && admission.Blocked) {
-        Logger::Log("[MP-B3][BLOCKED] Participant list or compatibility changed at F=%d", frame);
+    if (admission.Blocked) {
+        g_mp.RuleCache.Reset();
+        return;
+    }
+    const int expectedCount = Config::Get().ExpectedLanParticipants;
+    const LanRoster roster = ReadRoster();
+    const uint32_t coreRules = ObserveCoreRules(roster, sess.MPlayerCount, expectedCount, frame);
+    admission.Observe(roster, sess.MPlayerCount, expectedCount, SFC_COMPAT_ID,
+                      ares.DirectInteropEnabled ? ares.PeTimestamp : 0u, coreRules);
+    if (admission.Blocked) {
+        g_mp.RuleCache.Reset();
+        Logger::Log("[MP-B3][BLOCKED] Participant list or core rules unavailable/changed at F=%d", frame);
+        return;
     }
     // Every endpoint (also Debug Off and initial OB) confirms once. Playback
     // only consumes recorded events. A full OutList retries on the next send frame.
@@ -788,9 +933,10 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
     }
     if (!admission.Ready()) {
         if (!admission.Blocked && frame % 150 == 0) {
-            Logger::Log("[MP-B3][WAIT] F=%d engine=%d expected=%d roster=%06X confirmed=%06X rules=%08X",
-                frame, sess.MPlayerCount, Config::Get().ExpectedLanParticipants,
-                admission.Roster.Members, admission.Confirmed, static_cast<unsigned>(CCINIClass::RulesHash));
+            Logger::Log("[MP-B3][WAIT] F=%d engine=%d expected=%d roster=%06X confirmed=%06X "
+                "core=%08X state=%s (not full rules/map verification)",
+                frame, sess.MPlayerCount, expectedCount, admission.Roster.Members, admission.Confirmed,
+                coreRules, coreRules ? "awaiting peers" : "unavailable");
         }
         return;
     }
@@ -898,8 +1044,8 @@ void MpB3Transport::OnEventExecute(EventClass* pEvent) noexcept {
         admission.Confirm(houseIdx, pEvent->Archive.Whom2.m_RTTI,
             static_cast<uint32_t>(pEvent->Archive.Whom1.m_ID),
             static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID));
-        Logger::Log("[MP-B3][CAP] F=%d house=%d version=%u fingerprint=%08X/%08X rules=%08X/%08X "
-                    "confirmed=%06X required=%06X ready=%d blocked=%d",
+        Logger::Log("[MP-B3][CAP] F=%d house=%d version=%u fingerprint=%08X/%08X core=%08X/%08X "
+                    "confirmed=%06X required=%06X ready=%d blocked=%d (not full rules/map verification)",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(pEvent->Archive.Whom2.m_RTTI),
             static_cast<uint32_t>(pEvent->Archive.Whom1.m_ID), admission.Fingerprint,
             static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID), admission.Rules,

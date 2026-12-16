@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #ifndef SFC_OFFLINE_SIM
 #include <windows.h>
 #endif
@@ -82,6 +83,9 @@ public:
 
     // Preferred zero-truncation direct read via WarheadTypeClass + 0x1CC -> +0x24
     static bool ReadVersesDirect(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept;
+
+    // Verified layout, read-only view for core rules compatibility checks.
+    static std::span<const AresVersesData> ViewVersesDirect(const WarheadTypeClass* pWH) noexcept;
 
     // Safe fallback via MapClass::GetTotalDamage with positive probe damage <= MaxDamage / 4
     static double ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t armorIdx) noexcept;

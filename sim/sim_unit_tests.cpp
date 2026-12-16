@@ -509,8 +509,8 @@ bool TestSessionScope() noexcept {
     using S = SessionScope;
     for (auto mode : { M::Internet, M::Unknown, M::LAN }) {
         for (bool optIn : { false, true }) {
-            for (int count : { 0, 1, 2, 8, 9 }) {
-                const bool allowed = mode == M::LAN && optIn && count >= 2 && count <= 8;
+            for (int count : { -1, 0, 1, 2, 8, 9 }) {
+                const bool allowed = mode == M::LAN && optIn && (count == 0 || (count >= 2 && count <= 8));
                 const auto scope = ClassifySession(mode, optIn, count);
                 if (scope != (allowed ? S::ExperimentalLan : S::Silent)) return false;
             }
@@ -537,6 +537,15 @@ bool TestLanQuorum() noexcept {
     lan.Observe(roster, 2, 3, 100, 200, 300);
     lan.Observe(roster, 3, 3, 100, 200, 0);
     if (lan.Roster.Members || lan.Ready()) return false;
+    {
+        LanAdmission automatic;
+        automatic.Observe(roster, 2, 0, 100, 200, 300);
+        if (automatic.Roster.Members || automatic.Ready()) return false;
+        automatic.Observe(roster, 3, 0, 100, 200, 300);
+        if (automatic.Roster.Members != roster.Members || automatic.Ready()) return false;
+        automatic.Observe(roster, 2, 0, 100, 200, 300);
+        if (!automatic.Blocked) return false;
+    }
     lan.Observe(roster, 3, 3, 100, 200, 300);
     if (lan.RecordMode(0, lan.Version, 2) || lan.CanOrder(0)) return false;
     auto legacy = lan;
