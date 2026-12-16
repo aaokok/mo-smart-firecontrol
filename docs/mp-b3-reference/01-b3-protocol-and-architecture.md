@@ -2,7 +2,7 @@
 
 ## B3 v2 准入与验收
 
-仅在全员知情的隔离 LAN 使用。以下两项位于 DLL 同目录 `SmartFireControl.ini` 的 `[SmartFireControl]` 节。新文件两个值均为 0，默认关闭。各端必须在知情同意后显式设 `ExperimentalLAN=1`，并显式设置 `ExpectedLanParticipants=0`（自动人数）或 2–8（固定人数）。缺项、非法值及 Internet/未知会话均不启用。修改后需重启。下例为自动人数配置。
+仅在全员知情的隔离 LAN 使用。以下两项位于 DLL 同目录 `SmartFireControl.ini` 的 `[SmartFireControl]` 节。新文件及旧配置缺项均默认 `ExperimentalLAN=1`、`ExpectedLanParticipants=0`（自动匹配 2–8 人），开箱即用；如需禁用 LAN 可显式设 `ExperimentalLAN=0`，如需锁定人数可设 `ExpectedLanParticipants=2..8`。显式填写非法值以及 Internet/未知会话均不启用。修改后需重启。下例为默认自动人数配置。
 
 ```ini
 [SmartFireControl]
@@ -13,7 +13,7 @@ ExpectedLanParticipants=0
 | 环境 | 本机操作 | 同步事件 |
 |---|---|---|
 | 战役、遭遇战中的活动玩家 | 单机模式和快捷键可用 | 不收发 B3 |
-| Internet、未知模式、未配置 LAN、单机录像 | 禁用 | 禁用 |
+| Internet、未知模式、已禁用 LAN、单机录像 | 禁用 | 禁用 |
 | 实验 LAN 等待确认 | 禁用求解、保护与诊断 | 只可发送一次 F5，接收兼容信息。禁止 F2/F3 |
 | 实验 LAN 已就绪的选手 | Debug 默认关闭，Auto 默认全军，本机模式同步后可求解 | 按 F4 同步状态执行有效选手的事件 |
 | 实验 LAN 初始观战者 | 仅在等待时发送 F5，禁用本机求解 | 就绪后只接收 |

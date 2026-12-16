@@ -134,7 +134,7 @@ int main() {
         {"determinism and input changes", StableAndSensitive},
         {"signature readiness, recheck and reset", CacheReadinessResetAndChanges},
         {"quorum and invalidation", QuorumAndInvalidation},
-        {"explicit opt-in and automatic/fixed counts", OptInAndCounts},
+        {"LAN enable/disable flag and automatic/fixed counts", OptInAndCounts},
     };
     int failed = 0;
     for (const auto& test : tests) {
