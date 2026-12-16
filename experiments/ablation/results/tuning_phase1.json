@@ -1,0 +1,1940 @@
+[
+  {
+    "name": "Full_V2",
+    "params": {
+      "name": "Full_V2",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10401.666666666666,
+    "van_ok": 17.05180490955075,
+    "van_ff": 98.41586976985849,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.26666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5588.333333333333,
+        "ok": 17.54260980284498,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.872275005252007,
+        "ff": 27.325,
+        "ret": 123.66666666666667
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 34.166666666666664,
+    "h2h_econ": 0.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "T1_Safety_1.03",
+    "params": {
+      "name": "T1_Safety_1.03",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.03,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.41666666666667,
+    "van_econ": 10495.208333333334,
+    "van_ok": 16.548730635536273,
+    "van_ff": 105.40911945016165,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 12136.666666666666,
+        "ok": 14.043603614269056,
+        "ff": 0.0,
+        "ret": 102.1
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 11093.333333333334,
+        "ok": 19.719314027495088,
+        "ff": 0.0,
+        "ret": 110.33333333333333
+      },
+      "S3_SuicideRush": {
+        "wr": 70.0,
+        "econ": 3336.6666666666665,
+        "ok": 17.270195220315873,
+        "ff": 0.0,
+        "ret": 76.93333333333334
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17588.333333333332,
+        "ok": 19.57116592171345,
+        "ff": 0.0,
+        "ret": 77.26666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 93.33333333333333,
+        "econ": 6376.666666666667,
+        "ok": 16.499221182672844,
+        "ff": 0.0,
+        "ret": 54.43333333333333
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.715309372410275,
+        "ff": 42.416666666666664,
+        "ret": 118.8
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8601.666666666666,
+        "ok": 13.22383667363727,
+        "ff": 0.0,
+        "ret": 230.76666666666668
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 12875.0,
+        "ok": 13.347199071776311,
+        "ff": 800.8562889346268,
+        "ret": 70.0
+      }
+    },
+    "h2h_wr": 88.33333333333333,
+    "h2h_econ": 2843.3333333333335,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 96.66666666666667,
+        "draw": 0.0,
+        "econ": 2443.3333333333335
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 96.66666666666667,
+        "draw": 0.0,
+        "econ": 2216.6666666666665
+      },
+      "S5_CliffStandoff": {
+        "wr": 70.0,
+        "draw": 20.0,
+        "econ": 2843.3333333333335
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 90.0,
+        "draw": 0.0,
+        "econ": 3870.0
+      }
+    }
+  },
+  {
+    "name": "T1_Safety_1.00",
+    "params": {
+      "name": "T1_Safety_1.00",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.0,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.41666666666667,
+    "van_econ": 10591.458333333334,
+    "van_ok": 16.533086024088536,
+    "van_ff": 105.6866120331222,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 12253.333333333334,
+        "ok": 13.939838163741426,
+        "ff": 0.0,
+        "ret": 100.6
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 11736.666666666666,
+        "ok": 19.357821801661483,
+        "ff": 0.0,
+        "ret": 103.5
+      },
+      "S3_SuicideRush": {
+        "wr": 70.0,
+        "econ": 3366.6666666666665,
+        "ok": 17.270195220315873,
+        "ff": 0.0,
+        "ret": 76.53333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17646.666666666668,
+        "ok": 19.508245728704203,
+        "ff": 0.0,
+        "ret": 77.9
+      },
+      "S5_CliffStandoff": {
+        "wr": 93.33333333333333,
+        "econ": 6408.333333333333,
+        "ok": 16.675997726839725,
+        "ff": 0.0,
+        "ret": 53.766666666666666
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.732123327767983,
+        "ff": 42.416666666666664,
+        "ret": 118.66666666666667
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8550.0,
+        "ok": 13.26563121232099,
+        "ff": 0.0,
+        "ret": 231.16666666666666
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 12816.666666666666,
+        "ok": 13.514835011356583,
+        "ff": 803.0762295983112,
+        "ret": 69.46666666666667
+      }
+    },
+    "h2h_wr": 68.33333333333333,
+    "h2h_econ": 2157.5,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 3.3333333333333335,
+        "draw": 0.0,
+        "econ": -1633.3333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "draw": 0.0,
+        "econ": 2633.3333333333335
+      },
+      "S5_CliffStandoff": {
+        "wr": 70.0,
+        "draw": 20.0,
+        "econ": 2931.6666666666665
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "draw": 0.0,
+        "econ": 4698.333333333333
+      }
+    }
+  },
+  {
+    "name": "T0_Trust85_1.20",
+    "params": {
+      "name": "T0_Trust85_1.20",
+      "safety_tier0": 1.2,
+      "tier0_min_real_hp_ratio": 0.0,
+      "tier0_inflight_trust": 0.85,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10674.375,
+    "van_ok": 17.284466285965756,
+    "van_ff": 95.00024476985848,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 4533.333333333333,
+        "ok": 17.463326993754887,
+        "ff": 0.0,
+        "ret": 70.53333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5588.333333333333,
+        "ok": 17.54260980284498,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 13415.0,
+        "ok": 20.75788446816485,
+        "ff": 0.0,
+        "ret": 103.83333333333333
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 34.166666666666664,
+    "h2h_econ": 0.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "T0_Trust90_1.10",
+    "params": {
+      "name": "T0_Trust90_1.10",
+      "safety_tier0": 1.1,
+      "tier0_min_real_hp_ratio": 0.0,
+      "tier0_inflight_trust": 0.9,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10674.375,
+    "van_ok": 17.284466285965756,
+    "van_ff": 95.00024476985848,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 4533.333333333333,
+        "ok": 17.463326993754887,
+        "ff": 0.0,
+        "ret": 70.53333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5588.333333333333,
+        "ok": 17.54260980284498,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 13415.0,
+        "ok": 20.75788446816485,
+        "ff": 0.0,
+        "ret": 103.83333333333333
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 34.166666666666664,
+    "h2h_econ": 0.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "T0_Floor35_1.25",
+    "params": {
+      "name": "T0_Floor35_1.25",
+      "safety_tier0": 1.25,
+      "tier0_min_real_hp_ratio": 0.35,
+      "tier0_inflight_trust": 0.85,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 96.66666666666667,
+    "van_econ": 10551.458333333334,
+    "van_ok": 17.2852825146384,
+    "van_ff": 102.55649476985849,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 83.33333333333333,
+        "econ": 5420.0,
+        "ok": 17.704309873844142,
+        "ff": 0.0,
+        "ret": 76.13333333333334
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5588.333333333333,
+        "ok": 17.54260980284498,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11545.0,
+        "ok": 20.523431417456752,
+        "ff": 60.45,
+        "ret": 112.2
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 34.166666666666664,
+    "h2h_econ": 0.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "Sort_ReadyExact",
+    "params": {
+      "name": "Sort_ReadyExact",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "ready_exact_then_dmg",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 96.25,
+    "van_econ": 10708.125,
+    "van_ok": 16.754954668239684,
+    "van_ff": 95.91693071307174,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11611.666666666666,
+        "ok": 14.511673910514638,
+        "ff": 0.0,
+        "ret": 94.4
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10736.666666666666,
+        "ok": 19.43619304197833,
+        "ff": 0.0,
+        "ret": 111.03333333333333
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3783.3333333333335,
+        "ok": 17.758009183388097,
+        "ff": 0.0,
+        "ret": 76.16666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17763.333333333332,
+        "ok": 19.648820778262966,
+        "ff": 0.0,
+        "ret": 72.43333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 93.33333333333333,
+        "econ": 6000.0,
+        "ok": 17.267847238009185,
+        "ff": 0.0,
+        "ret": 51.43333333333333
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 12558.333333333334,
+        "ok": 18.919689879791683,
+        "ff": 0.0,
+        "ret": 84.7
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 9870.0,
+        "ok": 12.874596800973508,
+        "ff": 0.0,
+        "ret": 239.96666666666667
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.622806512999066,
+        "ff": 767.3354457045741,
+        "ret": 61.13333333333333
+      }
+    },
+    "h2h_wr": 42.5,
+    "h2h_econ": 477.9166666666667,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -1750.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 43.333333333333336,
+        "draw": 0.0,
+        "econ": 13.333333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 43.333333333333336,
+        "draw": 20.0,
+        "econ": 410.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 83.33333333333333,
+        "draw": 0.0,
+        "econ": 3238.3333333333335
+      }
+    }
+  },
+  {
+    "name": "Sort_RangeAsc",
+    "params": {
+      "name": "Sort_RangeAsc",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "range_asc_then_dmg",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 91.25,
+    "van_econ": 10186.458333333334,
+    "van_ok": 16.925842296757004,
+    "van_ff": 78.04902131765247,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11611.666666666666,
+        "ok": 14.511673910514638,
+        "ff": 0.0,
+        "ret": 94.4
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10776.666666666666,
+        "ok": 19.581938737462888,
+        "ff": 0.0,
+        "ret": 134.9
+      },
+      "S3_SuicideRush": {
+        "wr": 43.333333333333336,
+        "econ": 323.3333333333333,
+        "ok": 17.015247459708082,
+        "ff": 0.0,
+        "ret": 78.33333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17763.333333333332,
+        "ok": 19.648820778262966,
+        "ff": 0.0,
+        "ret": 72.8
+      },
+      "S5_CliffStandoff": {
+        "wr": 86.66666666666667,
+        "econ": 5751.666666666667,
+        "ok": 17.067091566446702,
+        "ff": 0.0,
+        "ret": 53.0
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 12293.333333333334,
+        "ok": 19.783379904793097,
+        "ff": 0.0,
+        "ret": 96.13333333333334
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 9630.0,
+        "ok": 13.651920942710444,
+        "ff": 0.0,
+        "ret": 234.1
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 14.1466650741572,
+        "ff": 624.3921705412197,
+        "ret": 80.06666666666666
+      }
+    },
+    "h2h_wr": 29.166666666666668,
+    "h2h_econ": -1329.1666666666667,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -1750.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 76.66666666666667,
+        "draw": 0.0,
+        "econ": 653.3333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 40.0,
+        "draw": 30.0,
+        "econ": 566.6666666666666
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -4786.666666666667
+      }
+    }
+  },
+  {
+    "name": "Sort_Specialist",
+    "params": {
+      "name": "Sort_Specialist",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "specialist_first",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.41666666666667,
+    "van_econ": 10531.875,
+    "van_ok": 16.795970143979563,
+    "van_ff": 74.21234840822977,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11611.666666666666,
+        "ok": 14.511673910514638,
+        "ff": 0.0,
+        "ret": 94.4
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10640.0,
+        "ok": 20.603159107429626,
+        "ff": 0.0,
+        "ret": 157.06666666666666
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.26666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17763.333333333332,
+        "ok": 19.648820778262966,
+        "ff": 0.0,
+        "ret": 72.8
+      },
+      "S5_CliffStandoff": {
+        "wr": 86.66666666666667,
+        "econ": 5751.666666666667,
+        "ok": 17.067091566446702,
+        "ff": 0.0,
+        "ret": 53.0
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 12325.0,
+        "ok": 16.861370654802283,
+        "ff": 0.0,
+        "ret": 121.13333333333334
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8250.0,
+        "ok": 13.696108317114104,
+        "ff": 0.0,
+        "ret": 231.63333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 14100.0,
+        "ok": 14.491891371918484,
+        "ff": 593.6987872658382,
+        "ret": 76.1
+      }
+    },
+    "h2h_wr": 11.666666666666666,
+    "h2h_econ": -2024.1666666666667,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -1750.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 6.666666666666667,
+        "draw": 0.0,
+        "econ": -2023.3333333333333
+      },
+      "S5_CliffStandoff": {
+        "wr": 40.0,
+        "draw": 30.0,
+        "econ": 566.6666666666666
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -4890.0
+      }
+    }
+  },
+  {
+    "name": "Sort_Scarcity",
+    "params": {
+      "name": "Sort_Scarcity",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "scarcity_first",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 91.25,
+    "van_econ": 9930.208333333334,
+    "van_ok": 17.125710441250256,
+    "van_ff": 95.00024476985848,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11465.0,
+        "ok": 13.937692222634912,
+        "ff": 0.0,
+        "ret": 119.73333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10790.0,
+        "ok": 21.338433553653353,
+        "ff": 0.0,
+        "ret": 142.33333333333334
+      },
+      "S3_SuicideRush": {
+        "wr": 40.0,
+        "econ": -286.6666666666667,
+        "ok": 18.43938177547733,
+        "ff": 0.0,
+        "ret": 75.3
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.21715615086167,
+        "ff": 0.0,
+        "ret": 76.76666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5620.0,
+        "ok": 17.54102902503436,
+        "ff": 0.0,
+        "ret": 57.1
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11956.666666666666,
+        "ok": 17.604315733845667,
+        "ff": 0.0,
+        "ret": 114.83333333333333
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8703.333333333334,
+        "ok": 14.08203440763521,
+        "ff": 0.0,
+        "ret": 243.93333333333334
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 53.333333333333336,
+    "h2h_econ": 31.666666666666668,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 96.66666666666667,
+        "draw": 0.0,
+        "econ": 1516.6666666666667
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 30.0,
+        "draw": 0.0,
+        "econ": -1390.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "Hyst_TurretSoft",
+    "params": {
+      "name": "Hyst_TurretSoft",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.1,
+      "turret_cooling_hyst": 1.2,
+      "turret_soft_cooldown_hyst": 1.35,
+      "turret_cooldown_frames": 8,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 93.33333333333333,
+    "van_econ": 10091.25,
+    "van_ok": 16.83532053903736,
+    "van_ff": 97.5045653724208,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11318.333333333334,
+        "ok": 14.873533578791347,
+        "ff": 0.0,
+        "ret": 112.3
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10703.333333333334,
+        "ok": 19.34073776630781,
+        "ff": 0.0,
+        "ret": 129.56666666666666
+      },
+      "S3_SuicideRush": {
+        "wr": 66.66666666666667,
+        "econ": 2720.0,
+        "ok": 16.930269963086996,
+        "ff": 0.0,
+        "ret": 85.16666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.117228209313808,
+        "ff": 0.0,
+        "ret": 80.16666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 80.0,
+        "econ": 5033.333333333333,
+        "ok": 16.988725695656026,
+        "ff": 0.0,
+        "ret": 60.4
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11863.333333333334,
+        "ok": 18.84324567141289,
+        "ff": 32.83333333333333,
+        "ret": 135.06666666666666
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8190.0,
+        "ok": 13.536246745641174,
+        "ff": 0.0,
+        "ret": 260.56666666666666
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13050.0,
+        "ok": 14.052576682088851,
+        "ff": 747.2031896460334,
+        "ret": 67.66666666666667
+      }
+    },
+    "h2h_wr": 30.833333333333332,
+    "h2h_econ": -1005.4166666666666,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -3521.6666666666665
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 46.666666666666664,
+        "draw": 3.3333333333333335,
+        "econ": -100.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 43.333333333333336,
+        "draw": 20.0,
+        "econ": 143.33333333333334
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 33.333333333333336,
+        "draw": 0.0,
+        "econ": -543.3333333333334
+      }
+    }
+  },
+  {
+    "name": "Hyst_TurretAgile",
+    "params": {
+      "name": "Hyst_TurretAgile",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.08,
+      "turret_cooling_hyst": 1.12,
+      "turret_soft_cooldown_hyst": 1.25,
+      "turret_cooldown_frames": 4,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 93.75,
+    "van_econ": 10120.833333333334,
+    "van_ok": 16.917082870511273,
+    "van_ff": 97.32797879928317,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11318.333333333334,
+        "ok": 14.873533578791347,
+        "ff": 0.0,
+        "ret": 111.46666666666667
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10746.666666666666,
+        "ok": 19.409353244840403,
+        "ff": 0.0,
+        "ret": 129.63333333333333
+      },
+      "S3_SuicideRush": {
+        "wr": 66.66666666666667,
+        "econ": 2720.0,
+        "ok": 17.05868528315534,
+        "ff": 0.0,
+        "ret": 81.46666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.127039213272482,
+        "ff": 0.0,
+        "ret": 86.16666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 83.33333333333333,
+        "econ": 5063.333333333333,
+        "ok": 17.403034847754956,
+        "ff": 0.0,
+        "ret": 62.733333333333334
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11818.333333333334,
+        "ok": 18.91277310647464,
+        "ff": 34.725,
+        "ret": 135.13333333333333
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8340.0,
+        "ok": 13.529361487606431,
+        "ff": 0.0,
+        "ret": 269.2
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13108.333333333334,
+        "ok": 14.02288220219457,
+        "ff": 743.8988303942657,
+        "ret": 68.1
+      }
+    },
+    "h2h_wr": 30.0,
+    "h2h_econ": -1061.25,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 0.0,
+        "econ": -3521.6666666666665
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 43.333333333333336,
+        "draw": 3.3333333333333335,
+        "econ": -110.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 43.333333333333336,
+        "draw": 20.0,
+        "econ": 143.33333333333334
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 33.333333333333336,
+        "draw": 0.0,
+        "econ": -756.6666666666666
+      }
+    }
+  },
+  {
+    "name": "Score_ThreatFocus",
+    "params": {
+      "name": "Score_ThreatFocus",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.005,
+      "threat_weight": 0.55,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10422.083333333334,
+    "van_ok": 17.04778004492185,
+    "van_ff": 98.41266913410267,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11525.0,
+        "ok": 14.961122469427476,
+        "ff": 0.0,
+        "ret": 104.6
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10706.666666666666,
+        "ok": 19.538462589080368,
+        "ff": 0.0,
+        "ret": 114.1
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.1
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5736.666666666667,
+        "ok": 17.481507224379637,
+        "ff": 0.0,
+        "ret": 56.1
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.872275005252007,
+        "ff": 27.325,
+        "ret": 123.66666666666667
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.91761146585133,
+        "ff": 0.0,
+        "ret": 243.76666666666668
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.85758036227786,
+        "ff": 759.9763530728214,
+        "ret": 61.8
+      }
+    },
+    "h2h_wr": 35.0,
+    "h2h_econ": -125.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 53.333333333333336,
+        "draw": 0.0,
+        "econ": -133.33333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 20.0,
+        "econ": -206.66666666666666
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": -160.0
+      }
+    }
+  },
+  {
+    "name": "Score_KillShot",
+    "params": {
+      "name": "Score_KillShot",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.25,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10404.375,
+    "van_ok": 16.974860100459267,
+    "van_ff": 98.2230959811862,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.860097351908866,
+        "ff": 0.0,
+        "ret": 104.96666666666667
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10773.333333333334,
+        "ok": 19.318477526147227,
+        "ff": 0.0,
+        "ret": 122.76666666666667
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.33333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.18592385878763,
+        "ff": 0.0,
+        "ret": 76.76666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5528.333333333333,
+        "ok": 17.426533897857983,
+        "ff": 0.0,
+        "ret": 56.666666666666664
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.85088462017479,
+        "ff": 27.325,
+        "ret": 124.3
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.957573309886671,
+        "ff": 0.0,
+        "ret": 243.53333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13283.333333333334,
+        "ok": 13.711744793563275,
+        "ff": 758.4597678494898,
+        "ret": 61.96666666666667
+      }
+    },
+    "h2h_wr": 60.833333333333336,
+    "h2h_econ": 411.6666666666667,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "draw": 0.0,
+        "econ": 1750.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 53.333333333333336,
+        "draw": 0.0,
+        "econ": -106.66666666666667
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 28.333333333333332
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 53.333333333333336,
+        "draw": 0.0,
+        "econ": -25.0
+      }
+    }
+  },
+  {
+    "name": "Score_SharpFocus",
+    "params": {
+      "name": "Score_SharpFocus",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.15,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.0,
+    "van_econ": 10261.666666666666,
+    "van_ok": 16.928277232247293,
+    "van_ff": 87.75395754054743,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11291.666666666666,
+        "ok": 14.94492069041558,
+        "ff": 0.0,
+        "ret": 107.4
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10800.0,
+        "ok": 19.293021961358885,
+        "ff": 0.0,
+        "ret": 119.86666666666666
+      },
+      "S3_SuicideRush": {
+        "wr": 70.0,
+        "econ": 3066.6666666666665,
+        "ok": 17.000232382396568,
+        "ff": 0.0,
+        "ret": 80.73333333333333
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.280589157995955,
+        "ff": 0.0,
+        "ret": 76.93333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5736.666666666667,
+        "ok": 17.38789860242829,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11940.0,
+        "ok": 18.656530511477342,
+        "ff": 27.325,
+        "ret": 125.03333333333333
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 7890.0,
+        "ok": 13.918367087528713,
+        "ff": 0.0,
+        "ret": 248.5
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13516.666666666666,
+        "ok": 13.944657464376997,
+        "ff": 674.7066603243796,
+        "ret": 77.1
+      }
+    },
+    "h2h_wr": 40.0,
+    "h2h_econ": -7.5,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 43.333333333333336,
+        "draw": 0.0,
+        "econ": -796.6666666666666
+      },
+      "S5_CliffStandoff": {
+        "wr": 33.333333333333336,
+        "draw": 23.333333333333332,
+        "econ": -353.3333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 83.33333333333333,
+        "draw": 0.0,
+        "econ": 1120.0
+      }
+    }
+  },
+  {
+    "name": "LOS_FastTop5",
+    "params": {
+      "name": "LOS_FastTop5",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 1.35,
+      "ff_high_val_cease_ratio": -1.0,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 5,
+      "lazy_los_stagger_mod": 1,
+      "max_lazy_los_checks": 24
+    },
+    "van_wr": 96.66666666666667,
+    "van_econ": 10476.25,
+    "van_ok": 17.126543940902025,
+    "van_ff": 98.41586976985849,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.26666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 96.66666666666667,
+        "econ": 6185.0,
+        "ok": 18.140522053655175,
+        "ff": 0.0,
+        "ret": 59.766666666666666
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.872275005252007,
+        "ff": 27.325,
+        "ret": 123.66666666666667
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 13341.666666666666,
+        "ok": 13.84564066085957,
+        "ff": 760.001958158868,
+        "ret": 61.7
+      }
+    },
+    "h2h_wr": 42.5,
+    "h2h_econ": 583.3333333333334,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 70.0,
+        "draw": 13.333333333333334,
+        "econ": 2333.3333333333335
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  },
+  {
+    "name": "FF_StrictGuard",
+    "params": {
+      "name": "FF_StrictGuard",
+      "safety_tier0": 1.6,
+      "tier0_min_real_hp_ratio": 0.85,
+      "tier0_inflight_trust": -1.0,
+      "safety_tier1": 1.12,
+      "safety_tier2": 1.0,
+      "cost_weight": 0.01,
+      "threat_weight": 0.35,
+      "finish_kill_bonus": 0.0,
+      "low_hp_focus_exp": 1.0,
+      "shooter_sort_mode": "v2_default",
+      "ready_soon_threshold": 10,
+      "turret_hyst_tier1": 1.25,
+      "turret_cooling_hyst": 1.6,
+      "turret_soft_cooldown_hyst": -1.0,
+      "turret_cooldown_frames": 12,
+      "turretless_hyst_tier1": 1.25,
+      "ff_penalty_scale": 2.4,
+      "ff_high_val_cease_ratio": 1.15,
+      "aoe_splash_deduct_factor": 0.85,
+      "fallback_top_k": 3,
+      "lazy_los_stagger_mod": 3,
+      "max_lazy_los_checks": 12
+    },
+    "van_wr": 95.83333333333333,
+    "van_econ": 10532.916666666666,
+    "van_ok": 17.135390542465878,
+    "van_ff": 42.9843968196704,
+    "van_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 100.0,
+        "econ": 11583.333333333334,
+        "ok": 14.902627118565695,
+        "ff": 0.0,
+        "ret": 104.83333333333333
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 100.0,
+        "econ": 10633.333333333334,
+        "ok": 19.55118210371262,
+        "ff": 0.0,
+        "ret": 113.6
+      },
+      "S3_SuicideRush": {
+        "wr": 76.66666666666667,
+        "econ": 3813.3333333333335,
+        "ok": 17.487645445347695,
+        "ff": 0.0,
+        "ret": 77.26666666666667
+      },
+      "S4_SpecialSynergy": {
+        "wr": 100.0,
+        "econ": 17851.666666666668,
+        "ok": 20.26603579775841,
+        "ff": 0.0,
+        "ret": 76.63333333333334
+      },
+      "S5_CliffStandoff": {
+        "wr": 90.0,
+        "econ": 5588.333333333333,
+        "ok": 17.54260980284498,
+        "ff": 0.0,
+        "ret": 56.3
+      },
+      "S6_HostageRescue": {
+        "wr": 100.0,
+        "econ": 11953.333333333334,
+        "ok": 18.872275005252007,
+        "ff": 27.325,
+        "ret": 123.66666666666667
+      },
+      "S7_ArmorCounter_Bld": {
+        "wr": 100.0,
+        "econ": 8448.333333333334,
+        "ok": 13.946423342065033,
+        "ff": 0.0,
+        "ret": 243.03333333333333
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 100.0,
+        "econ": 14391.666666666666,
+        "ok": 14.514325724180598,
+        "ff": 316.55017455736316,
+        "ret": 59.2
+      }
+    },
+    "h2h_wr": 34.166666666666664,
+    "h2h_econ": 0.0,
+    "h2h_by_scen": {
+      "S1_ArmorSkirmish": {
+        "wr": 0.0,
+        "draw": 100.0,
+        "econ": 0.0
+      },
+      "S2_MixedArms_AOE": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      },
+      "S5_CliffStandoff": {
+        "wr": 36.666666666666664,
+        "draw": 26.666666666666668,
+        "econ": 0.0
+      },
+      "S8_MeleeFF_SlowTurn": {
+        "wr": 50.0,
+        "draw": 0.0,
+        "econ": 0.0
+      }
+    }
+  }
+]
