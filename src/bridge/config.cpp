@@ -1,4 +1,5 @@
 #include "bridge/config.h"
+#include "bridge/session_policy.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -46,8 +47,9 @@ void WriteDefaultIniIfMissing() noexcept {
         "; when RememberMode=1 / RememberHud=1.\r\n"
         "; ============================================================================\r\n"
         "[SmartFireControl]\r\n"
-        "; Isolated, consenting LAN only. Count all human clients including observers (2..8).\r\n"
-        "ExperimentalLAN=0\r\n"
+        "; Isolated, consenting LAN enabled by default; set 0 to disable LAN explicitly.\r\n"
+        "ExperimentalLAN=1\r\n"
+        "; 0 = automatic (default), or 2..8 human participants incl. observers. Invalid disables LAN.\r\n"
         "ExpectedLanParticipants=0\r\n"
         "; Default fire-control mode: 0=Off, 1=SelectedOnly, 2=AllUnits\r\n"
         "DefaultMode=1\r\n"
@@ -81,14 +83,14 @@ void Config::Init(HMODULE hModule) noexcept {
     BuildSiblingPath(hModule, "SmartFireControl.log", g_logPath, sizeof(g_logPath));
     WriteDefaultIniIfMissing();
 
-    // Reject partial numbers (e.g. "1foo") and unrecognized opt-in values.
-    auto readDigit = [](const char* key) noexcept {
+    // Reject partial numbers (e.g. "1foo") and unrecognized values; missing keys fall back to LAN-on + auto count.
+    auto readDigit = [](const char* key, const char* fallback) noexcept {
         char value[8]{};
-        const DWORD n = GetPrivateProfileStringA(kSection, key, "", value, sizeof(value), g_iniPath);
-        return n == 1 && value[0] >= '0' && value[0] <= '9' ? value[0] - '0' : 0;
+        const DWORD n = GetPrivateProfileStringA(kSection, key, fallback, value, sizeof(value), g_iniPath);
+        return ParseLanIniDigit({value, static_cast<std::size_t>(n)});
     };
-    g_cfg.ExperimentalLAN = readDigit("ExperimentalLAN") == 1;
-    g_cfg.ExpectedLanParticipants = readDigit("ExpectedLanParticipants");
+    g_cfg.ExperimentalLAN = readDigit("ExperimentalLAN", "1") == 1;
+    g_cfg.ExpectedLanParticipants = readDigit("ExpectedLanParticipants", "0");
 
     const int rawMode = static_cast<int>(GetPrivateProfileIntA(kSection, "DefaultMode", 1, g_iniPath));
     if (rawMode <= 0) {

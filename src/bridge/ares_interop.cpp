@@ -104,29 +104,24 @@ const AresStatus& AresInterop::GetStatus() noexcept {
     return g_status;
 }
 
-bool AresInterop::ReadVersesDirect(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
-    if (!g_status.DirectInteropEnabled || !pWH) {
-        return false;
-    }
-
+std::span<const AresVersesData> AresInterop::ViewVersesDirect(const WarheadTypeClass* pWH) noexcept {
+    if (!g_status.DirectInteropEnabled || !pWH) return {};
     const auto* whBytes = reinterpret_cast<const uint8_t*>(pWH);
     const void* pExt = *reinterpret_cast<const void* const*>(whBytes + kWarheadExtSlotOffset);
-    if (!IsPlausiblePointer(pExt)) {
-        return false;
-    }
+    if (!IsPlausiblePointer(pExt)) return {};
 
     const auto* extBytes = reinterpret_cast<const uint8_t*>(pExt);
     const auto* vec = reinterpret_cast<const AresRawVector<AresVersesData>*>(extBytes + kWarheadExtVersesVecOffset);
-    if (!vec->IsValid() || !IsPlausiblePointer(vec->first)) {
-        return false;
-    }
-
+    if (!vec->IsValid() || !IsPlausiblePointer(vec->first)) return {};
     const size_t count = vec->Size();
-    if (count == 0 || count > 4096 || armorIdx >= count) {
-        return false;
-    }
+    if (count == 0 || count > 4096) return {};
+    return {vec->first, count};
+}
 
-    out = vec->first[armorIdx];
+bool AresInterop::ReadVersesDirect(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
+    const auto entries = ViewVersesDirect(pWH);
+    if (armorIdx >= entries.size()) return false;
+    out = entries[armorIdx];
     return std::isfinite(out.Verses);
 }
 

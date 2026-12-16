@@ -8,8 +8,8 @@
 namespace sfc {
 
 struct UserConfig {
-    bool ExperimentalLAN = false;
-    int ExpectedLanParticipants = 0; // Human players + initial observers, never AI
+    bool ExperimentalLAN = true;
+    int ExpectedLanParticipants = 0; // 0 automatic (default); 2..8 includes initial observers; -1 invalid disables LAN
     FireControlMode DefaultMode = FireControlMode::SelectedOnly;
     bool RememberMode   = true;
     bool HudVisible     = true;

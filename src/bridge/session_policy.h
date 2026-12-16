@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstdint>
 #include <initializer_list>
+#include <string_view>
 
 namespace sfc {
 
@@ -12,10 +13,14 @@ namespace sfc {
 // house roster. Order admission never depends on the local F8 mode or selection.
 enum class SessionScope { Silent, SinglePlayer, ExperimentalLan };
 
+constexpr int ParseLanIniDigit(std::string_view text) noexcept {
+    return text.size() == 1 && text[0] >= '0' && text[0] <= '9' ? text[0] - '0' : -1;
+}
+
 template<class Mode>
 constexpr SessionScope ClassifySession(Mode mode, bool experimentalLan, int expectedPeers) noexcept {
     if (mode == Mode::Campaign || mode == Mode::Skirmish) return SessionScope::SinglePlayer;
-    if (mode == Mode::LAN && experimentalLan && expectedPeers >= 2 && expectedPeers <= 8)
+    if (mode == Mode::LAN && experimentalLan && (expectedPeers == 0 || (expectedPeers >= 2 && expectedPeers <= 8)))
         return SessionScope::ExperimentalLan;
     return SessionScope::Silent;
 }
@@ -35,8 +40,9 @@ struct LanRoster {
         return true;
     }
     bool Valid(int engineCount, int expectedCount) const noexcept {
-        return expectedCount >= 2 && expectedCount <= 8 && engineCount == expectedCount &&
-               std::popcount(Members) == expectedCount && (Members & ~Observers) != 0;
+        const int required = expectedCount == 0 ? engineCount : expectedCount;
+        return required >= 2 && required <= 8 && engineCount == required &&
+               std::popcount(Members) == required && (Members & ~Observers) != 0;
     }
     bool operator==(const LanRoster&) const = default;
 };

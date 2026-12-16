@@ -43,7 +43,7 @@
 
 ## 实验 LAN 双版本产物
 
-同一次构建的 Debug 和 Auto 共享 B3 v2 兼容指纹。所有人都需显式配置实验 LAN，包括初始观战端。旧版本不可混用。详见 [准入与验收](01-b3-protocol-and-architecture.md)。
+同一次构建的 Debug 和 Auto 共享 B3 v2 兼容指纹。实验 LAN 默认开启（`ExperimentalLAN=1`、`ExpectedLanParticipants=0` 自动人数，旧配置缺项同默认值），全员（含初始观战端）安装同批构建即可自动确认；如需关闭可显式设 `ExperimentalLAN=0`，如需锁定人数可填入 2–8。核心规则摘要只校验选定字段，仍须核对完整规则和地图。旧版本不可混用。详见 [准入与验收](01-b3-protocol-and-architecture.md)。
 
 | 版本 | 编译宏 | 产出位置（已重命名为标准名防冲突） | 特性与适用对象 |
 | :--- | :---: | :--- | :--- |
