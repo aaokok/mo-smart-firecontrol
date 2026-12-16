@@ -2,24 +2,24 @@
 
 ## B3 v2 准入与验收
 
-仅在全员知情的隔离 LAN 使用。以下两项位于 DLL 同目录 `SmartFireControl.ini` 的 `[SmartFireControl]` 节。新文件两个值均默认为 0，旧文件缺项时同样禁用 LAN。修改后需重启。下例对应两名选手和一名初始观战者，三端配置相同。
+仅在全员知情的隔离 LAN 使用。以下两项位于 DLL 同目录 `SmartFireControl.ini` 的 `[SmartFireControl]` 节。默认 `ExperimentalLAN=1`、`ExpectedLanParticipants=0`（旧文件缺项时同样按此默认值生效），无需手动改配置文件即可在 2~8 人隔离 LAN 中自动按引擎人数进行全员确认；如需禁用 LAN 可显式设 `ExperimentalLAN=0`，如需锁定固定人数可设 `ExpectedLanParticipants=2..8`（修改后需重启）。
 
 ```ini
 [SmartFireControl]
 ExperimentalLAN=1
-ExpectedLanParticipants=3
+ExpectedLanParticipants=0
 ```
 
 | 环境 | 本机操作 | 同步事件 |
 |---|---|---|
 | 战役、遭遇战中的活动玩家 | 单机模式和快捷键可用 | 不收发 B3 |
-| Internet、未知模式、未配置 LAN、单机录像 | 禁用 | 禁用 |
+| Internet、未知模式、已禁用 LAN、单机录像 | 禁用 | 禁用 |
 | 实验 LAN 等待确认 | 禁用求解、保护与诊断 | 只可发送一次 F5，接收兼容信息。禁止 F2/F3 |
 | 实验 LAN 已就绪的选手 | Debug 默认关闭，Auto 默认全军，本机模式同步后可求解 | 按 F4 同步状态执行有效选手的事件 |
 | 实验 LAN 初始观战者 | 仅在等待时发送 F5，禁用本机求解 | 就绪后只接收 |
 | 战败观战、实验 LAN 录像 | 不发包，不运行本机求解 | 满足同一份兼容条件后按同步事件执行 |
 
-1. `SessionClass::MPlayerCount`、显式人数和 `IsHumanPlayer` 阵营数必须相符（2～8，含初始观战者，不含 AI）。初始观战身份取 `IsInitiallyObserver()`。首次有效名册固定，之后人数、成员、角色或兼容信息改变则本局停用。切图或读档后重新确认。
+1. `SessionClass::MPlayerCount` 与 `IsHumanPlayer` 阵营数必须相符（2～8，含初始观战者，不含 AI）；若配置文件显式填写 `ExpectedLanParticipants=2..8`，则还必须与该人数一致（填 `0` 则自动跟随引擎人数）。初始观战身份取 `IsInitiallyObserver()`。首次有效名册固定，之后人数、成员、角色或兼容信息改变则本局停用。切图或读档后重新确认。
 2. F5 由每个端点独立发出，包括模式关闭的 Debug 端。队列满时下个发送帧重试，入队成功后等待同步回送。只按执行流里的不同阵营计数，本机也需回送。没有超时放行或自动缩减人数。F4 仅同步模式，不能替代 F5。
 3. 兼容指纹取 CMake 配置、DLL 源码与头文件、YRpp 头文件及编译器版本的 SHA-256 前 32 位，再混入受支持的 Ares 时间戳和两张阵营位图。另校验引擎 `CCINIClass::RulesHash`，未知 Ares 或空校验值禁止建立名册。指纹用于识别误混版本，不提供身份认证。仍须分发同批构建，核对游戏与地图，禁止与 B3 v1 混用。旧端独立发出的指令无法由新端控制。
 4. 全员确认后，只有已同步开启的非观战选手可发出 F2/F3。本机等待 F4 回送与当前模式一致后才运行联机求解和保护。接收端只看同步状态。F4 关闭落地后拒绝后续战斗事件，无法撤回排在关闭事件前的指令，也无法区分跨越关闭再开启的旧请求。手动指令代次仍待实现。

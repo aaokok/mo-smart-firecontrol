@@ -544,6 +544,9 @@ bool ScoreFriendVsEnemyInternal(
                 score *= FastOverkillPenalty(effRatio);
             }
         }
+        if (shotDmg >= allocHp) {
+            score *= (1.0 + kFinishKillBonus);
+        }
     } else {
         const double realHp = (e.RealRawHp > 1.0) ? e.RealRawHp : 1.0;
         const double denom = (realHp > shotDmg) ? realHp : shotDmg;

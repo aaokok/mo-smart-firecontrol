@@ -15,7 +15,8 @@ enum class SessionScope { Silent, SinglePlayer, ExperimentalLan };
 template<class Mode>
 constexpr SessionScope ClassifySession(Mode mode, bool experimentalLan, int expectedPeers) noexcept {
     if (mode == Mode::Campaign || mode == Mode::Skirmish) return SessionScope::SinglePlayer;
-    if (mode == Mode::LAN && experimentalLan && expectedPeers >= 2 && expectedPeers <= 8)
+    if (mode == Mode::LAN && experimentalLan &&
+        (expectedPeers == 0 || (expectedPeers >= 2 && expectedPeers <= 8)))
         return SessionScope::ExperimentalLan;
     return SessionScope::Silent;
 }
@@ -35,8 +36,9 @@ struct LanRoster {
         return true;
     }
     bool Valid(int engineCount, int expectedCount) const noexcept {
-        return expectedCount >= 2 && expectedCount <= 8 && engineCount == expectedCount &&
-               std::popcount(Members) == expectedCount && (Members & ~Observers) != 0;
+        const int requiredCount = (expectedCount == 0) ? engineCount : expectedCount;
+        return requiredCount >= 2 && requiredCount <= 8 && engineCount == requiredCount &&
+               std::popcount(Members) == requiredCount && (Members & ~Observers) != 0;
     }
     bool operator==(const LanRoster&) const = default;
 };

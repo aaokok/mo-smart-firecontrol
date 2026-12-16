@@ -8,8 +8,8 @@
 namespace sfc {
 
 struct UserConfig {
-    bool ExperimentalLAN = false;
-    int ExpectedLanParticipants = 0; // Human players + initial observers, never AI
+    bool ExperimentalLAN = true;
+    int ExpectedLanParticipants = 0; // 0 = auto-match engine human count (2..8, incl. observers, never AI)
     FireControlMode DefaultMode = FireControlMode::SelectedOnly;
     bool RememberMode   = true;
     bool HudVisible     = true;

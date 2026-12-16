@@ -160,10 +160,21 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
     for (int i = 0; i < ctx.EnemyCount; ++i) {
         EnemySnap& e = ctx.Enemies[i];
         if (e.Tier == 0) {
-            const double floorHp = e.RealRawHp * kTier0MinRealHpRatio;
-            const double baseHp = (e.EstRawHp > floorHp) ? e.EstRawHp : floorHp;
-            e.AllocHp = baseHp * kSafetyTier0;
-            e.AlreadyLethal = false;
+            if (e.IsSuicide) {
+                // Keep conservative 0.85 real-HP floor & 1.60x saturation margin for suicide threats (e.g. DTRUCK).
+                const double floorHp = e.RealRawHp * kTier0MinRealHpRatio;
+                const double baseHp = (e.EstRawHp > floorHp) ? e.EstRawHp : floorHp;
+                e.AllocHp = baseHp * kSafetyTier0;
+                e.AlreadyLethal = false;
+            } else {
+                // Non-suicide Tier 0 (e.g. hostage master): trust 85% of in-flight damage with 1.20x margin to avoid heavy overkill.
+                double trustedEst = e.RealRawHp - e.IncomingRawDmg * kTier0MasterInflightTrust;
+                if (trustedEst < 0.0) {
+                    trustedEst = 0.0;
+                }
+                e.AllocHp = trustedEst * kSafetyTier0Master;
+                e.AlreadyLethal = (e.AllocHp <= 0.0);
+            }
         } else {
             if (e.EstRawHp <= 0.0) {
                 e.AllocHp = 0.0;
@@ -180,8 +191,8 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
 // Step 2 priority sort (aligned with docs/03-algorithm-design.md §3):
 //   1. HardLocked first (reserve active Gattling / Temporal targets)
 //   2. Special Utility Channels (MindControl > Control > Temporal) BEFORE Direct
-//   3. ReadySoon BEFORE Cooling
-//   4. Within each tier, descending by PeakShotDmg, deterministic tie-break by UniqueId
+//   3. Exact ascending RearmLeft (strictly time-translation invariant across ready & cooling ticks)
+//   4. Descending by PeakShotDmg, deterministic tie-break by UniqueId
 inline void SortFriendShooters(SolverContext& ctx) noexcept {
     std::sort(ctx.FriendOrder, ctx.FriendOrder + ctx.FriendCount, [&](int16_t a, int16_t b) {
         const FriendSnap& fa = ctx.Friends[a];
@@ -194,12 +205,9 @@ inline void SortFriendShooters(SolverContext& ctx) noexcept {
         if (pa != pb) {
             return pa > pb;
         }
-        if (fa.IsReadySoon != fb.IsReadySoon) {
-            return fa.IsReadySoon > fb.IsReadySoon;
-        }
-        // Exact ascending RearmLeft for cooling units: strictly time-translation invariant
-        // ((a - dt) < (b - dt) iff a < b), so cooling units never leapfrog each other across ticks.
-        if (!fa.IsReadySoon && fa.RearmLeft != fb.RearmLeft) {
+        // Exact ascending RearmLeft across all shooters: strictly time-translation invariant
+        // ((a - dt) < (b - dt) iff a < b), prioritizing immediately ready units over 1..10f rearming units.
+        if (fa.RearmLeft != fb.RearmLeft) {
             return fa.RearmLeft < fb.RearmLeft;
         }
         if (fa.PeakShotDmg != fb.PeakShotDmg) {

@@ -7,7 +7,7 @@
 
 ---
 
-**当前联机边界**　默认只允许战役和遭遇战。Internet、未知模式和未显式配置的 LAN 静默。实验 LAN 使用 [B3 v2 全员确认](docs/mp-b3-reference/01-b3-protocol-and-architecture.md)，不兼容 v1。观战端需参与一次确认，录像只接收。尚待隔离 LAN 多机实测。
+**当前联机边界**　默认允许战役、遭遇战及隔离 LAN（`ExperimentalLAN=1`，`ExpectedLanParticipants=0` 自动匹配 2~8 位人类客户端，无需手动修改配置文件；可在 INI 设为 `ExperimentalLAN=0` 关闭）。Internet、未知模式始终静默。实验 LAN 使用 [B3 v2 全员确认](docs/mp-b3-reference/01-b3-protocol-and-architecture.md)，不兼容 v1。观战端需参与一次确认，录像只接收。尚待隔离 LAN 多机实测。
 
 ## 一、项目目标
 

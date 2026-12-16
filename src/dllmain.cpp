@@ -21,13 +21,15 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ulReason, LPVOID /*lpReserved*/) {
         sfc::FireControlState::SetMode(sfc::FireControlMode::Off);
         sfc::Logger::Init(sfc::Config::LogPath(), cfg.LogEnabled, cfg.LogMaxSizeKB);
         sfc::Logger::Log(
-            "[DLL] DLL_PROCESS_ATTACH Edition=%s hModule=%p | INI Mode=%d RemMode=%d Hud=%d Compact=%d LogMaxKB=%u HumanLog=%d",
+            "[DLL] DLL_PROCESS_ATTACH Edition=%s hModule=%p | INI ExpLAN=%d ExpPeers=%d Mode=%d RemMode=%d Hud=%d Compact=%d LogMaxKB=%u HumanLog=%d",
 #if SFC_AUTO_EDITION
             "Auto",
 #else
             "Debug",
 #endif
             static_cast<void*>(hModule),
+            cfg.ExperimentalLAN ? 1 : 0,
+            cfg.ExpectedLanParticipants,
             static_cast<int>(cfg.DefaultMode),
             cfg.RememberMode ? 1 : 0,
             cfg.HudVisible ? 1 : 0,

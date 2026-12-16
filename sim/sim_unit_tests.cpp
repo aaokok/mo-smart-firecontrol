@@ -509,8 +509,8 @@ bool TestSessionScope() noexcept {
     using S = SessionScope;
     for (auto mode : { M::Internet, M::Unknown, M::LAN }) {
         for (bool optIn : { false, true }) {
-            for (int count : { 0, 1, 2, 8, 9 }) {
-                const bool allowed = mode == M::LAN && optIn && count >= 2 && count <= 8;
+            for (int count : { -1, 0, 1, 2, 8, 9 }) {
+                const bool allowed = mode == M::LAN && optIn && (count == 0 || (count >= 2 && count <= 8));
                 const auto scope = ClassifySession(mode, optIn, count);
                 if (scope != (allowed ? S::ExperimentalLan : S::Silent)) return false;
             }
@@ -537,6 +537,20 @@ bool TestLanQuorum() noexcept {
     lan.Observe(roster, 2, 3, 100, 200, 300);
     lan.Observe(roster, 3, 3, 100, 200, 0);
     if (lan.Roster.Members || lan.Ready()) return false;
+    // Auto-count mode (expectedCount == 0) validates 2..8 against engineCount and still freezes roster
+    {
+        LanRoster solo;
+        solo.Add(0, false);
+        LanAdmission autoLan;
+        autoLan.Observe(solo, 1, 0, 100, 200, 300);
+        if (autoLan.Roster.Members || autoLan.Ready()) return false;
+        autoLan.Observe(roster, 2, 0, 100, 200, 300);
+        if (autoLan.Roster.Members || autoLan.Ready()) return false;
+        autoLan.Observe(roster, 3, 0, 100, 200, 300);
+        if (!autoLan.Roster.Members || autoLan.Ready()) return false;
+        autoLan.Observe(roster, 2, 0, 100, 200, 300);
+        if (!autoLan.Blocked) return false;
+    }
     lan.Observe(roster, 3, 3, 100, 200, 300);
     if (lan.RecordMode(0, lan.Version, 2) || lan.CanOrder(0)) return false;
     auto legacy = lan;
@@ -1131,8 +1145,9 @@ bool TestReal_FinishAliveArmedTowerBeforeTier2Power(RulesMoDb& db) noexcept {
 // and continuously deduct AllocHp after all IsReadySoon shooters, preventing turret ping-pong
 // when teammates transition across readyWindow; also never bypass inAutoCooldown on projected-only lethal.
 bool TestReal_CoolingDeductionPreventsPingPong(RulesMoDb& db) noexcept {
-    // Part A: Exact Zone B F=600 setup (4 cooling MAMMs: Rearm=39,43,46 on TESLA HP=476; 4th Rearm=73 on ATESLA HP=562)
-    // Earlier-cooling MAMMs deduct TESLA AllocHp (533 -> 0), so 4th MAMM stays on ATESLA (0 wasted retargets!).
+    // Part A: Zone B F=600 setup (4 cooling MAMMs: Rearm=39,43,46 on TESLA HP=476; 4th Rearm=73 on ATESLA HP=562)
+    // With kSafetyTier1=1.07, TESLA AllocHp = 476 * 1.07 = 509.32; first 2 cooling MAMMs (2 * 260 = 520)
+    // already saturate TESLA, freeing fM2 cleanly to ATESLA while fM3 stays on ATESLA (zero ping-pong!).
     ResetRealTestCtx(db);
     const int eAtesla = AddRealEnemy(db, "ATESLA", 1600, 1000, 562.0 / 850.0, 0.0);
     const int eTesla  = AddRealEnemy(db, "TESLA",  1700, 1100, 476.0 / 850.0, 0.0);
@@ -1156,8 +1171,10 @@ bool TestReal_CoolingDeductionPreventsPingPong(RulesMoDb& db) noexcept {
     RealBoundaryEngineOps opsA{};
     SolveCycleTelemetry telA{};
     RunSolveAndDispatch(g_testCtx, 600, 64, opsA, telA);
-    // All 4 keep their targets (fM3 must NOT ping-pong from ATESLA to TESLA!)
-    const bool partA = (telA.Retargets == 0 && opsA.AssignedEnemy[fM3] == -1);
+    // fM0 & fM1 stay on TESLA (520 >= 509.32); fM2 redirects cleanly to ATESLA; fM3 stays on ATESLA (no ping-pong!)
+    const bool partA = (opsA.AssignedEnemy[fM0] == -1 && opsA.AssignedEnemy[fM1] == -1 &&
+                        opsA.AssignedEnemy[fM2] == eAtesla && opsA.AssignedEnemy[fM3] == -1 &&
+                        telA.Retargets == 1);
 
     // Part B: Exact ascending RearmLeft ordering must keep ReadySoon strictly before Cooling
     // AND order earlier-cooling (Rearm=35) strictly before later-cooling (Rearm=36) regardless of UniqueId.
