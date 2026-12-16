@@ -78,6 +78,7 @@ struct MpB3RuntimeState {
     bool PrevObsF7Down           = false;
 
     LanAdmission Admission{};
+    uint32_t RulesSignature = 0u;
     bool CapabilityQueued = false;
     bool PendingStatusBroadcast  = false;
     FireControlMode PendingStatusMode = FireControlMode::Off;
@@ -107,6 +108,79 @@ LanRoster ReadRoster() noexcept {
         if (house->IsHumanPlayer && !roster.Add(i, house->IsInitiallyObserver())) return {};
     }
     return roster;
+}
+
+uint32_t ComputeRulesSignature() noexcept {
+    // CCINIClass::RulesHash (0xB77E00) is only filled by legacy WOL checks and stays 0 under
+    // MO 3.3.6 / CnCNet Spawner LAN launches. Hash loaded type tables + scenario basename instead.
+    uint32_t h = 2166136261u;
+    auto mixU32 = [&](uint32_t v) noexcept {
+        h ^= v;
+        h *= 16777619u;
+    };
+    auto mixStr = [&](const char* s) noexcept {
+        if (!s) return;
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+            unsigned char c = *p;
+            if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+            h ^= static_cast<uint32_t>(c);
+            h *= 16777619u;
+        }
+        mixU32(0xFFu);
+    };
+
+    mixU32(static_cast<uint32_t>(CCINIClass::RulesHash));
+    if (ScenarioClass::Instance) {
+        const char* fn = ScenarioClass::Instance->FileName;
+        const char* base = fn;
+        for (const char* p = fn; *p; ++p) {
+            if (*p == '\\' || *p == '/') base = p + 1;
+        }
+        mixStr(base);
+    }
+
+    const auto& technos = TechnoTypeClass::Array;
+    mixU32(static_cast<uint32_t>(technos.Count));
+    if (technos.Items && technos.Count > 0) {
+        for (int i = 0; i < technos.Count; ++i) {
+            if (const auto* t = technos.Items[i]) {
+                mixStr(t->ID);
+                mixU32(static_cast<uint32_t>(t->Strength));
+                mixU32(static_cast<uint32_t>(t->Cost));
+                mixU32(static_cast<uint32_t>(t->Armor));
+            }
+        }
+    }
+
+    const auto& weapons = WeaponTypeClass::Array;
+    mixU32(static_cast<uint32_t>(weapons.Count));
+    if (weapons.Items && weapons.Count > 0) {
+        for (int i = 0; i < weapons.Count; ++i) {
+            if (const auto* w = weapons.Items[i]) {
+                mixStr(w->ID);
+                mixU32(static_cast<uint32_t>(w->Damage));
+                mixU32(static_cast<uint32_t>(w->ROF));
+                mixU32(static_cast<uint32_t>(w->Range));
+                mixU32(static_cast<uint32_t>(w->Burst));
+            }
+        }
+    }
+
+    const auto& warheads = WarheadTypeClass::Array;
+    mixU32(static_cast<uint32_t>(warheads.Count));
+    if (warheads.Items && warheads.Count > 0) {
+        for (int i = 0; i < warheads.Count; ++i) {
+            if (const auto* wh = warheads.Items[i]) {
+                mixStr(wh->ID);
+                uint32_t spreadBits = 0u;
+                std::memcpy(&spreadBits, &wh->CellSpread, sizeof(spreadBits));
+                mixU32(spreadBits);
+                mixU32((wh->MindControl ? 1u : 0u) | (wh->Temporal ? 2u : 0u));
+            }
+        }
+    }
+
+    return (h != 0u) ? h : 0x53464331u;
 }
 
 inline uint32_t HashUid(uint32_t uid) noexcept {
@@ -756,27 +830,34 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
     const bool isSpectatorOrDefeated = isReplay || IsLocalSpectatorOrDefeated();
     HouseClass* pPlayer = HouseClass::CurrentPlayer;
 
+    if (g_mp.RulesSignature == 0u) {
+        g_mp.RulesSignature = ComputeRulesSignature();
+    }
+    const LanRoster scannedRoster = ReadRoster();
+
     if (!g_mp.InitLogged) {
         g_mp.InitLogged = true;
         AresInterop::Initialize();
         const auto& ares = AresInterop::GetStatus();
         Logger::Log(
-            "[MP-B3][INIT] F=%d GameMode=%d(%s) Play=%d Obs=%d Defeated=%d PlayerHouse=%d Houses=%d | "
-            "CommProto=%d MaxAhead=%d SendRate=%d DesiredFPS=%d | Ares=%s(0x%08X) Build=%08X",
+            "[MP-B3][INIT] F=%d GameMode=%d(%s) Play=%d Obs=%d Defeated=%d PlayerHouse=%d Houses=%d MPlayers=%d ScanRoster=%06X(Obs=%06X) | "
+            "CommProto=%d MaxAhead=%d SendRate=%d DesiredFPS=%d | Ares=%s(0x%08X) Build=%08X RulesSig=%08X(IniHash=%08X)",
             frame, static_cast<int>(sess.GameMode), GameModeName(sess.GameMode),
             isReplay ? 1 : 0,
             HouseClass::IsCurrentPlayerObserver() ? 1 : 0,
             (pPlayer && pPlayer->Defeated) ? 1 : 0,
             pPlayer ? pPlayer->ArrayIndex : -1, HouseClass::Array.Count,
+            sess.MPlayerCount, scannedRoster.Members, scannedRoster.Observers,
             static_cast<int>(sess.CommProtocol), sess.MaxAhead, sess.FrameSendRate, sess.DesiredFrameRate,
-            ares.VersionLabel, ares.PeTimestamp, SFC_COMPAT_ID);
+            ares.VersionLabel, ares.PeTimestamp, SFC_COMPAT_ID,
+            g_mp.RulesSignature, static_cast<unsigned>(CCINIClass::RulesHash));
     }
 
     auto& admission = g_mp.Admission;
     const auto& ares = AresInterop::GetStatus();
     const bool blocked = admission.Blocked;
-    admission.Observe(ReadRoster(), sess.MPlayerCount, Config::Get().ExpectedLanParticipants,
-                      SFC_COMPAT_ID, ares.DirectInteropEnabled ? ares.PeTimestamp : 0u, CCINIClass::RulesHash);
+    admission.Observe(scannedRoster, sess.MPlayerCount, Config::Get().ExpectedLanParticipants,
+                      SFC_COMPAT_ID, ares.DirectInteropEnabled ? ares.PeTimestamp : 0u, g_mp.RulesSignature);
     if (!blocked && admission.Blocked) {
         Logger::Log("[MP-B3][BLOCKED] Participant list or compatibility changed at F=%d", frame);
     }
@@ -788,9 +869,10 @@ void MpB3Transport::OnMainLoopTick(bool& hudEnabled, bool& hudCompact) noexcept 
     }
     if (!admission.Ready()) {
         if (!admission.Blocked && frame % 150 == 0) {
-            Logger::Log("[MP-B3][WAIT] F=%d engine=%d expected=%d roster=%06X confirmed=%06X rules=%08X",
+            Logger::Log("[MP-B3][WAIT] F=%d engine=%d expected=%d scan=%06X(obs=%06X) roster=%06X confirmed=%06X rules=%08X",
                 frame, sess.MPlayerCount, Config::Get().ExpectedLanParticipants,
-                admission.Roster.Members, admission.Confirmed, static_cast<unsigned>(CCINIClass::RulesHash));
+                scannedRoster.Members, scannedRoster.Observers,
+                admission.Roster.Members, admission.Confirmed, g_mp.RulesSignature);
         }
         return;
     }
