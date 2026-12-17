@@ -559,7 +559,7 @@ def launch(args: argparse.Namespace, sandbox: Path, out_dir: Path,
     if args.with_sfc and sfc_log_dst.is_file():
         shutil.copy2(sfc_ini_dst, out_dir / sfc_ini_dst.name)
         sfc_log = sfc_log_dst.read_text(encoding="utf-8", errors="replace")
-        for snapshot in re.findall(r"Exported dry-run '(SmartFireControl_snapshot_f\d+\.json)'", sfc_log):
+        for snapshot in re.findall(r"Exported (?:dry-run )?'(SmartFireControl_snapshot_f\d+\.json)'", sfc_log):
             shutil.copy2(sandbox / snapshot, out_dir / snapshot)
 
     if summary_path.exists():

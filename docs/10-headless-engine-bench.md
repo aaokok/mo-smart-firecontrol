@@ -4,6 +4,8 @@
 
 目标是在独立的离线游戏副本中运行 `gamemd.exe`，固定地图和种子，观察真实引擎里的刷兵、交火和退出过程。先验证快进能否保留对局行为，再用同一套场景评估 SmartFireControl（SFC）。[离线模拟器](07-solver-v2-implementation-and-milestones.md) 继续承担快速回归，原引擎用于复核寻路、转向、命中与战损等容易产生仿真偏差的环节。
 
+[多种子实测报告](11-headless-paired-results.md)汇总了关闭火控、历史 Auto 版本和 V2.1 五项单独回退的 96 局配对结果，并附复跑命令和逐局数据。
+
 ## 1. 已验证的结果
 
 在 Windows 独立沙盒中，使用 [test.map](../tools/Game%20Map/test.map)、种子 `1039655866`、`GameSpeed=0`、每 30 帧采样。三局均从第 1 帧推进到第 1501 帧，得到 51 个采样点，按 `frame_cap` 结束。游戏和启动器退出码均为 0，未触发外部强制清理。
