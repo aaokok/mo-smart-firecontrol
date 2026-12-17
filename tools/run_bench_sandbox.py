@@ -215,7 +215,8 @@ def describe_windows_for_pids(pids: set[int], desktop: int | None = None) -> lis
     return found
 
 
-def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0) -> None:
+def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0,
+                    swap_spawns: bool = False) -> None:
     src_map = sandbox / map_name
     if not src_map.exists():
         raise FileNotFoundError(f"Map not found in sandbox: {src_map}")
@@ -272,8 +273,8 @@ def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0
         "[HouseColors]\n"
         "Multi2=10\n"
         "[SpawnLocations]\n"
-        "Multi1=0\n"
-        "Multi2=1\n"
+        f"Multi1={int(swap_spawns)}\n"
+        f"Multi2={int(not swap_spawns)}\n"
     )
     (sandbox / "spawn.ini").write_text(spawn_ini, encoding="ascii")
 
@@ -311,8 +312,9 @@ def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None
         raise ValueError("game did not report clean exit")
     log = (out_dir / "bench_harness.log").read_text(encoding="utf-8", errors="replace")
     houses = re.findall(r"\[HOUSE\] index=\d+ spawn=(-?\d+) human=(\d) local=(\d) defeated=(\d)", log)
-    if sorted(houses) != [("0", "1", "1", "0"), ("1", "0", "0", "0")]:
-        raise ValueError(f"expected player A and AI B, got {houses}")
+    human, ai = ("1", "0") if args.swap_spawns else ("0", "1")
+    if sorted(houses) != sorted([(human, "1", "1", "0"), (ai, "0", "0", "0")]):
+        raise ValueError(f"expected player at {human} and AI at {ai}, got {houses}")
     start, end = s["start_frame"], s["end_frame"]
     if end <= start or s["sim_frames"] != end - start:
         raise ValueError("invalid frame range")
@@ -418,7 +420,7 @@ def launch(args: argparse.Namespace, sandbox: Path, out_dir: Path,
     (sandbox / "syringe.log").unlink(missing_ok=True)
 
     cfg_path = write_bench_config(out_dir, args)
-    write_spawn_ini(sandbox, args.map, args.seed, game_speed=args.game_speed)
+    write_spawn_ini(sandbox, args.map, args.seed, game_speed=args.game_speed, swap_spawns=args.swap_spawns)
     shutil.copy2(sandbox / "spawn.ini", out_dir / "spawn.ini")
 
     # Pass explicit config & output dir via Unicode environment block (inherited by child gamemd.exe)
@@ -641,6 +643,7 @@ def main() -> int:
     parser.add_argument("--fast-forward", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--mute-audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--strict-frames", action="store_true", default=False)
+    parser.add_argument("--swap-spawns", action="store_true", help="Start the local player at B and AI at A")
     parser.add_argument("--with-sfc", action="store_true", default=False)
     args = parser.parse_args()
     if not 0 <= args.seed <= 0x7fffffff:

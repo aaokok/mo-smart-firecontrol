@@ -1,4 +1,4 @@
-"""Rebuild the fixed historical Auto DLLs and V2.1 single-change reverts (MSVC x86)."""
+"""Rebuild the fixed historical Auto DLLs and V2.1 ablations (MSVC x86)."""
 import argparse
 from io import BytesIO
 from pathlib import Path
@@ -29,6 +29,16 @@ REVERT = {
                "    } else {\n        const double realHp = (e.RealRawHp"),
 }
 
+# Names refer to settings in effect. On the V2.0 background only the
+# named V2.1 features are enabled. Other variants are named by removal.
+OLD_BACKGROUND = ("top3", "safety", "master")
+COMBOS = {
+    "order_finish": ("order", "finish"),
+    "v20_both": OLD_BACKGROUND,
+    "v20_order": (*OLD_BACKGROUND, "finish"),
+    "v20_finish": (*OLD_BACKGROUND, "order"),
+}
+
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT)
@@ -46,16 +56,35 @@ def extract(name, src):
                   "CMakeLists.txt", "src", "third_party/YRpp", "sim")
     with ZipFile(BytesIO(archive)) as z:
         z.extractall(src)
-    if name in REVERT:
-        filename, start, stop = REVERT[name]
+    for change in COMBOS.get(name, (name,) if name in REVERT else ()):
+        filename, start, stop = REVERT[change]
         rel = "src/solver/" + filename
         old = git("show", HISTORY["v20"] + ":" + rel).decode("utf-8").replace("\r\n", "\n")
         path = src / rel
         new = path.read_text(encoding="utf-8")
         before, after = block(new, start, stop), block(old, start, stop)
         if before == after:
-            raise ValueError(f"{name} would not change the solver")
+            raise ValueError(f"{name}: {change} would not change the solver")
         path.write_text(new.replace(before, after), encoding="utf-8", newline="\n")
+
+
+def instrument(src):
+    """Log only successful live retargets in a separate, diagnostic build."""
+    path = src / "src/solver/solver_pipeline.h"
+    text = path.read_text(encoding="utf-8")
+    anchor = "                            ++outTel.Retargets;"
+    if text.count(anchor) != 1:
+        raise ValueError("unexpected dispatch code")
+    text = text.replace("#pragma once", '#pragma once\n#include "bridge/logger.h"\n#include <TechnoTypeClass.h>')
+    trace = """
+                            if (recordAutoCooldown) {
+                                Logger::Log("[BENCH-AIM] %d %d %u %s %d %d %.2f %d %u %s %d %.2f %.2f %.2f %.2f %d",
+                                    currentFrame, oi, f.UniqueId, f.Type ? f.Type->ID : "-", f.RearmLeft,
+                                    int(f.IsReadySoon), f.PeakShotDmg, int(isDirect),
+                                    candE.UniqueId, candE.Type ? candE.Type->ID : "-", int(candE.Tier),
+                                    candE.RealRawHp, candE.EstRawHp, candE.AllocHp, effShotDmg, ci);
+                            }"""
+    path.write_text(text.replace(anchor, anchor + trace), encoding="utf-8", newline="\n")
 
 
 def verify(dll, sandbox):
@@ -67,16 +96,24 @@ def verify(dll, sandbox):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sandbox", type=Path, required=True)
-    parser.add_argument("--variants", nargs="+", choices=[*HISTORY, *REVERT], default=[*HISTORY, *REVERT])
+    parser.add_argument("--variants", nargs="+", choices=[*HISTORY, *REVERT, *COMBOS, "v21"],
+                        default=[*HISTORY, *REVERT])
+    parser.add_argument("--trace-orders", action="store_true",
+                        help="Create separate trace_ DLLs with successful dispatch logs")
     args = parser.parse_args()
+    if "v21" in args.variants and not args.trace_orders:
+        parser.error("use the standard SmartFireControl_Auto build for v21")
     bench = verify(BUILD / "SfcBenchHarness.dll", args.sandbox)
     if len(bench) != 5:
         raise ValueError("unexpected harness")
     for name in args.variants:
-        print(f"Building {name}", flush=True)
-        base = ROOT / "build/bench-variants" / name
+        output = "trace_" + name if args.trace_orders else name
+        print(f"Building {output}", flush=True)
+        base = ROOT / "build/bench-variants" / output
         src, out = base / "source", base / "release"
         extract(name, src)
+        if args.trace_orders:
+            instrument(src)
         subprocess.run(["cmake", "-S", src, "-B", out, "-G", "Ninja",
                         "-DCMAKE_BUILD_TYPE=Release", "-DSFC_BUILD_SIM=OFF"], check=True)
         subprocess.run(["cmake", "--build", out, "--target", "SmartFireControl_Auto",
@@ -86,7 +123,7 @@ def main():
         if len(hooks) != 9 or any(a.addr < b.addr + b.size and b.addr < a.addr + a.size
                                   for a in hooks for b in bench):
             raise ValueError(f"unexpected or overlapping hooks in {name}")
-        shutil.copy2(dll, BUILD / f"Sfc_{name}.dll")
+        shutil.copy2(dll, BUILD / f"Sfc_{output}.dll")
 
 
 if __name__ == "__main__":
