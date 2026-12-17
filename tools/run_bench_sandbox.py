@@ -16,20 +16,24 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+from contextlib import contextmanager
 from ctypes import wintypes
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
-import subprocess
 import sys
 import time
+import uuid
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SANDBOX = Path(r"D:\MO336_HeadlessSandbox")
 DEFAULT_BUILD_DIR = REPO_ROOT / "build" / "x86-release-bench"
-DEFAULT_SFC_DLL = REPO_ROOT / "build" / "x86-release" / "SmartFireControl_Auto.dll"
+DEFAULT_SFC_DLL = DEFAULT_BUILD_DIR / "SmartFireControl_Auto.dll"
+TEST_MAP_SHA256 = "ad4a07f37815eaad7a0282ba0bdf98039802b10c0ddb90615f19da8028a2fc1b"
 
 # Win32 constants
 CREATE_SUSPENDED = 0x00000004
@@ -151,6 +155,34 @@ kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
 kernel32.CloseHandle.restype = wintypes.BOOL
 
 
+user32.CreateDesktopW.argtypes = [
+    wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
+]
+user32.CreateDesktopW.restype = wintypes.HANDLE
+user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+user32.CloseDesktop.restype = wintypes.BOOL
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumDesktopWindows.argtypes = [wintypes.HANDLE, WNDENUMPROC, wintypes.LPARAM]
+user32.EnumDesktopWindows.restype = wintypes.BOOL
+
+
+@contextmanager
+def game_desktop(headless: bool):
+    # Keep the legacy DirectDraw window, splash and mouse capture off the user's desktop.
+    # Do not switch desktops or change global display settings.
+    if not headless:
+        yield None, None
+        return
+    name = "SfcBench_" + uuid.uuid4().hex
+    handle = user32.CreateDesktopW(name, None, None, 0, 0x01FF, None)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield name, handle
+    finally:
+        user32.CloseDesktop(handle)
+
+
 def get_job_pids(h_job: int) -> list[int]:
     pid_list = JOBOBJECT_BASIC_PROCESS_ID_LIST()
     ret_len = wintypes.DWORD(0)
@@ -163,9 +195,8 @@ def get_job_pids(h_job: int) -> list[int]:
     return [int(pid_list.ProcessIdList[i]) for i in range(pid_list.NumberOfProcessIdsInList)]
 
 
-def describe_windows_for_pids(pids: set[int]) -> list[str]:
+def describe_windows_for_pids(pids: set[int], desktop: int | None = None) -> list[str]:
     found: list[str] = []
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
     def cb(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd):
@@ -180,7 +211,7 @@ def describe_windows_for_pids(pids: set[int]) -> list[str]:
             found.append(f"pid={pid.value} class={cbuf.value!r} title={tbuf.value!r}")
         return True
 
-    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    user32.EnumDesktopWindows(desktop, WNDENUMPROC(cb), 0)
     return found
 
 
@@ -190,9 +221,8 @@ def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0
         raise FileNotFoundError(f"Map not found in sandbox: {src_map}")
     shutil.copy2(src_map, sandbox / "spawnmap.ini")
 
-    # CnCNet spawner single-player + AI skirmish format:
-    # - [OtherN] sections are ONLY for remote human peers; omitting them + setting AIPlayers=1
-    #   starts a purely local Skirmish without waiting on UDP NET_PROGRESS_REPORT peers.
+    # Local skirmish uses GameMode 5. IsSinglePlayer=yes selects the campaign path.
+    # [OtherN] is for remote humans. Slot B is a local AI, with its own start location.
     spawn_ini = (
         "[Settings]\n"
         "Name=BENCH_P1\n"
@@ -202,10 +232,10 @@ def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0
         "PlayerCount=2\n"
         "Side=0\n"
         "IsSpectator=False\n"
-        "IsSinglePlayer=yes\n"
+        "IsSinglePlayer=no\n"
         "Color=4\n"
         "CustomLoadScreen=Resources/l600s02.pcx\n"
-        "AIPlayers=yes\n"
+        "AIPlayers=1\n"
         "AIDifficulty=1\n"
         f"Seed={seed}\n"
         "FrameSendRate=7\n"
@@ -235,6 +265,12 @@ def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0
         "FogOfWar=No\n"
         "MultiEngineer=Yes\n"
         "\n"
+        "[HouseHandicaps]\n"
+        "Multi2=1\n"
+        "[HouseCountries]\n"
+        "Multi2=0\n"
+        "[HouseColors]\n"
+        "Multi2=10\n"
         "[SpawnLocations]\n"
         "Multi1=0\n"
         "Multi2=1\n"
@@ -243,10 +279,6 @@ def write_spawn_ini(sandbox: Path, map_name: str, seed: int, game_speed: int = 0
 
 
 def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for fn in ("bench_summary.json", "bench_trace.jsonl", "bench_heartbeat.txt", "bench_done.flag", "bench_harness.log"):
-        (out_dir / fn).unlink(missing_ok=True)
-
     cfg_path = out_dir / "bench_config.ini"
     cfg_text = (
         "[Bench]\n"
@@ -254,7 +286,8 @@ def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
         f"OutputDir={out_dir}\n"
         f"Headless={1 if args.headless else 0}\n"
         f"FastForward={1 if args.fast_forward else 0}\n"
-        f"ForceMaxSpeed={1 if args.fast_forward else 0}\n"
+        f"Seed={args.seed}\n"
+        f"ProbeSfc={int(args.with_sfc)}\n"
         f"StrictFrames={1 if args.strict_frames else 0}\n"
         f"MaxFrames={args.max_frames}\n"
         f"NoContactFrames={args.no_contact_frames}\n"
@@ -264,6 +297,47 @@ def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
     )
     cfg_path.write_text(cfg_text, encoding="ascii")
     return cfg_path
+
+
+def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None:
+    """Require actual local play and a complete trace, not just a DLL attachment."""
+    s = json.loads((out_dir / "bench_summary.json").read_text(encoding="utf-8"))
+    if (s["run_id"], s["game_mode"], s["seed"], s["headless"], s["fast_forward"]) != (
+            args.run_id, 5, args.seed, args.headless, args.fast_forward):
+        raise ValueError("unexpected run, mode, seed or options")
+    if (out_dir / "bench_done.flag").read_text().strip() != "DONE":
+        raise ValueError("missing completion signal")
+    if b"Done with exit code 0 (0)" not in (out_dir / "syringe.log").read_bytes():
+        raise ValueError("game did not report clean exit")
+    log = (out_dir / "bench_harness.log").read_text(encoding="utf-8", errors="replace")
+    houses = re.findall(r"\[HOUSE\] index=\d+ spawn=(-?\d+) human=(\d) local=(\d) defeated=(\d)", log)
+    if sorted(houses) != [("0", "1", "1", "0"), ("1", "0", "0", "0")]:
+        raise ValueError(f"expected player A and AI B, got {houses}")
+    start, end = s["start_frame"], s["end_frame"]
+    if end <= start or s["sim_frames"] != end - start:
+        raise ValueError("invalid frame range")
+    if args.strict_frames and (s["exit_reason"] != "frame_cap" or end - start != args.max_frames):
+        raise ValueError("strict frame budget not reached")
+    hb = dict(row.split("=", 1) for row in (out_dir / "bench_heartbeat.txt").read_text().splitlines())
+    if (int(hb["pid"]), int(hb["frame"])) != (s["pid"], end):
+        raise ValueError("stale heartbeat")
+    trace = [json.loads(line) for line in (out_dir / "bench_trace.jsonl").read_text().splitlines()]
+    if [t["frame"] for t in trace] != [*range(start, end, args.sample_interval), end]:
+        raise ValueError("incomplete trace")
+    if not any(t["f_units"] and t["e_units"] for t in trace):
+        raise ValueError("no simultaneous units on both sides")
+    # test.map triggers 01000020 and 01000066 add 318 + 16 units per side.
+    # Only apply this exact check to the known fixture and a sampled spawn window.
+    if map_hash == TEST_MAP_SHA256:
+        wave = [t for t in trace if 91 <= t["frame"] <= 121]
+        if wave and not any(t["f_units"] == t["e_units"] == 335 for t in wave):
+            raise ValueError("missing scripted reinforcements on test.map")
+        if not wave:
+            print("[WARN] No sample in frames 91-121, scripted reinforcements unverified")
+    if args.with_sfc:
+        sfc = (out_dir / "SmartFireControl.log").read_text(encoding="utf-8", errors="replace")
+        if f"[PROBE] Trigger=CommandClass Frame={end} " not in sfc or "[SOLVER] Mode=2 " not in sfc:
+            raise ValueError("SFC did not report AllUnits mode at the final frame")
 
 
 def run_once(args: argparse.Namespace) -> int:
@@ -277,6 +351,24 @@ def run_once(args: argparse.Namespace) -> int:
         print("[ERROR] Refusing to run against original d:\\心灵终结! Use isolated sandbox.")
         return 2
 
+    src_map = (sandbox / args.map).resolve()
+    if not src_map.is_relative_to(sandbox) or not src_map.is_file():
+        print("[ERROR] Expected a map inside the sandbox")
+        return 2
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", args.run_id):
+        print("[ERROR] Invalid run ID")
+        return 2
+    out_dir = sandbox / "bench_out" / args.run_id
+    if out_dir.exists() or out_dir.resolve().parent != sandbox / "bench_out":
+        print(f"[ERROR] Use a fresh run ID inside the sandbox: {out_dir}")
+        return 2
+    out_dir.mkdir(parents=True)
+    with game_desktop(args.headless) as (name, desktop):
+        return launch(args, sandbox, out_dir, name, desktop)
+
+
+def launch(args: argparse.Namespace, sandbox: Path, out_dir: Path,
+           desktop_name: str | None, desktop: int | None) -> int:
     # Stage SfcBenchHarness.dll
     harness_src = args.harness_dll.resolve()
     if not harness_src.exists():
@@ -306,8 +398,8 @@ def run_once(args: argparse.Namespace) -> int:
             return 2
         shutil.copy2(sfc_src, sfc_dst)
         sfc_ini_dst.write_text(
-            "[General]\n"
-            "Enabled=1\n"
+            "[SmartFireControl]\n"
+            "ExperimentalLAN=0\n"
             "DefaultMode=2\n"
             "RememberMode=0\n"
             "HudVisible=0\n"
@@ -325,9 +417,9 @@ def run_once(args: argparse.Namespace) -> int:
     # Clean old syringe.log
     (sandbox / "syringe.log").unlink(missing_ok=True)
 
-    out_dir = (sandbox / "bench_out" / args.run_id).resolve()
     cfg_path = write_bench_config(out_dir, args)
-    write_spawn_ini(sandbox, args.map, args.seed, game_speed=0)
+    write_spawn_ini(sandbox, args.map, args.seed, game_speed=args.game_speed)
+    shutil.copy2(sandbox / "spawn.ini", out_dir / "spawn.ini")
 
     # Pass explicit config & output dir via Unicode environment block (inherited by child gamemd.exe)
     env = os.environ.copy()
@@ -360,6 +452,7 @@ def run_once(args: argparse.Namespace) -> int:
 
     si = STARTUPINFOW()
     si.cb = ctypes.sizeof(si)
+    si.lpDesktop = desktop_name
     pi = PROCESS_INFORMATION()
 
     t0 = time.perf_counter()
@@ -428,21 +521,21 @@ def run_once(args: argparse.Namespace) -> int:
             if first_frame_at is None and elapsed > 20.0:
                 forced_reason = "startup_timeout_20s"
                 pids = set(get_job_pids(h_job)) | {int(pi.dwProcessId)}
-                wins = describe_windows_for_pids(pids)
+                wins = describe_windows_for_pids(pids, desktop)
                 print(f"[WATCHDOG] Startup timeout (>20s). Visible windows: {wins}")
                 break
 
             if first_frame_at is not None and done_at is None and (now - last_hb_change_at) > 10.0:
                 forced_reason = "heartbeat_stall_10s"
                 pids = set(get_job_pids(h_job)) | {int(pi.dwProcessId)}
-                wins = describe_windows_for_pids(pids)
+                wins = describe_windows_for_pids(pids, desktop)
                 print(f"[WATCHDOG] Heartbeat stall (>10s). Visible windows: {wins}")
                 break
 
             if elapsed > args.timeout:
                 forced_reason = f"wall_timeout_{args.timeout:.0f}s"
                 pids = set(get_job_pids(h_job)) | {int(pi.dwProcessId)}
-                wins = describe_windows_for_pids(pids)
+                wins = describe_windows_for_pids(pids, desktop)
                 print(f"[WATCHDOG] Wall timeout ({args.timeout:.0f}s). Visible windows: {wins}")
                 break
 
@@ -459,10 +552,19 @@ def run_once(args: argparse.Namespace) -> int:
     total_wall = time.perf_counter() - t0
     print(f"\n[FINISHED] wall={total_wall:.2f}s exit_code=0x{exit_code:X} forced_reason={forced_reason}")
 
+    for log in (sandbox / "syringe.log", sandbox / "Debug" / "debug.log", sfc_log_dst):
+        if log.is_file():
+            shutil.copy2(log, out_dir / log.name)
+
+    if args.with_sfc and sfc_log_dst.is_file():
+        shutil.copy2(sfc_ini_dst, out_dir / sfc_ini_dst.name)
+        sfc_log = sfc_log_dst.read_text(encoding="utf-8", errors="replace")
+        for snapshot in re.findall(r"Exported dry-run '(SmartFireControl_snapshot_f\d+\.json)'", sfc_log):
+            shutil.copy2(sandbox / snapshot, out_dir / snapshot)
+
     if summary_path.exists():
-        summary = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
         print("\n=== Tier 1 Benchmark Summary (bench_summary.json) ===")
-        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        print(summary_path.read_text(encoding="utf-8", errors="replace"))
     else:
         print("[WARN] No bench_summary.json produced! Inspecting logs:")
 
@@ -499,7 +601,25 @@ def run_once(args: argparse.Namespace) -> int:
         for l in tlines[max(5, len(tlines) - 5):]:
             print(" ", l)
 
-    return 0 if summary_path.exists() and forced_reason is None else 1
+    map_hash = hashlib.sha256((sandbox / "spawnmap.ini").read_bytes()).hexdigest()
+    error = None
+    try:
+        if forced_reason or exit_code != 0:
+            raise ValueError(f"abnormal termination: {forced_reason}, launcher={exit_code}")
+        validate_run(out_dir, args, map_hash)
+    except (ValueError, KeyError, OSError, TypeError) as exc:
+        error = str(exc)
+    report = {
+        "run_id": args.run_id, "map_sha256": map_hash, "seed": args.seed,
+        "game_speed": args.game_speed, "with_sfc": args.with_sfc,
+        "harness_sha256": hashlib.sha256(harness_src.read_bytes()).hexdigest(),
+        "sfc_sha256": hashlib.sha256(sfc_dst.read_bytes()).hexdigest() if args.with_sfc else None,
+        "wall_seconds": round(total_wall, 3), "launcher_exit_code": exit_code,
+        "forced_reason": forced_reason, "validation_error": error,
+    }
+    (out_dir / "runner_result.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"[FAIL] {error}" if error else "[PASS] Two local slots, trace and clean exit verified")
+    return int(error is not None)
 
 
 def main() -> int:
@@ -509,7 +629,8 @@ def main() -> int:
     parser.add_argument("--dsound-dll", type=Path, default=DEFAULT_BUILD_DIR / "dsound.dll")
     parser.add_argument("--sfc-dll", type=Path, default=DEFAULT_SFC_DLL)
     parser.add_argument("--map", type=str, default=r"Maps\Custom\test.map")
-    parser.add_argument("--run-id", type=str, default="proto_test_map_01")
+    parser.add_argument("--run-id", type=str, default=time.strftime("bench_%Y%m%d_%H%M%S"))
+    parser.add_argument("--game-speed", type=int, choices=range(7), default=0)
     parser.add_argument("--seed", type=int, default=1039655866)
     parser.add_argument("--max-frames", type=int, default=1500)
     parser.add_argument("--no-contact-frames", type=int, default=900)
@@ -522,6 +643,10 @@ def main() -> int:
     parser.add_argument("--strict-frames", action="store_true", default=False)
     parser.add_argument("--with-sfc", action="store_true", default=False)
     args = parser.parse_args()
+    if not 0 <= args.seed <= 0x7fffffff:
+        parser.error("--seed must be between 0 and 2147483647")
+    if args.max_frames < 1 or args.sample_interval < 1 or args.timeout <= 0:
+        parser.error("frame budget, sample interval and timeout must be positive")
     return run_once(args)
 
 

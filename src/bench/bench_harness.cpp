@@ -2,9 +2,9 @@
 // Designed to coexist alongside Ares.dll 3.0, cncnet5/mo, and SmartFireControl.dll
 // with zero overlapping hooks and strictly isolated sandbox execution.
 
+#include <CommandClass.h>
 #include <EventClass.h>
 #include <FootClass.h>
-#include <GameOptionsClass.h>
 #include <HouseClass.h>
 #include <HouseTypeClass.h>
 #include <SessionClass.h>
@@ -28,8 +28,9 @@ constexpr uint32_t kExpectedExeTimestamp = 0x3BDF544Eu;
 struct BenchConfig {
     bool Headless = true;
     bool FastForward = true;
-    bool ForceMaxSpeed = true;
+    int Seed = 0;
     bool StrictFrames = false;
+    bool ProbeSfc = false;
     int  MaxFrames = 1500;
     int  NoContactFrames = 900;
     int  StalemateFrames = 1200;
@@ -59,7 +60,7 @@ struct BattlefieldSample {
 
 struct BenchState {
     BenchConfig Cfg{};
-    bool Loaded = false;
+    bool Enabled = false;
     bool Started = false;
     bool ExitTriggered = false;
     bool WmCloseSent = false;
@@ -121,10 +122,6 @@ void ResolveOutputDirFromEnvOrModule(char* outDir, size_t cap, const char* fallb
 }
 
 void LoadConfig() noexcept {
-    if (g_bench.Loaded) {
-        return;
-    }
-    g_bench.Loaded = true;
     g_bench.Pid = GetCurrentProcessId();
     QueryPerformanceFrequency(&g_bench.QpcFreq);
     QueryPerformanceCounter(&g_bench.QpcProcessStart);
@@ -132,19 +129,20 @@ void LoadConfig() noexcept {
     char cfgPath[MAX_PATH]{};
     DWORD envCfgLen = GetEnvironmentVariableA("SFC_BENCH_CONFIG", cfgPath, MAX_PATH);
     if (envCfgLen == 0 || envCfgLen >= MAX_PATH) {
-        char cwd[MAX_PATH]{};
-        GetCurrentDirectoryA(MAX_PATH, cwd);
-        BuildPath(cfgPath, sizeof(cfgPath), cwd, "bench_config.ini");
+        return; // Inert when the sandbox launcher did not opt in.
     }
+    if (GetFileAttributesA(cfgPath) == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    g_bench.Enabled = true;
     std::strncpy(g_bench.ConfigPath, cfgPath, sizeof(g_bench.ConfigPath) - 1);
-
-    const bool exists = (GetFileAttributesA(cfgPath) != INVALID_FILE_ATTRIBUTES);
-    const char* ini = exists ? cfgPath : "";
+    const char* ini = cfgPath;
 
     auto& c = g_bench.Cfg;
     c.Headless          = GetPrivateProfileIntA("Bench", "Headless", 1, ini) != 0;
     c.FastForward       = GetPrivateProfileIntA("Bench", "FastForward", 1, ini) != 0;
-    c.ForceMaxSpeed     = GetPrivateProfileIntA("Bench", "ForceMaxSpeed", 1, ini) != 0;
+    c.Seed              = static_cast<int>(GetPrivateProfileIntA("Bench", "Seed", 0, ini));
+    c.ProbeSfc          = GetPrivateProfileIntA("Bench", "ProbeSfc", 0, ini) != 0;
     c.StrictFrames      = GetPrivateProfileIntA("Bench", "StrictFrames", 0, ini) != 0;
     c.MaxFrames         = static_cast<int>(GetPrivateProfileIntA("Bench", "MaxFrames", 1500, ini));
     c.NoContactFrames   = static_cast<int>(GetPrivateProfileIntA("Bench", "NoContactFrames", 900, ini));
@@ -225,7 +223,7 @@ bool WriteFileAtomic(const char* path, const char* data, size_t len) noexcept {
     const BOOL ok = WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
     FlushFileBuffers(h);
     CloseHandle(h);
-    if (!ok) {
+    if (!ok || written != len) {
         DeleteFileA(tmpPath);
         return false;
     }
@@ -320,7 +318,7 @@ void AppendTraceLine(const BattlefieldSample& s) noexcept {
         s.FriendlyMoving, s.EnemyMoving,
         s.FriendlyCentroidX, s.FriendlyCentroidY, s.EnemyCentroidX, s.EnemyCentroidY,
         s.FrameCrc);
-    if (n > 0) {
+    if (n > 0 && n < static_cast<int>(sizeof(line))) {
         DWORD written = 0;
         WriteFile(h, line, static_cast<DWORD>(n), &written, nullptr);
     }
@@ -357,11 +355,12 @@ void FlushSummaryAndSignalDone(const char* exitReason) noexcept {
     const int n = std::snprintf(
         json, sizeof(json),
         "{\n"
-        "  \"schema_version\": 1,\n"
+        "  \"schema_version\": 2,\n"
         "  \"run_id\": \"%s\",\n"
         "  \"pid\": %lu,\n"
         "  \"exit_reason\": \"%s\",\n"
         "  \"game_mode\": %d,\n"
+        "  \"seed\": %d,\n"
         "  \"headless\": %s,\n"
         "  \"fast_forward\": %s,\n"
         "  \"start_frame\": %d,\n"
@@ -390,6 +389,7 @@ void FlushSummaryAndSignalDone(const char* exitReason) noexcept {
         static_cast<unsigned long>(g_bench.Pid),
         exitReason,
         static_cast<int>(SessionClass::Instance.GameMode),
+        Game::Seed,
         g_bench.Cfg.Headless ? "true" : "false",
         g_bench.Cfg.FastForward ? "true" : "false",
         g_bench.StartFrame,
@@ -414,8 +414,23 @@ void FlushSummaryAndSignalDone(const char* exitReason) noexcept {
         g_bench.MaxFriendlyMoveLeptons,
         s.FrameCrc);
 
-    if (n > 0) {
-        WriteFileAtomic(g_bench.SummaryPath, json, static_cast<size_t>(n));
+    if (n <= 0 || n >= static_cast<int>(sizeof(json)) ||
+        !WriteFileAtomic(g_bench.SummaryPath, json, static_cast<size_t>(n))) {
+        LogLine("[ERROR] Could not write summary");
+        return;
+    }
+    // Collect the existing SFC probe only after timing and sampling have stopped.
+    LogLine("[HOOKS] H1=%u H2=%u H3=%u H4=%u", g_bench.H1Calls, g_bench.H2Calls, g_bench.H3Calls, g_bench.H4Calls);
+    if (g_bench.Cfg.ProbeSfc) {
+        const auto& commands = CommandClass::Array;
+        for (int i = 0; i < commands.Count; ++i) {
+            auto* cmd = commands.Items[i];
+            const char* name = cmd ? cmd->GetName() : nullptr;
+            if (name && std::strcmp(name, "SFC_ProbeDump") == 0) {
+                cmd->Execute(WWKey{});
+                break;
+            }
+        }
     }
     const char* doneMsg = "DONE\n";
     WriteFileAtomic(g_bench.DoneFlagPath, doneMsg, 5);
@@ -432,6 +447,11 @@ void RequestGracefulExit(const char* reason) noexcept {
     }
     g_bench.ExitTriggered = true;
     g_bench.PostExitTicks = 0;
+    if (g_bench.Latest.Frame != g_bench.EndFrame) {
+        g_bench.Latest = CaptureBattlefieldSample(g_bench.EndFrame);
+        AppendTraceLine(g_bench.Latest);
+    }
+    WriteHeartbeat(g_bench.EndFrame);
     FlushSummaryAndSignalDone(reason);
 
     // Signal native MainLoop to exit cleanly via Game::IsActive (0x00A8E9A0).
@@ -439,26 +459,23 @@ void RequestGracefulExit(const char* reason) noexcept {
 }
 
 void OnFrameSyncTick() noexcept {
-    if (!g_bench.Loaded) {
-        LoadConfig();
+    if (!g_bench.Enabled || !SessionClass::IsSkirmish()) {
+        return;
     }
 
     ++g_bench.H4Calls;
     const int gameMode = static_cast<int>(SessionClass::Instance.GameMode);
     const int frame = Unsorted::CurrentFrame;
-    if (g_bench.H4Calls <= 5 || (g_bench.H4Calls % 5000) == 0) {
+    if (g_bench.H4Calls == 1) {
         LogLine("[TICK] H4#%u H1#%u H2#%u H3#%u GameMode=%d Frame=%d IsActive=%d IsFocused=%d Technos=%d",
             g_bench.H4Calls, g_bench.H1Calls, g_bench.H2Calls, g_bench.H3Calls,
             gameMode, frame, Game::IsActive ? 1 : 0, Game::IsFocused ? 1 : 0,
             TechnoClass::Array.Count);
     }
 
-    // Keep engine focused & at max speed when running unattended headless benchmarks.
+    // The private desktop never receives foreground focus. Both test arms use
+    // the same spawn.ini speed, only H3 changes frame pacing.
     Game::IsFocused = true;
-    if (g_bench.Cfg.ForceMaxSpeed) {
-        GameOptionsClass::Instance.GameSpeed = 0;
-        Game::Network::RequestedFPS = 0;
-    }
 
     if (g_bench.ExitTriggered) {
         Game::IsActive = false;
@@ -474,7 +491,7 @@ void OnFrameSyncTick() noexcept {
         return;
     }
 
-    if (frame <= 0 || (gameMode != 0 && gameMode != 5)) {
+    if (frame <= 0) {
         return;
     }
     if (frame == g_bench.LastObservedFrame) {
@@ -486,8 +503,20 @@ void OnFrameSyncTick() noexcept {
     if (!g_bench.Started) {
         g_bench.Started = true;
         g_bench.StartFrame = frame;
+        const auto& houses = HouseClass::Array;
+        for (int i = 0; i < houses.Count; ++i) {
+            auto* h = houses.Items[i];
+            if (h && h->Type && !h->Type->MultiplayPassive) {
+                LogLine("[HOUSE] index=%d spawn=%d human=%d local=%d defeated=%d",
+                    h->ArrayIndex, h->GetSpawnPosition(), h->IsHumanPlayer,
+                    h->IsCurrentPlayer(), h->Defeated);
+            }
+        }
         QueryPerformanceCounter(&g_bench.QpcFirstFrame);
         g_bench.Latest = CaptureBattlefieldSample(frame);
+        g_bench.FriendlyStartUnits = g_bench.Latest.FriendlyUnits;
+        g_bench.EnemyStartUnits = g_bench.Latest.EnemyUnits;
+        g_bench.PeakUnits = g_bench.FriendlyStartUnits + g_bench.EnemyStartUnits;
         g_bench.LastTotalHp = g_bench.Latest.FriendlyHp + g_bench.Latest.EnemyHp;
         AppendTraceLine(g_bench.Latest);
         WriteHeartbeat(frame);
@@ -504,7 +533,7 @@ void OnFrameSyncTick() noexcept {
     g_bench.EndFrame = frame;
     const int relFrame = frame - g_bench.StartFrame;
 
-    if ((relFrame % g_bench.Cfg.SampleInterval) == 0) {
+    if ((relFrame % g_bench.Cfg.SampleInterval) == 0 || relFrame == g_bench.Cfg.MaxFrames) {
         const BattlefieldSample prev = g_bench.Latest;
         BattlefieldSample cur = CaptureBattlefieldSample(frame);
         g_bench.Latest = cur;
@@ -513,15 +542,9 @@ void OnFrameSyncTick() noexcept {
         const int totalUnits = cur.FriendlyUnits + cur.EnemyUnits;
         if (totalUnits > g_bench.PeakUnits) {
             g_bench.PeakUnits = totalUnits;
-            if (cur.FriendlyUnits > g_bench.FriendlyStartUnits) {
-                g_bench.FriendlyStartUnits = cur.FriendlyUnits;
-            }
-            if (cur.EnemyUnits > g_bench.EnemyStartUnits) {
-                g_bench.EnemyStartUnits = cur.EnemyUnits;
-            }
         }
 
-        // Detect real damage or unit loss by comparing total HP or sudden unit count drop
+        // Approximate damage or departures by comparing total HP or sudden unit count drop
         const double curHp = cur.FriendlyHp + cur.EnemyHp;
         if (g_bench.LastTotalHp >= 0.0) {
             const bool hpDropped = (curHp + 1.0 < g_bench.LastTotalHp);
@@ -549,13 +572,12 @@ void OnFrameSyncTick() noexcept {
         }
     }
 
-    if ((relFrame % g_bench.Cfg.HeartbeatInterval) == 0) {
-        WriteHeartbeat(relFrame);
+    if (relFrame != g_bench.Cfg.MaxFrames && (relFrame % g_bench.Cfg.HeartbeatInterval) == 0) {
+        WriteHeartbeat(frame);
     }
 
     // L1: Hard frame cap
     if (g_bench.Cfg.MaxFrames > 0 && relFrame >= g_bench.Cfg.MaxFrames) {
-        g_bench.Latest = CaptureBattlefieldSample(frame);
         RequestGracefulExit("frame_cap");
         return;
     }
@@ -563,7 +585,6 @@ void OnFrameSyncTick() noexcept {
     // L2a: No-contact stall early exit (skipped in StrictFrames mode)
     if (!g_bench.Cfg.StrictFrames && g_bench.Cfg.NoContactFrames > 0 &&
         relFrame >= g_bench.Cfg.NoContactFrames && g_bench.LastDamageFrame < 0) {
-        g_bench.Latest = CaptureBattlefieldSample(frame);
         RequestGracefulExit("no_contact_timeout");
         return;
     }
@@ -571,15 +592,13 @@ void OnFrameSyncTick() noexcept {
     // L2b: Stalemate early exit after combat has started
     if (!g_bench.Cfg.StrictFrames && g_bench.Cfg.StalemateFrames > 0 &&
         g_bench.LastDamageFrame >= 0 && (relFrame - g_bench.LastDamageFrame) >= g_bench.Cfg.StalemateFrames) {
-        g_bench.Latest = CaptureBattlefieldSample(frame);
         RequestGracefulExit("stalemate_timeout");
         return;
     }
 
     // Natural end check (one side wiped after combat started)
-    if (g_bench.LastDamageFrame >= 0 && relFrame > 180 &&
+    if (!g_bench.Cfg.StrictFrames && g_bench.LastDamageFrame >= 0 && relFrame > 180 &&
         (g_bench.Latest.EnemyUnits == 0 || g_bench.Latest.FriendlyUnits == 0)) {
-        g_bench.Latest = CaptureBattlefieldSample(frame);
         RequestGracefulExit(g_bench.Latest.EnemyUnits == 0 ? "victory_wipe" : "defeat_wipe");
         return;
     }
@@ -613,6 +632,9 @@ SYRINGE_HANDSHAKE(pInfo) {
     if (!pInfo) {
         return E_INVALIDARG;
     }
+    if (pInfo->exeFilesize != kExpectedExeFilesize || pInfo->exeTimestamp != kExpectedExeTimestamp) {
+        return E_FAIL;
+    }
     if (pInfo->Message && pInfo->cchMessage > 0) {
         std::snprintf(
             pInfo->Message, static_cast<size_t>(pInfo->cchMessage),
@@ -621,40 +643,32 @@ SYRINGE_HANDSHAKE(pInfo) {
     return S_OK;
 }
 
-// ============================================================================
-// Verified zero-collision, Syringe 0.7.3.0 mo safe hooks (0 overlap with
-// Ares.dll 3.0, cncnet5.dll, cncnet5mo.dll, and SmartFireControl.dll).
-// ============================================================================
-
 // Hook H1: TacticalClass::Render (0x006D3D10, sz=6, bytes: 81 EC F4 00 00 00)
 // Skips 2D battlefield rendering when Headless=1.
 DEFINE_HOOK(0x006D3D10, Bench_H1_Tactical_Render, 0x6) {
     ++g_bench.H1Calls;
-    if (g_bench.Cfg.Headless) {
+    if (g_bench.Cfg.Headless && g_bench.Started) {
         R->EAX(0);
-        return 0x006D3D10;
+        return 0x006D4B48; // ret 0xC (three stack arguments), before any pushes.
     }
     return 0;
 }
 
-// Hook H2: GScreenClass::DoBlit (0x004F4480, sz=6, bytes: 83 EC 08 A1 1C 73)
+// Hook H2: GScreenClass::DoBlit (0x004F4480, sz=8, bytes: 83 EC 08 A1 1C 73 88 00)
 // Skips GDI screen blit in both MainLoop branches when Headless=1.
-DEFINE_HOOK(0x004F4480, Bench_H2_GScreen_DoBlit, 0x6) {
+DEFINE_HOOK(0x004F4480, Bench_H2_GScreen_DoBlit, 0x8) {
     ++g_bench.H2Calls;
-    if (g_bench.Cfg.Headless) {
+    if (g_bench.Cfg.Headless && g_bench.Started) {
         R->EAX(0);
-        return 0x004F4480;
+        return 0x004F45A8; // ret (no stack arguments).
     }
     return 0;
 }
 
-// Hook H3: FrameSync SP & LAN Sleep Gate (0x0055E2B4, sz=6, bytes: 8B 35 50 73 88 00)
-// Both GameMode==0 (Skirmish/SP) and GameMode==5 (LAN / -SPAWN) enter here to sleep
-// until the 16ms/32ms FrameTimer expires. Jumping directly to 0x0055E33B skips the
-// Sleep loop while preserving stack balance and all upstream frame bookkeeping.
+// H3: skip only the local frame timer wait. Keep the native message pump.
 DEFINE_HOOK(0x0055E2B4, Bench_H3_FrameSync_Unthrottle, 0x6) {
     ++g_bench.H3Calls;
-    if (g_bench.Cfg.FastForward) {
+    if (g_bench.Started && g_bench.Cfg.FastForward) {
         return 0x0055E33B;
     }
     return 0;
@@ -664,5 +678,15 @@ DEFINE_HOOK(0x0055E2B4, Bench_H3_FrameSync_Unthrottle, 0x6) {
 // Executes once per MainLoop iteration without colliding with SFC Hook A (0x0055DE3A).
 DEFINE_HOOK(0x0055E160, Bench_H4_FrameSync_Tick, 0x6) {
     OnFrameSyncTick();
+    return 0;
+}
+
+// H5: skirmish regenerates the seed from the clock even after reading spawn.ini.
+// Set it before the original mov edx,[Game::Seed] and both RNG constructors.
+DEFINE_HOOK(0x0052FDF9, Bench_H5_LocalSeed, 0x6) {
+    if (g_bench.Enabled && SessionClass::IsSingleplayer()) {
+        Game::Seed = g_bench.Cfg.Seed;
+        LogLine("[SEED] GameMode=%d seed=%d", static_cast<int>(SessionClass::Instance.GameMode), Game::Seed);
+    }
     return 0;
 }
