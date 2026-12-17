@@ -8,14 +8,14 @@
 
 ## 1. 交付范围与证据
 
-本次提交仅归档验证方案和原型现场。基线包含 [Hook 检查工具](../tools/check_ares_hooks.py)、[首测地图](../tools/Game%20Map/test.map) 和 [机动测试地图](../tools/Game%20Map/test2_mp.map)。下列实现来自原工作区的未提交改动，单独检出本次文档提交无法构建或运行原型。
+实验分支 `exp/headless-engine-bench` 包含下列原型源码和构建配置。基线已提供 [Hook 检查工具](../tools/check_ares_hooks.py)、[首测地图](../tools/Game%20Map/test.map) 和 [机动测试地图](../tools/Game%20Map/test2_mp.map)。游戏本体、编译产物、参考 DLL 和运行日志均未随原型提交。
 
 | 原型文件 | 职责 | 当前限制 |
 | --- | --- | --- |
-| `CMakeLists.txt` 的增量 | 可选开关 `SFC_BUILD_BENCH`，默认关闭 | 需显式启用，原脚本默认不构建测试 DLL |
-| `src/bench/bench_harness.cpp` | 控制渲染与帧同步，采样、心跳、写摘要并请求退出 | 保留临时 `[TICK]` 诊断，尚未证实首帧 |
-| `src/bench/dsound_stub.cpp`、`dsound_stub.def` | 在沙盒内提供静音用的 `dsound.dll` | 仅用于该版本的独立副本 |
-| `tools/run_bench_sandbox.py` | 部署测试 DLL、生成配置、启动进程、监测超时并清理 | 同一沙盒只跑一局，重复 ID 会清除旧结果 |
+| [CMakeLists.txt](../CMakeLists.txt) | 可选开关 `SFC_BUILD_BENCH`，默认关闭 | 需显式启用，原脚本默认不构建测试 DLL |
+| [bench_harness.cpp](../src/bench/bench_harness.cpp) | 控制渲染与帧同步，采样、心跳、写摘要并请求退出 | 保留临时 `[TICK]` 诊断，尚未证实首帧 |
+| [dsound_stub.cpp](../src/bench/dsound_stub.cpp)、[dsound_stub.def](../src/bench/dsound_stub.def) | 在沙盒内提供静音用的 `dsound.dll` | 仅用于该版本的独立副本 |
+| [run_bench_sandbox.py](../tools/run_bench_sandbox.py) | 部署测试 DLL、生成配置、启动进程、监测超时并清理 | 同一沙盒只跑一局，重复 ID 会清除旧结果 |
 
 ### 历次尝试
 
@@ -46,7 +46,7 @@
 
 ## 3. 最小复测流程
 
-以下为**具备原型源码并完成上述修正后**的操作方案。只在自备的离线独立副本中运行，原游戏安装目录保持只读，禁止接入公共联机环境。运行器会覆盖沙盒内的配置、地图副本、DLL 和日志，内置路径检查仅识别一个预设安装路径，不能证明任意目录已隔离。
+分支中的原型已通过 MSVC x86 编译和运行器 `--help` 检查。**启动游戏前，先处理第 2 节中的渲染 Hook 风险。** 只在自备的离线独立副本中运行，原游戏安装目录保持只读，禁止接入公共联机环境。运行器会覆盖沙盒内的配置、地图副本、DLL 和日志，内置路径检查仅识别一个预设安装路径，不能证明任意目录已隔离。
 
 ### 准备与构建
 

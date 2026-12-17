@@ -193,3 +193,103 @@ if(SFC_BUILD_SIM)
         /INCREMENTAL:NO
     )
 endif()
+
+# ============================================================================
+# Optional Headless Original-Engine Benchmark Harness (Sandbox-Only DLLs)
+# Disabled by default so scripts/build_x86.bat stays unchanged.
+# Enable via: cmake -DSFC_BUILD_BENCH=ON ...
+# ============================================================================
+option(SFC_BUILD_BENCH "Build sandbox headless benchmark harness DLLs (SfcBenchHarness + dsound stub)" OFF)
+
+if(SFC_BUILD_BENCH)
+    add_library(SfcBenchHarness SHARED
+        third_party/YRpp/StaticInits.cpp
+        src/bench/bench_harness.cpp
+    )
+
+    target_include_directories(SfcBenchHarness PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/YRpp
+    )
+
+    target_compile_definitions(SfcBenchHarness PRIVATE
+        SYR_VER=2
+        HAS_EXCEPTIONS=0
+        NOMINMAX
+        _CRT_SECURE_NO_WARNINGS
+        _WIN32_WINNT=0x0601
+    )
+
+    target_compile_options(SfcBenchHarness PRIVATE
+        /utf-8
+        /W4
+        /permissive-
+        /Zc:strictStrings-
+        /Zp8
+        /EHs-c-
+        /GR-
+        /GS-
+        /guard:cf-
+        /arch:SSE2
+        /Gw
+        /Gy
+        /GF
+        /O2
+        /Oy-
+        /Zi
+        /wd4100
+        /wd4201
+        /wd4324
+        /wd4458
+        /wd4530
+        /wd4731
+        /wd4740
+        /wd4819
+        /wd4996
+    )
+
+    target_link_options(SfcBenchHarness PRIVATE
+        /MACHINE:X86
+        /SUBSYSTEM:WINDOWS
+        /OPT:REF
+        /OPT:ICF
+        /INCREMENTAL:NO
+        /MANIFEST:NO
+        /DEBUG
+    )
+
+    target_link_libraries(SfcBenchHarness PRIVATE
+        user32
+        kernel32
+    )
+
+    set_target_properties(SfcBenchHarness PROPERTIES
+        OUTPUT_NAME "SfcBenchHarness"
+        PREFIX ""
+        SUFFIX ".dll"
+    )
+
+    add_library(dsound_stub SHARED
+        src/bench/dsound_stub.cpp
+        src/bench/dsound_stub.def
+    )
+    target_compile_options(dsound_stub PRIVATE
+        /utf-8
+        /W4
+        /O2
+    )
+    target_link_options(dsound_stub PRIVATE
+        /MACHINE:X86
+        /SUBSYSTEM:WINDOWS
+        /OPT:REF
+        /OPT:ICF
+        /INCREMENTAL:NO
+        /NOENTRY
+        /MANIFEST:NO
+    )
+    set_target_properties(dsound_stub PROPERTIES
+        OUTPUT_NAME "dsound"
+        PREFIX ""
+        SUFFIX ".dll"
+    )
+endif()
