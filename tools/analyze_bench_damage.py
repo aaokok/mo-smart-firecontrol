@@ -49,7 +49,7 @@ def count_targets(group, wave, target, stats, wh, frame):
         stats[f"frag_inf_{end}"] += int(infantry)
 
 
-def live_damage(folder):
+def live_damage(folder, direct=None):
     wave, stats = roster(folder / "bench_units.csv")
     visible = {r["id"] for r in read(folder / "bench_projectiles.csv")
                if int(r["speed"]) > 0 and ((r["type"], int(r["speed"])) in BALLISTICS
@@ -101,6 +101,13 @@ def live_damage(folder):
                 credited.add(b)
                 if r["victim"] == launches[b]["target"]:
                     primary.add(b)
+                    # Compare uncapped damage requests on original, zero-distance
+                    # hits only. A low-HP target may absorb much less than this.
+                    launch = launches[b]
+                    if (direct is not None and int(launch["tick"]) >= 91 and r["distance"] == "0"
+                            and r["attacker"] in wave and launch["wh"] == det["wh"]
+                            and launch["amount"] == det["amount"]):
+                        direct[wave[r["attacker"]], wave[r["victim"]], wh, int(det["amount"]), amount] += 1
             else:
                 unattributed += loss
         else:
@@ -150,7 +157,7 @@ def sim_damage(path, row, wave, stats):
     return applied, excess, targets
 
 
-def audit(scores, root, output, split=None):
+def audit(scores, root, output, split=None, direct_hits=False):
     games = defaultdict(dict)
     builds = set()
     for folder in scores:
@@ -164,6 +171,7 @@ def audit(scores, root, output, split=None):
         raise ValueError("Empty score set")
     models = list(next(iter(games.values())))
     rows, details = [], []
+    direct = Counter() if direct_hits else None
     solvers = set()
     for name, group in games.items():
         if set(group) != set(models):
@@ -178,7 +186,7 @@ def audit(scores, root, output, split=None):
             solvers.add(meta["sfc_sha256"])
         if len(builds) != 1 or len(solvers) > 1:
             raise ValueError("Mixed builds or openings")
-        totals, by_wh = live_damage(folder)
+        totals, by_wh = live_damage(folder, direct)
         case = {k: first[k] for k in ("run", "roster", "seed", "spawn", "sfc")}
         uid = digest(folder / "bench_units.csv")
         measured = {}
@@ -218,6 +226,9 @@ def audit(scores, root, output, split=None):
     write(output / "summary.csv", rows)
     write(output / "pairs.csv", pairs)
     write(output / "damage.csv", details)
+    if direct is not None:
+        fields = ["attacker", "victim", "wh", "raw", "amount", "hits"]
+        write(output / "direct.csv", [dict(zip(fields, (*key, n))) for key, n in sorted(direct.items())], fields)
     for model in models:
         values = [r["wh_abs"] for r in rows if r["model"] == model]
         print(f"{model}: {len(values)} games, mean summed absolute warhead error {statistics.mean(values):.1f}")
@@ -230,5 +241,7 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--split", choices=["calibration", "holdout", "confirmation"],
                         help="label the whole batch; keep calibration runs separate")
+    parser.add_argument("--direct-hits", action="store_true",
+                        help="also group zero-distance original-target damage requests in direct.csv")
     args = parser.parse_args()
-    audit(args.scores, args.bench_out, args.out, args.split)
+    audit(args.scores, args.bench_out, args.out, args.split, args.direct_hits)

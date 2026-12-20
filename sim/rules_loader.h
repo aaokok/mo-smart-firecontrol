@@ -17,6 +17,7 @@ struct RealWeaponDef {
     double      Damage = 0.0;             // Base per-shot damage
     int32_t     Burst = 1;
     int32_t     BurstDelays[4] = { 4, 4, 4, 4 }; // YR BurstDelay0..3 (default 4f)
+    bool        ExplicitDelay[4]{};
     double      VolleyDamage = 0.0;       // Damage * Burst
     int32_t     ROF = 30;                 // Frames between bursts
     double      EffROF = 30.0;            // Including burst inter-shot delay
@@ -32,6 +33,7 @@ struct RealWeaponDef {
     // Optional one-level split. Damage/Warhead above remain the solver's
     // compact payload estimate, not the physical damage of the carrier.
     std::shared_ptr<const RealWeaponDef> Fragment;
+    std::shared_ptr<const RealWeaponDef> Shrapnel; // single instantaneous secondary hit
     int32_t     Cluster = 0;
     int32_t     SplitRange = 0;
     int32_t     SplitRadius = 0;
@@ -67,6 +69,11 @@ struct RealWeaponDef {
     bool        IsSuicide = false;
 };
 
+struct GroundWeaponStage {
+    int End = 0;
+    RealWeaponDef Weapon;
+};
+
 struct RealUnitDef {
     std::string Id;
     std::string Name;
@@ -77,7 +84,10 @@ struct RealUnitDef {
     double      SpeedLeptonsPerFrame = 0.0;
     double      JumpjetSpeed = 0.0;
     bool        IsInfantry = false;
+    bool        InfantryType = false;   // InfantryTypes membership, independent of AI Category
+    double      WaveArmor = 1.0;        // Both benchmark slots use Countries[0]
     int         LeadershipRating = 0;
+    int         SightLeptons = 0;
     double      StaticThreatDps = 0.0;
     int32_t     TurnRateROT = 8;
     int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2, SEITAAD=1)
@@ -90,6 +100,8 @@ struct RealUnitDef {
     uint8_t     NavalTargeting = 0u;
     uint8_t     WeaponCount = 0u;
     RealWeaponDef Weapons[2]{};
+    std::vector<GroundWeaponStage> GroundCycle;
+    int         RateUp = 1, RateDown = 1;
 
     bool        HasTurret = true;
     bool        IsTurretlessSlowTurn = false;
@@ -129,6 +141,7 @@ public:
     double Gravity() const noexcept { return m_gravity; }
     int MinDamage() const noexcept { return m_minDamage; }
     int MaxDamage() const noexcept { return m_maxDamage; }
+    bool TeamRetaliate() const noexcept { return m_teamRetaliate; }
 
     int FindArmorIndex(const char* armorName) const noexcept;
     uint32_t FindWarheadId(const char* whName) const noexcept;
@@ -144,6 +157,7 @@ private:
     double m_gravity = 6.0;
     int m_minDamage = 1;
     int m_maxDamage = 1000;
+    bool m_teamRetaliate = false;
 
 public:
     RulesMoDb() noexcept = default;

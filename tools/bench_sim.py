@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "tools/Game Map/test_contact.map"
 FIELDS = "id side type x y hp max_hp cost ammo reload rearm team_id way_x way_y".split()
 METRICS = "units hp cost net rearming targets hp_loss ground_speed".split()
-MODELS = ("legacy", "squad", "flight", "routing", "combined", "reload", "split", "payload")
+MODELS = ("legacy", "squad", "flight", "routing", "combined", "reload", "split", "payload",
+          "armor", "cadence", "staged", "cycle", "chain", "retaliate", "chainretaliate")
 AIR = {"JUMPJET", "COMA", "CRYO"}
 GROUND = Counter({k: v for k, v in PER_SIDE.items() if k not in AIR})
 

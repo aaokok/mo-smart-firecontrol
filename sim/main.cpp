@@ -97,7 +97,8 @@ int main(int argc, char** argv) {
             std::printf("  --smart             Enable SmartFire on side 0 in --wave mode (default both vanilla)\n");
             std::printf("  --legacy-wave       Compare the original arena model on the same wave\n");
             std::printf("  --damage-events     Emit per-payload damage records on stdout with --wave\n");
-            std::printf("  --wave-model <id>   squad (default), flight, routing, combined, reload, split or payload\n");
+            std::printf("  --wave-model <id>   squad (default), flight, routing, combined, reload, split, payload,\n");
+            std::printf("                      armor, cadence, staged, cycle, chain, retaliate or chainretaliate\n");
             std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
             std::printf("  --explain <all|N>   With --replay, print up to %d candidate scores\n",
                         sfc::solver_cfg::kFallbackTopK);
@@ -136,6 +137,13 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(waveModel, "reload")) model = WaveModel::Reload;
             else if (!std::strcmp(waveModel, "split")) model = WaveModel::Split;
             else if (!std::strcmp(waveModel, "payload")) model = WaveModel::Payload;
+            else if (!std::strcmp(waveModel, "armor")) model = WaveModel::Armor;
+            else if (!std::strcmp(waveModel, "cadence")) model = WaveModel::Cadence;
+            else if (!std::strcmp(waveModel, "staged")) model = WaveModel::Staged;
+            else if (!std::strcmp(waveModel, "cycle")) model = WaveModel::Cycle;
+            else if (!std::strcmp(waveModel, "chain")) model = WaveModel::Chain;
+            else if (!std::strcmp(waveModel, "retaliate")) model = WaveModel::Retaliate;
+            else if (!std::strcmp(waveModel, "chainretaliate")) model = WaveModel::ChainRetaliate;
             else if (std::strcmp(waveModel, "squad")) {
                 std::fprintf(stderr, "[ERROR] Unknown wave model\n");
                 return 2;
@@ -212,7 +220,7 @@ int main(int argc, char** argv) {
             exitCode = 1;
         }
         const bool waveOk = sfc::sim::RunWaveMechanicsTests(db);
-        std::printf("  [%s] Wave flight, splash, damage, traffic, magazine and split cases\n", waveOk ? "PASS" : "FAIL");
+        std::printf("  [%s] Wave flight, traffic, armor, cadence, stages and secondary hits\n", waveOk ? "PASS" : "FAIL");
         if (!waveOk) exitCode = 1;
         const bool rtOk = sfc::sim::RunSnapshotRoundTripSelfTest(db);
         std::printf("  [%s] R_T6_DecisionSnapshotExportReplayRoundTrip (100%% parity + Verses calib)\n\n",

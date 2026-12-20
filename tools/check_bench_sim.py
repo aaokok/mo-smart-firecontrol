@@ -7,7 +7,7 @@ import statistics
 import subprocess
 import tempfile
 
-from bench_sim import ROOT, FRAMES, check_physics, digest, measure, paired_deltas
+from bench_sim import ROOT, FRAMES, MODELS, check_physics, digest, measure, paired_deltas
 from analyze_bench_damage import live_damage
 
 
@@ -19,10 +19,15 @@ def check_results():
         with (data / f"{name}.csv").open(newline="", encoding="ascii") as f:
             return list(csv.DictReader(f))
 
+    seen_seeds = set()
     for batch, models, splits in [
         ("sim05", ("legacy", "squad"), {"calibration": 1, "holdout": 10}),
         ("sim06", ("squad", "flight", "routing", "combined"), {"holdout": 16, "confirmation": 8}),
         ("sim07", ("squad", "flight", "reload", "split", "payload"), {"holdout": 24}),
+        ("sim08", ("flight", "payload", "armor", "cadence", "staged", "cycle"),
+         {"holdout": 24, "confirmation": 8}),
+        ("sim09", ("flight", "payload", "armor", "cycle", "chain", "retaliate", "chainretaliate"),
+         {"holdout": 24}),
     ]:
         rows = read(batch)
         runs = {}
@@ -31,7 +36,7 @@ def check_results():
             raise ValueError(f"{batch}: unexpected model or split counts")
         for r in rows:
             live = {k: v for k, v in r.items() if k.startswith("live_") or k in
-                    ("seed", "roster", "spawn", "sfc", "split", "units_sha256", "sfc_sha256")}
+                    ("seed", "roster", "spawn", "sfc", "split", "units_sha256", "sfc_sha256", "damage_sha256")}
             if runs.setdefault(r["run"], live) != live or r["opening_sha256"] != opening:
                 raise ValueError(f"{batch}: inconsistent input for {r['run']}")
             if batch != "sim05":
@@ -51,13 +56,32 @@ def check_results():
             raise ValueError(f"{batch}: inconsistent archived pairs")
         if batch == "sim06":
             check_flights(read("sim06_flights"), runs.keys())
-        if batch == "sim07":
-            check_damage(read("sim07_damage"), rows)
+        seeds = {r["seed"] for r in rows}
+        if batch in ("sim07", "sim08", "sim09"):
+            if seeds & seen_seeds:
+                raise ValueError(f"{batch}: repeated seeds {seeds & seen_seeds}")
+            details = read(batch + "_damage")
+            check_damage(details, rows, batch)
+            if batch == "sim08":
+                check_direct(read("sim08_direct"), details)
+                check_recheck(read("sim09_recheck"), rows)
+        seen_seeds.update(seeds)
         for model in models:
             group = [p for p in pairs if p["model"] == model]
             errors = [statistics.mean(abs(p[f"sim_gain_{f}"] - p[f"live_gain_{f}"]) for p in group)
                       for f in (301, 601, 901, 1501)]
             print(f"{batch} {model}: {len(group)} pairs, gain MAE", *(round(v, 1) for v in errors))
+            if batch in ("sim08", "sim09"):
+                subset = [r for r in rows if r["model"] == model]
+                by_seed = defaultdict(list)
+                for p in group:
+                    by_seed[p["seed"]].append(p["sim_gain_1501"] - p["live_gain_1501"])
+                swapped = statistics.mean(abs(statistics.mean(v)) for v in by_seed.values())
+                infantry = [statistics.mean(abs(int(r[f"sim_inf_{f}"]) - int(r[f"live_inf_{f}"]))
+                                            for r in subset) for f in (301, 601, 901)]
+                print("  HP/net MAE", *(round(statistics.mean(float(r[k]) for r in subset), 1)
+                                         for k in ("mae_hp", "mae_net")),
+                      "infantry MAE", *(round(v, 1) for v in infantry), "swap-mean gain MAE", round(swapped, 1))
 
 
 def check_flights(flights, runs):
@@ -71,7 +95,42 @@ def check_flights(flights, runs):
           *(round(sum(int(r[m + "_abs_frames"]) for r in flights) / count, 3) for m in ("squad", "flight")))
 
 
-def check_damage(details, rows):
+def check_recheck(rows, original):
+    # Retrospective reuse of the 08 traces. Keep these out of the 09 holdout.
+    baseline = {r["run"]: r for r in original if r["model"] == "cycle"}
+    models = ("cycle", "chain", "retaliate", "chainretaliate")
+    expected = Counter((name, model) for name in baseline for model in models)
+    if Counter((r["run"], r["model"]) for r in rows) != expected:
+        raise ValueError("Incomplete retrospective sample")
+    merged = []
+    for r in rows:
+        old = baseline[r["run"]]
+        if r["model"] == "cycle" and any(old[k] != v for k, v in r.items()):
+            raise ValueError(f"Changed baseline in {r['run']}")
+        merged.append({**{k: old[k] for k in ("roster", "seed", "spawn", "sfc", "live_net_1501")}, **r})
+    pairs = paired_deltas(merged)
+    for model in models:
+        errors = [abs(p["live_gain_1501"] - p["sim_gain_1501"]) for p in pairs if p["model"] == model]
+        print(f"sim09 on sim08 (retrospective) {model}: final gain MAE {statistics.mean(errors):.1f}")
+
+
+def check_direct(samples, details):
+    totals, direct = Counter(), Counter()
+    for r in details:
+        totals[r["wh"]] += int(r["live_hits"])
+    unique = set()
+    for r in samples:
+        key = (r["attacker"], r["victim"], r["wh"], int(r["raw"]), int(r["amount"]))
+        if key in unique or int(r["hits"]) <= 0 or key[-1] <= 0:
+            raise ValueError("Duplicate or invalid direct-hit bin")
+        unique.add(key)
+        direct[r["wh"]] += int(r["hits"])
+    if direct.total() != 151921 or direct - totals:
+        raise ValueError("Direct hits inconsistent with engine damage writes")
+    print(f"sim08: {direct.total()} original-target hits at zero distance")
+
+
+def check_damage(details, rows, batch):
     groups = defaultdict(dict)
     for d in details:
         if d["wh"] in groups[d["run"]] or not 0 <= int(d["original"]) <= int(d["credited"]) <= int(d["visible"]):
@@ -79,10 +138,15 @@ def check_damage(details, rows):
         groups[d["run"]][d["wh"]] = d
     if set(groups) != {r["run"] for r in rows}:
         raise ValueError("Inconsistent damage run set")
-    seed_cases = Counter((r["roster"], r["seed"], r["spawn"]) for r in rows if r["model"] == "flight")
-    if len(seed_cases) != 12 or any(n != 2 or (roster, seed, "B" if side == "A" else "A") not in seed_cases
-                                    for (roster, seed, side), n in seed_cases.items()):
-        raise ValueError("Missing swapped spawns")
+    cases = defaultdict(list)
+    for r in rows:
+        if r["model"] == "flight":
+            cases[r["seed"]].append(r)
+    expected = {("A", "0"), ("A", "1"), ("B", "0"), ("B", "1")}
+    for seed, group in cases.items():
+        if (len(group) != 4 or {(r["spawn"], r["sfc"]) for r in group} != expected
+                or len({(r["split"], r["roster"]) for r in group}) != 1):
+            raise ValueError(f"{batch}: inconsistent paired games for {seed}")
     errors = defaultdict(list)
     for r in rows:
         items = groups[r["run"]].values()
@@ -113,7 +177,7 @@ def check_damage(details, rows):
             raise ValueError(f"{r['run']}: incorrect summed warhead error")
         errors[model].append(error)
     for model, values in errors.items():
-        print(f"sim07 {model}: mean summed absolute warhead error {statistics.mean(values):.1f}")
+        print(f"{batch} {model}: mean summed absolute warhead error {statistics.mean(values):.1f}")
 
 
 def check_damage_trace(folder):
@@ -129,7 +193,10 @@ def check_damage_trace(folder):
               "99,99,H,100,1,-,0,0,Other,10,50,48,2,0\n"
               "100,100,H,0,0,-,0,0,RadSite,10,48,47,1,0\n")
     path.write_text(events, encoding="ascii")
-    totals, _ = live_damage(folder)
+    direct = Counter()
+    totals, _ = live_damage(folder, direct)
+    if direct != Counter({("ABRM", "E2", "WH", 30, 30): 1}):
+        raise AssertionError("Incorrect direct-hit sample or uncapped hit amount")
     if [totals[k] for k in ("live_applied", "live_excess", "outside_hp", "ambiguous_hp",
                             "visible", "credited", "original")] != [18, 15, 1, 2, 1, 1, 1]:
         raise AssertionError("Incorrect attribution of damage, overkill or radiation")
@@ -193,7 +260,7 @@ def main():
         if vanilla == run("--seed", "72214") or vanilla == run("--legacy-wave"):
             raise AssertionError("Model selection or seed ignored")
         outputs = set()
-        models = ("squad", "flight", "routing", "combined", "reload", "split", "payload")
+        models = [model for model in MODELS if model != "legacy"]
         for model in models:
             flags = ["--seed", "72213", "--smart", "--wave-model", model]
             trace = run(*flags)

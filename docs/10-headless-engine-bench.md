@@ -2,10 +2,11 @@
 
 `exp/headless-engine-bench` · MO 3.3.6 · YR 1.001 · Ares 3.0
 
-日常先用同一开局比较 `squad` 和 `flight`。排查伤害来源时增加 `payload`。它对总血量的预测更准，但分裂弹经常选中装甲目标，高估了这部分伤害。模型结论不一致、差距较小或涉及地形与特殊武器时，用独立游戏副本复核。**当前证据不足以给接近的算法排位。**
+日常在同一开局比较 `payload` 和 `cycle`，后者考虑国家步兵护甲、射击间隔和坦克循环武器。排查电击用 `chain`，检查受击后的目标切换用 `retaliate`。命令行默认仍是 `squad`。混编与纯地面组的收益误差方向可能不同，模型结论不一致、差距较小或涉及地形与特殊武器时，用独立游戏副本复核。**当前证据不足以给接近的算法排位。**
 
 | 要做的事 | 使用的证据 |
 | --- | --- |
+| 检查步兵提前减员、武器阶段和收益误差 | [护甲、射速、连锁与反击，14 个新种子共 56 局](17-offline-combat-validation.md) |
 | 核对真实扣血、溢出和分裂弹的目标 | [装填与分裂弹，6 个新种子双向验证](16-offline-damage-events.md) |
 | 看弹道、伤害和寻路的误差 | [四种模型，10 个新种子、24 局实战](15-offline-flight-routing.md) |
 | 了解第 91 帧开局、弹药和小队参数 | [首轮离线验证，5 对实战](14-offline-wave-validation.md) |
@@ -20,7 +21,7 @@
 python -B tools/check_bench_sim.py --results-only
 ```
 
-检查三轮开局摘要、实战记录在各模型间的一致性、样本数和配对收益，输出第 301、601、901、1501 帧的收益平均绝对误差、可见弹体的飞行时间误差和各弹头伤害绝对误差之和。归档只有[开局和汇总表](bench/)，原始逐帧记录保留在本地。逐次命中、单局轨迹和运行耗时不能靠汇总表重新生成。
+检查五轮开局摘要、实战记录在各模型间的一致性、样本数和配对收益，输出第 301、601、901、1501 帧的收益平均绝对误差、可见弹体的飞行时间误差和各弹头伤害绝对误差之和。后两轮还输出总血量、经济净值、地面步兵数和按种子平均两个出生位后的收益误差。归档只有[开局和汇总表](bench/)，原始逐帧记录保留在本地。逐次命中、单局轨迹和运行耗时不能靠汇总表重新生成。
 
 ## 日常离线筛选
 
@@ -32,8 +33,8 @@ if ($LASTEXITCODE) { throw '模拟器构建或测试失败' }
 python -B tools/check_bench_sim.py
 if ($LASTEXITCODE) { throw '波次回归失败' }
 $tag = Get-Date -Format 'yyyyMMdd_HHmmss'
-python -B tools/bench_sim.py run --seeds 27183 38197 --models squad flight --out "build/$tag-mix"
-python -B tools/bench_sim.py run --ground --seeds 27183 38197 --models squad flight routing combined --out "build/$tag-ground"
+python -B tools/bench_sim.py run --seeds 27183 38197 --models payload cycle --out "build/$tag-mix"
+python -B tools/bench_sim.py run --ground --seeds 27183 38197 --models payload cycle --out "build/$tag-ground"
 ```
 
 - [批跑工具](../tools/bench_sim.py)对每个种子分别跑 A、B 两个位置，各自关闭和开启火控。换位交换归属，`--ground` 移除空中小队。通过 `--sim` 和 `--rules` 指定其他程序和规则路径。`run` 默认只跑 `squad`，`score` 默认复现首轮的 `legacy squad`，对照本轮请显式写 `--models`。
