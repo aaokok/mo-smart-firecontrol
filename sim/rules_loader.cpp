@@ -426,6 +426,7 @@ struct RulesMoDb::Impl {
             const bool projAllowsGroundTechno = ag || !aa;
             out.CanAA = aa;
             out.CanAG = !isLandNotOk && projAllowsGroundTechno;
+            out.PassiveGround = !isLandNotOk && ag;
             out.IsArcing = pSec->GetBool("arcing", false);
             out.IsInaccurate = pSec->GetBool("inaccurate", false);
             out.FlakScatter = pSec->GetBool("flakscatter", false);
@@ -762,7 +763,9 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.SpeedLeptonsPerFrame = (rawSpeed > 0.0) ? (rawSpeed * 3.0) : 0.0;
     u.TurnRateROT = sec->GetInt("rot", 8);
     u.HasTurret = sec->GetBool("turret", true);
-    if (sec->GetStr("category") == "Soldier") {
+    u.JumpjetSpeed = sec->GetDouble("jumpjetspeed", rawSpeed);
+    u.IsInfantry = ToLowerStr(sec->GetStr("category")) == "soldier";
+    if (u.IsInfantry) {
         u.HasTurret = true; // Infantry rotate instantaneously in YR
     }
     u.IsTurretlessSlowTurn = (!u.HasTurret && u.TurnRateROT > 0 && u.TurnRateROT <= 4);
@@ -774,6 +777,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.DamageSelf = sec->GetBool("damageself", false);
     u.IsGattling = sec->GetBool("isgattling", false);
     u.MaxAmmo = sec->GetInt("ammo", -1);
+    u.ReloadAmount = std::clamp(sec->GetInt("reloadamount", 1), 1, std::max(1, u.MaxAmmo));
     u.ReloadFrames = std::max(sec->GetInt("emptyreload", 0), sec->GetInt("reload", 0));
     u.NoAmmoWeapon = static_cast<int8_t>(sec->GetInt("noammoweapon", -1));
     u.NoAmmoAmount = sec->GetInt("noammoamount", 0);

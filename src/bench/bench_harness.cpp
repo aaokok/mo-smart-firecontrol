@@ -8,6 +8,7 @@
 #include <HouseClass.h>
 #include <HouseTypeClass.h>
 #include <SessionClass.h>
+#include <TeamClass.h>
 #include <Syringe.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
@@ -31,6 +32,7 @@ struct BenchConfig {
     int Seed = 0;
     bool StrictFrames = false;
     bool ProbeSfc = false;
+    bool TraceUnits = false;
     int  MaxFrames = 1500;
     int  NoContactFrames = 900;
     int  StalemateFrames = 1200;
@@ -143,6 +145,7 @@ void LoadConfig() noexcept {
     c.FastForward       = GetPrivateProfileIntA("Bench", "FastForward", 1, ini) != 0;
     c.Seed              = static_cast<int>(GetPrivateProfileIntA("Bench", "Seed", 0, ini));
     c.ProbeSfc          = GetPrivateProfileIntA("Bench", "ProbeSfc", 0, ini) != 0;
+    c.TraceUnits        = GetPrivateProfileIntA("Bench", "TraceUnits", 0, ini) != 0;
     c.StrictFrames      = GetPrivateProfileIntA("Bench", "StrictFrames", 0, ini) != 0;
     c.MaxFrames         = static_cast<int>(GetPrivateProfileIntA("Bench", "MaxFrames", 1500, ini));
     c.NoContactFrames   = static_cast<int>(GetPrivateProfileIntA("Bench", "NoContactFrames", 900, ini));
@@ -300,7 +303,65 @@ BattlefieldSample CaptureBattlefieldSample(int frame) noexcept {
     return s;
 }
 
+// Optional per-unit map diagnostics. Never issue orders or dereference target pointers.
+void TraceUnits(int frame) noexcept {
+    auto* player = HouseClass::CurrentPlayer;
+    if (!player) return;
+    char path[MAX_PATH]{};
+    BuildPath(path, sizeof(path), g_bench.Cfg.OutputDir, "bench_units.csv");
+    const bool first = frame == g_bench.StartFrame;
+    FILE* out = std::fopen(path, first ? "w" : "a");
+    if (!out) {
+        LogLine("[ERROR] Cannot open bench_units.csv");
+        return;
+    }
+    if (first) std::fputs("frame,id,side,type,x,y,mission,target,dest,team,rearm,"
+        "hp,max_hp,cost,z,air,ammo,reload,burst,target_id,master_id,emp,rank,armor,firepower,team_id\n", out);
+    const auto& units = TechnoClass::Array;
+    // TeamClass::UniqueID can be -1. Array positions identify squads within one sample only.
+    const auto squad = [](const TeamClass* team) {
+        if (team) {
+            const auto& teams = TeamClass::Array;
+            for (int j = 0; j < teams.Count; ++j) {
+                if (teams.Items[j] == team) return j + 1;
+            }
+        }
+        return 0;
+    };
+    // Only resolve registered technos. Targets may also point to cells or terrain.
+    const auto idOf = [&](const AbstractClass* obj) -> unsigned long {
+        if (obj) {
+            for (int j = 0; j < units.Count; ++j) {
+                if (units.Items[j] == obj) return units.Items[j]->UniqueID;
+            }
+        }
+        return 0;
+    };
+    for (int i = 0; i < units.Count; ++i) {
+        auto* u = units.Items[i];
+        if (!u || !u->IsAlive || u->InLimbo || !u->Owner) continue;
+        auto* foot = abstract_cast<FootClass*>(u);
+        if (!foot) continue;
+        auto* type = u->GetTechnoType();
+        if (!type) continue;
+        const auto pos = u->GetCoords();
+        const int cost = type->Cost > 0 ? type->Cost : (type->Soylent > 0 ? type->Soylent : 0);
+        std::fprintf(out, "%d,%lu,%d,%s,%d,%d,%d,%d,%d,%d,%d,"
+            "%d,%d,%d,%d,%d,%d,%d,%d,%lu,%lu,%lu,%d,%.6g,%.6g,%d\n",
+            frame, u->UniqueID, u->Owner->ArrayIndex, type->ID, pos.X, pos.Y,
+            static_cast<int>(u->CurrentMission), u->Target != nullptr,
+            foot->Destination != nullptr, foot->Team != nullptr, u->RearmTimer.GetTimeLeft(),
+            u->Health, type->Strength, cost, pos.Z, u->IsInAir(), u->Ammo,
+            u->ReloadTimer.GetTimeLeft(), u->CurrentBurstIndex, idOf(u->Target),
+            idOf(u->MindControlledBy), static_cast<unsigned long>(u->EMPLockRemaining),
+            u->Veterancy.IsElite() ? 2 : (u->Veterancy.IsVeteran() ? 1 : 0),
+            u->ArmorMultiplier, u->FirepowerMultiplier, squad(foot->Team));
+    }
+    std::fclose(out);
+}
+
 void AppendTraceLine(const BattlefieldSample& s) noexcept {
+    if (g_bench.Cfg.TraceUnits) TraceUnits(s.Frame);
     HANDLE h = CreateFileA(
         g_bench.TracePath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

@@ -1,0 +1,2 @@
+# Preserve the SHA-256 recorded for the offline simulation opening on Windows.
+docs/bench/contact_opening.csv text eol=lf

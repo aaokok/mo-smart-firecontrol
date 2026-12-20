@@ -39,6 +39,7 @@ struct RealWeaponDef {
     double      AttachEffectRofMult = 1.0;
 
     bool        CanAG = true;
+    bool        PassiveGround = true;    // Scripted acquisition, separate from explicit targeting
     bool        CanAA = false;
     bool        OmniFire = false;
     bool        AffectsAllies = true;
@@ -62,9 +63,12 @@ struct RealUnitDef {
     double      MaxHp = 100.0;
     double      Cost = 200.0;
     double      SpeedLeptonsPerFrame = 0.0;
+    double      JumpjetSpeed = 0.0;
+    bool        IsInfantry = false;
     double      StaticThreatDps = 0.0;
     int32_t     TurnRateROT = 8;
     int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2, SEITAAD=1)
+    int32_t     ReloadAmount = 1;
     int32_t     ReloadFrames = 0;        // Reload / EmptyReload frames when Ammo > 0
     int8_t      NoAmmoWeapon = -1;       // Ares NoAmmoWeapon (-1 = none; 0/1 = fallback slot when Ammo <= NoAmmoAmount)
     int32_t     NoAmmoAmount = 0;        // Ares NoAmmoAmount (default 0)

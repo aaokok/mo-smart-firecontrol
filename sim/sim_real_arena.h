@@ -27,4 +27,7 @@ ArenaResult RunRealArenaScenario(
 
 bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept;
 
+bool RunBenchWave(RulesMoDb& db, const char* opening, const char* trace,
+                  uint32_t seed, bool smart, bool legacy) noexcept;
+
 } // namespace sfc::sim

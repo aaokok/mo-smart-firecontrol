@@ -35,6 +35,12 @@ DEFAULT_BUILD_DIR = REPO_ROOT / "build" / "x86-release-bench"
 DEFAULT_SFC_DLL = DEFAULT_BUILD_DIR / "SmartFireControl_Auto.dll"
 TEST_MAP_SHA256 = "ad4a07f37815eaad7a0282ba0bdf98039802b10c0ddb90615f19da8028a2fc1b"
 
+# Contact has the same two 334-unit waves as test.map. Git checkouts can use CRLF or LF.
+CONTACT_MAP_HASHES = {
+    "6f91c7c88ff09a120da945b13c470702207b8291da106d254a33a2d7e463648b",
+    "a00469a0a6b39e8ffeb30fde3210c9ecefc7d9e25bc768285210462231f177eb",
+}
+
 # Win32 constants
 CREATE_SUSPENDED = 0x00000004
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
@@ -289,6 +295,7 @@ def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
         f"FastForward={1 if args.fast_forward else 0}\n"
         f"Seed={args.seed}\n"
         f"ProbeSfc={int(args.with_sfc)}\n"
+        f"TraceUnits={int(args.trace_units)}\n"
         f"StrictFrames={1 if args.strict_frames else 0}\n"
         f"MaxFrames={args.max_frames}\n"
         f"NoContactFrames={args.no_contact_frames}\n"
@@ -328,12 +335,16 @@ def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None
         raise ValueError("incomplete trace")
     if not any(t["f_units"] and t["e_units"] for t in trace):
         raise ValueError("no simultaneous units on both sides")
-    # test.map triggers 01000020 and 01000066 add 318 + 16 units per side.
-    # Only apply this exact check to the known fixture and a sampled spawn window.
-    if map_hash == TEST_MAP_SHA256:
+    if getattr(args, "trace_units", False):
+        with (out_dir / "bench_units.csv").open(encoding="ascii") as stream:
+            frames = {int(line.split(",", 1)[0]) for line in stream if not line.startswith("frame,")}
+        if not frames or not frames.issubset({t["frame"] for t in trace}):
+            raise ValueError("missing or inconsistent mobile unit samples")
+    # Both fixtures add 334 reinforcements to each side in the same spawn window.
+    if map_hash == TEST_MAP_SHA256 or map_hash in CONTACT_MAP_HASHES:
         wave = [t for t in trace if 91 <= t["frame"] <= 121]
         if wave and not any(t["f_units"] == t["e_units"] == 335 for t in wave):
-            raise ValueError("missing scripted reinforcements on test.map")
+            raise ValueError("missing scripted reinforcements on benchmark map")
         if not wave:
             print("[WARN] No sample in frames 91-121, scripted reinforcements unverified")
     if args.with_sfc:
@@ -642,6 +653,7 @@ def main() -> int:
     parser.add_argument("--headless", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--fast-forward", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--mute-audio", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--trace-units", action="store_true", help="Sample mobile unit state, squads and targets into bench_units.csv")
     parser.add_argument("--strict-frames", action="store_true", default=False)
     parser.add_argument("--swap-spawns", action="store_true", help="Start the local player at B and AI at A")
     parser.add_argument("--with-sfc", action="store_true", default=False)
