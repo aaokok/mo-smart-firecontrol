@@ -38,7 +38,7 @@
 
 ## 复跑
 
-按[构建说明](10-headless-engine-bench.md)编译包含本次 `TraceUnits` 的 x86 测试 DLL。将新图另存到独立沙盒的 `Maps\Custom\test_contact.map`，保留原图。默认单局和历史矩阵仍使用原图。下例在仓库根目录运行，使用默认构建路径。如使用单独的诊断构建，给运行器加 `--harness-dll build/mapdiag/SfcBenchHarness.dll`。
+按[构建说明](10-headless-engine-bench.md#准备与构建)准备采集 DLL，在独立沙盒的 `Maps\Custom` 同时保留 `test.map` 和 `test_contact.map`。下例在仓库根目录运行，使用默认构建路径。
 
 ```powershell
 $sb = $env:MO_BENCH_SANDBOX

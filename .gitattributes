@@ -1,2 +1,4 @@
 # Preserve the SHA-256 recorded for the offline simulation opening on Windows.
 docs/bench/contact_opening.csv text eol=lf
+# The historical matrix verifies the original Windows file byte for byte.
+"tools/Game Map/test.map" text eol=crlf

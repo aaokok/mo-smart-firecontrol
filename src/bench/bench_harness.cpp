@@ -2,6 +2,8 @@
 // Designed to coexist alongside Ares.dll 3.0, cncnet5/mo, and SmartFireControl.dll
 // with zero overlapping hooks and strictly isolated sandbox execution.
 
+#include <BulletClass.h>
+#include <BulletTypeClass.h>
 #include <CommandClass.h>
 #include <EventClass.h>
 #include <FootClass.h>
@@ -33,6 +35,7 @@ struct BenchConfig {
     bool StrictFrames = false;
     bool ProbeSfc = false;
     bool TraceUnits = false;
+    bool TraceProjectiles = false;
     int  MaxFrames = 1500;
     int  NoContactFrames = 900;
     int  StalemateFrames = 1200;
@@ -146,6 +149,7 @@ void LoadConfig() noexcept {
     c.Seed              = static_cast<int>(GetPrivateProfileIntA("Bench", "Seed", 0, ini));
     c.ProbeSfc          = GetPrivateProfileIntA("Bench", "ProbeSfc", 0, ini) != 0;
     c.TraceUnits        = GetPrivateProfileIntA("Bench", "TraceUnits", 0, ini) != 0;
+    c.TraceProjectiles  = GetPrivateProfileIntA("Bench", "TraceProjectiles", 0, ini) != 0;
     c.StrictFrames      = GetPrivateProfileIntA("Bench", "StrictFrames", 0, ini) != 0;
     c.MaxFrames         = static_cast<int>(GetPrivateProfileIntA("Bench", "MaxFrames", 1500, ini));
     c.NoContactFrames   = static_cast<int>(GetPrivateProfileIntA("Bench", "NoContactFrames", 900, ini));
@@ -301,6 +305,32 @@ BattlefieldSample CaptureBattlefieldSample(int frame) noexcept {
         s.EnemyCentroidY = eSumY / static_cast<double>(s.EnemyUnits);
     }
     return s;
+}
+
+// Observe flights on game ticks, independently of the coarse unit sampling
+// interval. Disappearance from the array is NOT evidence of a hit.
+FILE* g_flights = nullptr;
+void TraceProjectiles(int frame) noexcept {
+    if (!g_flights) {
+        char path[MAX_PATH]{};
+        BuildPath(path, sizeof(path), g_bench.Cfg.OutputDir, "bench_projectiles.csv");
+        g_flights = std::fopen(path, "w");
+        if (!g_flights) {
+            LogLine("[ERROR] Cannot open bench_projectiles.csv");
+            g_bench.Cfg.TraceProjectiles = false;
+            return;
+        }
+        std::fputs("frame,id,type,x,y,z,sx,sy,tx,ty,speed,damage\n", g_flights);
+    }
+    const auto& all = BulletClass::Array;
+    for (int i = 0; i < all.Count; ++i) {
+        auto* b = all.Items[i];
+        if (!b || !b->IsAlive || b->InLimbo || !b->Type) continue;
+        const auto p = b->GetCoords();
+        std::fprintf(g_flights, "%d,%lu,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
+            frame, b->UniqueID, b->Type->ID, p.X, p.Y, p.Z, b->SourceCoords.X,
+            b->SourceCoords.Y, b->TargetCoords.X, b->TargetCoords.Y, b->Speed, b->Health);
+    }
 }
 
 // Optional per-unit map diagnostics. Never issue orders or dereference target pointers.
@@ -507,6 +537,10 @@ void RequestGracefulExit(const char* reason) noexcept {
         return;
     }
     g_bench.ExitTriggered = true;
+    if (g_flights) {
+        std::fclose(g_flights);
+        g_flights = nullptr;
+    }
     g_bench.PostExitTicks = 0;
     if (g_bench.Latest.Frame != g_bench.EndFrame) {
         g_bench.Latest = CaptureBattlefieldSample(g_bench.EndFrame);
@@ -560,6 +594,7 @@ void OnFrameSyncTick() noexcept {
     }
 
     g_bench.LastObservedFrame = frame;
+    if (g_bench.Cfg.TraceProjectiles) TraceProjectiles(frame);
 
     if (!g_bench.Started) {
         g_bench.Started = true;

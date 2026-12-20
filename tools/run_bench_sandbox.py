@@ -296,6 +296,7 @@ def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
         f"Seed={args.seed}\n"
         f"ProbeSfc={int(args.with_sfc)}\n"
         f"TraceUnits={int(args.trace_units)}\n"
+        f"TraceProjectiles={int(getattr(args, 'trace_projectiles', False))}\n"
         f"StrictFrames={1 if args.strict_frames else 0}\n"
         f"MaxFrames={args.max_frames}\n"
         f"NoContactFrames={args.no_contact_frames}\n"
@@ -340,6 +341,10 @@ def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None
             frames = {int(line.split(",", 1)[0]) for line in stream if not line.startswith("frame,")}
         if not frames or not frames.issubset({t["frame"] for t in trace}):
             raise ValueError("missing or inconsistent mobile unit samples")
+    if getattr(args, "trace_projectiles", False):
+        with (out_dir / "bench_projectiles.csv").open(encoding="ascii") as stream:
+            if not stream.readline().startswith("frame,id,type,x,y,z,"):
+                raise ValueError("missing projectile trace header")
     # Both fixtures add 334 reinforcements to each side in the same spawn window.
     if map_hash == TEST_MAP_SHA256 or map_hash in CONTACT_MAP_HASHES:
         wave = [t for t in trace if 91 <= t["frame"] <= 121]
@@ -654,6 +659,7 @@ def main() -> int:
     parser.add_argument("--fast-forward", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--mute-audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--trace-units", action="store_true", help="Sample mobile unit state, squads and targets into bench_units.csv")
+    parser.add_argument("--trace-projectiles", action="store_true", help="Trace active projectiles every game frame")
     parser.add_argument("--strict-frames", action="store_true", default=False)
     parser.add_argument("--swap-spawns", action="store_true", help="Start the local player at B and AI at A")
     parser.add_argument("--with-sfc", action="store_true", default=False)

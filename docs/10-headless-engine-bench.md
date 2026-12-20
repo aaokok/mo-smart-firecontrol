@@ -1,47 +1,52 @@
-# 10. MO 3.3.6 原引擎无头实测交接
+# 10. 无头实测和离线模拟操作指南
 
-实验分支 `exp/headless-engine-bench` · 2026-12-18 · **双人位遭遇战、固定种子复跑和 SFC 共存已实测通过**
+`exp/headless-engine-bench` · MO 3.3.6 · YR 1.001 · Ares 3.0
 
-目标是在独立的离线游戏副本中运行 `gamemd.exe`，固定地图和种子，观察真实引擎里的刷兵、交火和退出过程。先验证快进能否保留对局行为，再用同一套场景评估 SmartFireControl（SFC）。[离线模拟器](07-solver-v2-implementation-and-milestones.md) 继续承担快速回归，原引擎用于复核寻路、转向、命中与战损等容易产生仿真偏差的环节。
+日常先用同一开局比较 `squad` 和 `flight`。两者的结论不一致、改动幅度小或涉及地形与特殊武器时，再用独立游戏副本复核。最新一轮中，`flight` 把末帧火控收益的平均绝对误差从 90,477 降到 61,224，但总血量误差更高。**当前证据不足以给接近的算法排位。**
 
-[多种子实测报告](11-headless-paired-results.md)汇总了关闭火控、历史 Auto 版本和 V2.1 五项单独回退的 96 局配对结果，并附复跑命令和逐局数据。
-
-## 1. 已验证的结果
-
-在 Windows 独立沙盒中，使用 [test.map](../tools/Game%20Map/test.map)、种子 `1039655866`、`GameSpeed=0`、每 30 帧采样。三局均从第 1 帧推进到第 1501 帧，得到 51 个采样点，按 `frame_cap` 结束。游戏和启动器退出码均为 0，未触发外部强制清理。
-
-| 运行 ID | 快进 | SFC | 模拟帧/秒 | 启动至退出（秒） | 末帧我方 / 敌方对象数 | 末帧我方 / 敌方 HP |
-| --- | --- | --- | ---: | ---: | ---: | ---: |
-| `verify_base_02` | 关 | 关 | 202.33 | 12.713 | 241 / 145 | 66690 / 33816 |
-| `verify_ff_02` | 开 | 关 | 210.24 | 12.713 | 241 / 145 | 66690 / 33816 |
-| `verify_sfc_02` | 开 | Auto | 215.63 | 12.667 | 250 / 83 | 67948 / 22415 |
-
-- **脚本触发**　地图要求 `MinPlayer=MaxPlayer=2`。首帧引擎记录 A 位本地玩家、B 位 AI，双方各有 1 个对象。按触发器 `01000020`、`01000066` 的编队清单，每方应增援 318 + 16 个单位。第 61 帧仍为 1 / 1，第 91 帧已达 335 / 335，随后数量和 HP 均出现下降。统计包括建筑，不能直接作为存活作战单位数。
-- **复现性**　两局无 SFC 的完整 JSONL 文件逐字节一致，SHA-256 为 `6e4813b9ad4e94e437e0dd080152128d205e476ea626716c945ef5d718f5977e`。较早的 `fixed_base_01` 和 `fixed_ff_01` 也得到同一摘要。仅验证了采样字段。本机遭遇战的引擎 CRC 始终为 0，不能据此证明所有内部状态一致。
-- **快进**　默认最高速下未观察到稳定的整局耗时收益。另设 `--game-speed 2 --max-frames 301`，`paced_base_02` 与 `paced_ff_02` 的采样文件也完全一致，模拟速度分别为 31.13 和 242.00 帧/秒，含启动的总耗时分别为 14.75 和 6.71 秒。约 7.8 倍仅适用于这对限速短测的模拟阶段。
-- **SFC 生效**　末帧调用已有 `SFC_ProbeDump` 命令。运行日志 `[SOLVER]` 显示全军模式 2，累计 2,474 次自动切靶、24 次停火，最后一轮管理 222 个对象。另存的 F9 JSON 是末帧只读试算，不能把其中的单帧结果当作整局实发命令。单地图、单种子、固定时长的差异不足以推断胜率或稳定收益。
-
-## 2. 从原型到可运行版本
-
-旧记录 `proto_test_map_01/02`、`proto_diag_03`、`proto_diag_sfc_04`、`proto_sp_ff_01` 只保留加载阶段证据，无法锁定当时停滞的唯一原因。以下修正已一起复测。
-
-| 组件 | 行为与边界 |
+| 要做的事 | 使用的证据 |
 | --- | --- |
-| [运行器](../tools/run_bench_sandbox.py) | `IsSinglePlayer=no`、`PlayerCount=2`、`AIPlayers=1`，给 Multi1 / Multi2 指定出生点 0 / 1，给 AI 指定阵营、颜色、难度。无远端 `[OtherN]`。实测 [GameMode](../third_party/YRpp/GeneralDefinitions.h#L872-L878) 为 5（Skirmish）。 |
-| [渲染与时序](../src/bench/bench_harness.cpp) | H1 / H2 在首帧后分别跳至本函数的 `ret 0xC` 和 `ret`，避免回跳入口。H2 覆盖两条完整指令（3 + 5 字节）。H3 只跳过等待，快进开关不再同时改写游戏速度。H4 只采集遭遇战。 |
-| 随机种子 | 早期两次仅写入 spawn.ini，游戏日志却显示不同种子，采样在第 91 帧分歧。H5 在本地随机数生成器初始化前设定种子。复测两次初始化都记录 `Seed is 3df7e3ba`，摘要读取实际 `Game::Seed`。 |
-| 无头与静音 | 默认在独立 Windows 桌面启动，不切换用户桌面。引擎仍需 Windows 图形会话、窗口与 DirectDraw 初始化。首帧后抑制渲染和拷屏。[静音 DLL](../src/bench/dsound_stub.cpp) 和 [导出定义](../src/bench/dsound_stub.def) 仅放入离线副本。 |
-| SFC | 使用 `[SmartFireControl]` 配置节，禁用实验 LAN，在末帧计时结束后取快照。原型的 `[General]` 节无法被当前配置读取器识别。 |
+| 看弹道、伤害和寻路的误差 | [四种模型，10 个新种子、24 局实战](15-offline-flight-routing.md) |
+| 了解第 91 帧开局、弹药和小队参数 | [首轮离线验证，5 对实战](14-offline-wave-validation.md) |
+| 检查增援原地停滞 | [Contact 与原图的活动对照](13-headless-map-contact.md) |
+| 复核历史 Auto 或 V2.1 消融 | [原图对照与消融](12-headless-ablation.md)，包含旧版第 11 篇的结果与复跑方法 |
 
-本次环境为 YR 1.001、MO 3.3.6、Ares 3.0、Syringe 0.7.3.0 mo，`gamemd.exe` 大小 `0x497110`，PE 时间戳 `0x3BDF544E`。地图 SHA-256 为 `ad4a07f37815eaad7a0282ba0bdf98039802b10c0ddb90615f19da8028a2fc1b`。Bench 的 5 个 Hook 与 SFC Auto 的 9 个 Hook 分别通过 [静态检查](../tools/check_ares_hooks.py)（3,032 条占用记录），另行交叉比对无重叠。变更引擎版本时须重新核对[指令边界和返回路径](06-source-verification-notes.md)。
+## 只复核已提交的数据
 
-## 3. 复测步骤
+在仓库根目录用 Python 3.10+ 执行，无需游戏或编译器。
 
-只使用自备的独立离线副本，每个沙盒同时只跑一局。运行器会替换沙盒根目录配置、地图副本、DLL 及日志。不要指向原安装目录或公共联机环境。[构建开关](../CMakeLists.txt) 默认关闭，仓库不包含游戏、DLL 或实测日志。
+```powershell
+python -B tools/check_bench_sim.py --results-only
+```
+
+检查两轮开局摘要、实战记录在各模型间的一致性、样本数和配对收益，输出第 301、601、901、1501 帧的收益平均绝对误差，以及可见弹体的飞行时间误差。归档只有[开局和汇总表](bench/)，原始逐帧记录保留在本地。逐次命中、单局轨迹和运行耗时不能靠汇总表重新生成。
+
+## 日常离线筛选
+
+使用 Windows、MSVC x86、CMake、Ninja 和自备的 MO 3.3.6 规则。默认规则路径及替换方式见 [README](../README.md)。下例在 PowerShell 中执行，已编译时可跳过第一行。`run` 只启动本地模拟器。
+
+```powershell
+cmd.exe /d /c scripts\run_sim.bat --tests-only --strict
+if ($LASTEXITCODE) { throw '模拟器构建或测试失败' }
+python -B tools/check_bench_sim.py
+if ($LASTEXITCODE) { throw '波次回归失败' }
+$tag = Get-Date -Format 'yyyyMMdd_HHmmss'
+python -B tools/bench_sim.py run --seeds 27183 38197 --models squad flight --out "build/$tag-mix"
+python -B tools/bench_sim.py run --ground --seeds 27183 38197 --models squad flight routing combined --out "build/$tag-ground"
+```
+
+- [批跑工具](../tools/bench_sim.py)对每个种子分别跑 A、B 两个位置，各自关闭和开启火控。换位交换归属，`--ground` 移除空中小队。通过 `--sim` 和 `--rules` 指定其他程序和规则路径。`run` 默认只跑 `squad`，`score` 默认复现首轮的 `legacy squad`，对照本轮请显式写 `--models`。
+- 每批使用独立输出目录。先读 `pairs.csv` 的 `sim_gain_301/601/901/1501`，再读 `summary.csv` 的逐局人数、血量、造价与净值。单局命令为 `build/x86-release/sfc_sim.exe --wave docs/bench/contact_opening.csv --wave-model flight --seed 27183 --smart --csv build/one.csv`。去掉 `--smart` 即关闭火控。
+- 配对时固定阵容、种子、位置、模型和实验阶段。只跟踪第 91 帧的增援，按当前归属计算己方在场造价减敌方在场造价。火控收益为开减关。**原图历史报告计入基地，两个口径不能混算。**
+- 例子中的种子供试跑。调整参数后另选未参与开发的种子和场景，固定模型和观察帧后再评分。换边属于重复测量。
+
+## 原引擎复核
+
+只使用独立的离线游戏副本。运行器会替换副本中的配置、地图副本、DLL 和日志。每次启动一个游戏进程。默认在独立 Windows 桌面运行，仍需图形会话和 DirectDraw。`--no-headless` 可在当前桌面排查渲染问题。
 
 ### 准备与构建
 
-使用 Windows、MSVC x86 开发环境、CMake 3.24+、Ninja 和 Python 3.10+。在仓库根目录用 PowerShell 执行。先将环境变量 `MO_BENCH_SANDBOX` 设为已核实的独立游戏副本绝对路径，使用短 ASCII 路径。确认该副本包含启动器、游戏程序、配套 DLL 及与仓库一致的 `Maps\Custom\test.map`。
+在 MSVC x86 开发环境中使用 PowerShell、CMake 3.24+ 和 Ninja。将环境变量 `MO_BENCH_SANDBOX` 设为已核实的独立副本绝对路径，使用短 ASCII 路径。副本含启动器、游戏程序和配套 DLL。把 [test_contact.map](../tools/Game%20Map/test_contact.map) 放入副本的 `Maps\Custom`。仅复现历史实验时还需 [test.map](../tools/Game%20Map/test.map)。
 
 ```powershell
 $sb = $env:MO_BENCH_SANDBOX
@@ -57,48 +62,47 @@ python tools/check_ares_hooks.py --game-dir $sb --verify-dll "$build/SmartFireCo
 if ($LASTEXITCODE) { throw 'SFC Hook 检查失败' }
 ```
 
-### 按顺序运行
+### 同种子开关对照
+
+地图脚本要求**两个实际玩家位**。[运行器](../tools/run_bench_sandbox.py)设置本地遭遇战，一名玩家和一名 AI。明确指定 Contact，省略 `--map` 会使用原图。以下命令沿用上面的 `$sb` 和已编译的模拟器。
 
 ```powershell
-$common = @('--sandbox', $sb, '--map', 'Maps\Custom\test.map',
-            '--seed', '1039655866', '--max-frames', '1500',
-            '--sample-interval', '30', '--strict-frames', '--timeout', '90')
 $tag = Get-Date -Format 'yyyyMMdd_HHmmss'
-python tools/run_bench_sandbox.py @common --run-id "${tag}_base" --no-fast-forward
-if ($LASTEXITCODE) { throw '对照局失败' }
-python tools/run_bench_sandbox.py @common --run-id "${tag}_ff"
-if ($LASTEXITCODE) { throw '快进局失败' }
-$a = Get-FileHash "$sb\bench_out\${tag}_base\bench_trace.jsonl"
-$b = Get-FileHash "$sb\bench_out\${tag}_ff\bench_trace.jsonl"
-if ($a.Hash -ne $b.Hash) { throw '轨迹分歧，请逐行对照采样' }
-python tools/run_bench_sandbox.py @common --run-id "${tag}_sfc" --with-sfc
-if ($LASTEXITCODE) { throw 'SFC 局失败' }
+$common = @('--sandbox', $sb, '--map', 'Maps/Custom/test_contact.map',
+            '--seed', '27183', '--strict-frames', '--max-frames', '1500',
+            '--sample-interval', '30', '--timeout', '90', '--trace-units', '--trace-projectiles')
+python -B tools/run_bench_sandbox.py @common --run-id "${tag}_off"
+if ($LASTEXITCODE) { throw '关闭组失败' }
+python -B tools/run_bench_sandbox.py @common --run-id "${tag}_on" --with-sfc
+if ($LASTEXITCODE) { throw '开启组失败' }
+$dirs = @("$sb/bench_out/${tag}_off", "$sb/bench_out/${tag}_on")
+python -B tools/bench_sim.py score --models squad flight routing combined --out "build/$tag-score" @dirs
+if ($LASTEXITCODE) { throw '实战评分失败' }
+python -B tools/analyze_bench_flights.py @dirs
 ```
 
-可用 `--sfc-dll` 指定其他兼容构建。默认使用本次构建目录的 `SmartFireControl_Auto.dll`。若要定位渲染问题，`--no-headless` 会在当前桌面显示游戏。切换到[机动测试地图](../tools/Game%20Map/test2_mp.map)时需单独核查触发条件。
+换位时给两局都加 `--swap-spawns`。纯地面组先执行 `python -B tools/bench_sim.py ground-map "$sb/Maps/Custom/ground_check.map"` 创建新图，再替换两局地图并给 `score` 加 `--ground`。混编和纯地面分开评分。部署其他构建可指定 `--harness-dll`、`--sfc-dll` 和 `--dsound-dll`。同批评分使用相同的采集 DLL 和火控 DLL。
 
-## 4. 结果和排错
+如果只复核战损，可省略 `--trace-projectiles` 和最后的飞行时间分析。重新导出开局时，用专门的 A 位混编校准局关闭火控，执行 `python -B tools/bench_sim.py prepare "$sb/bench_out/<校准局ID>" build/opening.csv`，再传入 `--opening build/opening.csv`。留出局只参与评分。
 
-每局使用新的 `bench_out/<run-id>/`。省略 ID 自动按时间生成，重复 ID 会被拒绝。首个心跳限时 20 秒，后续停滞限时 10 秒，完成后等待退出 2.5 秒。超时由 Job Object 清理该局进程树。
+### 验收与排错
 
-| 文件 | 看什么 |
+每局保存在 `bench_out/<run-id>/`，重复 ID 会被拒绝。首个心跳限时 20 秒，后续停滞限时 10 秒，完成后等待退出 2.5 秒。超时由 Job Object 清理该局进程树。
+
+| 文件 | 验收重点 |
 | --- | --- |
-| `runner_result.json`、`spawn.ini`、`bench_config.ini` | 记录请求种子、地图与 DLL 哈希、总耗时和启动器退出码。检查 `forced_reason` 与 `validation_error` 都为 null。 |
-| `bench_harness.log`、`debug.log`、`syringe.log` | 依次核对种子、两条 `[HOUSE]`、首帧、Hook 计数、游戏退出码。独立桌面运行时 Syringe 记录了 `0xE06D7363` 异常通知，来源未定位。上述各局均继续推进并正常退出。 |
-| `bench_heartbeat.txt`、`bench_done.flag`、`bench_summary.json` | 末次心跳核对 PID 和绝对帧号。摘要 v2 的起始数量取首帧。`--strict-frames` 禁止无接触、僵局和一方清空早退，未达到帧数判失败。 |
-| `bench_trace.jsonl` | 核对起止帧与采样间隔。已知 test.map 在第 91 至 121 帧内有采样时自动检查 335 / 335。若跳过该窗口会警告，不能认定脚本通过。 |
-| `SmartFireControl.log`、`SmartFireControl_snapshot_f*.json` | 仅 SFC 局。日志核对末帧 `[PROBE]`、`[SOLVER]` 的模式和累计决策。快照核对 `frame`、`live_mode` 和 `truncated`。 |
+| `runner_result.json`、`spawn.ini`、`bench_config.ini` | 地图与 DLL 哈希、种子、总耗时、启动器退出码。`forced_reason` 与 `validation_error` 均为空 |
+| `bench_harness.log`、`debug.log`、`syringe.log` | 两个实际出生位、两次种子初始化、DLL 加载及游戏退出码。启动器返回 0 时游戏仍可能异常退出 |
+| `bench_heartbeat.txt`、`bench_done.flag`、`bench_summary.json` | 严格推进 1500 帧，从第 1 帧到第 1501 帧，`exit_reason=frame_cap` |
+| `bench_trace.jsonl` | 51 个采样点。第 91 帧混编每侧 335 个对象，纯地面每侧 267 个，均含一个初始基地 |
+| `bench_units.csv` | `--trace-units` 记录单位、目标、编队、血量和装填等。小队编号仅在同一帧内有效 |
+| `bench_projectiles.csv` | `--trace-projectiles` 逐帧记录可见弹体。消失可能来自失效或离场，命中仍需受伤事件确认 |
+| `SmartFireControl.log`、`SmartFireControl_snapshot_f*.json` | 开启组检查全军模式 2、累计改派和求解轮数。F9 快照是末帧试算 |
 
-`damage_events` 统计相邻采样间双方总 HP 下降超过 1 或任一方数量下降的次数，增援、转控和离场都会影响它。后续性能对照应在相同地图和配置下至少做三对有效复跑，记录首处分歧和模拟速度比的中位数。对外分享前移除绝对路径和本机标识。
+`damage_events` 统计采样间总 HP 下降超过 1 或任一方数量下降的次数。增援、转控、载入和离场都会影响它。引擎尚未采集逐次受伤回调，无法用这项统计还原击杀。
 
-## 5. 阶段二规划（尚未实现）
+## 快进和种子复现依据
 
-下一步优先补齐“允许开火 → 实际开火 → 弹体落点 → 受伤 → 离场”的事件链。区分击杀、回收和进入载具，避免把所有离场都计作击杀。随后使用 `test2_mp.map` 或定制场景验证移动射击、炮塔转向、射线遮挡和换弹时序。
+原图种子 1039655866、速度 0、关闭火控，`verify_base_02` 与 `verify_ff_02` 的采样文件逐字节一致，SHA-256 为 `6e4813b9ad4e94e437e0dd080152128d205e476ea626716c945ef5d718f5977e`。两局总耗时均为 12.713 秒。限速到 2 的 301 帧短测中，快进将模拟帧率从 31.13 提至 242.00。最高速没有观察到稳定的整局耗时收益。可给关闭组另取运行 ID，增加 `--no-fast-forward` 后对比采样文件。
 
-| 数据层 | 拟保留内容 | 用途 |
-| --- | --- | --- |
-| 全局汇总 | 每局一条 `runs.sqlite` 记录 | 按版本、场景、种子检索配对结果 |
-| 战斗事件 | 每局紧凑二进制事件流 | 定位首次行为分歧，复核伤害和火控决策 |
-| 诊断快照 | 异常局及约 5% 的抽样局保留 F9 快照 | 重现疑难场景，限制日志体积 |
-
-后续产出为配对差异报告、`real_engine_calibration.json` 和小规模回归样本。校准时保留独立场景验证效果。主线求解器修补及[既有审查待办](08-active-review-backlog.md)不纳入本实验验收。
+[采集 DLL](../src/bench/bench_harness.cpp)在随机数初始化前写入种子，首帧后跳过渲染与拷屏，并独立控制等待。遭遇战 CRC 始终为 0，只能确认已采样字段一致。历史环境使用 Syringe 0.7.3.0 mo，`gamemd.exe` 大小 `0x497110`、PE 时间戳 `0x3BDF544E`。变更版本时重新检查[指令边界和返回路径](06-source-verification-notes.md)。

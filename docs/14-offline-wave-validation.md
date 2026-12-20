@@ -1,24 +1,12 @@
-# 14. 从实战开局离线模拟火控
+# 14. 首轮验证 · 从实战开局到小队模型
+
+[操作指南](10-headless-engine-bench.md) · [后续弹道与寻路验证](15-offline-flight-routing.md)
 
 [开局文件](bench/contact_opening.csv) · [逐局验证](bench/sim05.csv) · [配对收益](bench/sim05_pairs.csv) · [批跑工具](../tools/bench_sim.py) · [地图](13-headless-map-contact.md)
 
 **适合离线筛选明显回归、观察战损节奏和比较火控开关。** 五组独立配对里，开启当前 Auto 的收益方向均与实战一致。第 1501 帧开关收益的平均绝对误差仍有 25,500，不能据此判断两个接近版本的排名。本轮没有调整生产火控、按版本设参数或拟合胜负。
 
-## 日常使用
-
-在实验分支根目录运行。需要 Python 3.10+、本地 MO 3.3.6 规则文件和 x86 版模拟器。首次编译使用项目原有的 MSVC 和 CMake 脚本。已编译时可直接执行第三行。
-
-```powershell
-cmd.exe /d /c scripts\run_sim.bat --tests-only --strict
-python -B tools/check_bench_sim.py
-python -B tools/bench_sim.py run --seeds 132587 254641 362423 --out build/contact-demo
-python -B tools/bench_sim.py run --ground --seeds 132587 254641 362423 --out build/ground-demo
-```
-
-- `run` 只启动本地 `sfc_sim.exe`。每个种子运行 A/B 两个位置，各自关闭和开启火控。默认使用仓库中的同一份开局，换位交换阵营归属，纯地面模式删去所有空中小队。不同批次使用不同输出目录，同名输出会覆盖。
-- 默认路径是 `build/x86-release/sfc_sim.exe` 和模拟器原有规则路径。可以通过 `--sim`、`--rules` 指定。真实规则缺失或开局生命上限、造价与规则不符时停止。规则文件和游戏本体均不随仓库分发。
-- 先看 `pairs.csv` 内的 `sim_gain_301/601/901/1501`，每项等于同种子同位置的开火控净值减关火控净值。再看 `summary.csv` 的逐局人数、血量、在场造价和净值。各局另有按单位输出的轨迹。比较版本时固定开局和种子，分别指定各自编译的模拟器和独立输出目录。旧版程序需要支持相同的 `--wave` 接口。
-- 单局命令为 `build/x86-release/sfc_sim.exe --wave docs/bench/contact_opening.csv --seed 132587 --smart --csv build/one.csv`。移除 `--smart` 即关闭火控。`--legacy-wave` 使用旧竞技场的运动和索敌逻辑，保留同一开局、扩容和采样接口。
+本轮比较 `legacy` 和 `squad`。前者通过 `--legacy-wave` 沿用旧竞技场的运动和索敌逻辑，后者是当前 `--wave` 默认模型。两者均已扩容，导入同一开局。`legacy` 在固定位置下不会因种子改变而改变这份开局的战果。
 
 ## 哪些数据进入了模拟器
 
@@ -44,7 +32,7 @@ python -B tools/bench_sim.py run --ground --seeds 132587 254641 362423 --out bui
 
 跟踪第 91 帧的增援 ID，按当前阵营计价，排除基地与后续生产。净值等于己方在场造价减敌方在场造价。转控能改变净值。这里的统计范围与包含基地的历史报告略有区别。
 
-| 10 局留出验证，每项均为平均绝对误差 | 旧模型 | 新模型 |
+| 10 局留出验证，每项均为平均绝对误差 | `legacy` | `squad` |
 | --- | ---: | ---: |
 | 双方存活数 | 145.85 | 31.71 |
 | 双方总血量 | 28,918 | 10,116 |
@@ -55,7 +43,7 @@ python -B tools/bench_sim.py run --ground --seeds 132587 254641 362423 --out bui
 
 每局在第 121–1501 帧取 47 个采样点，先逐点求绝对误差，随后按局等权平均。混编存活数平均误差由 165.59 降至 35.18，纯地面由 116.25 降至 26.51。五个种子各自的两局相关，不能把 470 个采样点当作独立试验。
 
-| 开火控相对关火控的净值增益，5 对的平均绝对误差 | 旧模型 | 新模型 |
+| 开火控相对关火控的净值增益，5 对的平均绝对误差 | `legacy` | `squad` |
 | --- | ---: | ---: |
 | 第 301 帧 | 11,930 | 7,058 |
 | 第 601 帧 | 48,270 | 9,756 |
@@ -66,22 +54,9 @@ python -B tools/bench_sim.py run --ground --seeds 132587 254641 362423 --out bui
 
 本机留出局平均耗时约 9.45 秒，离线进程平均约 0.13 秒，后者包含启动、读取规则和轨迹写盘，不含 Python 后处理。另测 3 个种子双位置共 12 局，离线批跑含汇总约 2.14 秒。两次构建的 22 份离线轨迹逐字节一致。原有 19 个合成测试、10 个规则测试、F9 回环、25 项命令行检查及 70 组竞技场对照通过，新波次检查覆盖格式错误、开局一致性、随机种子、重复运行和配对。
 
-## 采集与复查
+## 归档口径
 
-使用[无头沙盒说明](10-headless-engine-bench.md)的隔离副本和新编译的 `SfcBenchHarness.dll`。在沙盒中放置 [test_contact.map](../tools/Game%20Map/test_contact.map)。以下示例使用单独的输出目录和未占用的运行 ID。
-
-```powershell
-$sb = 'D:\MO336_HeadlessSandbox'
-$base = @('--sandbox', $sb, '--strict-frames', '--trace-units', '--timeout', '90')
-python -B tools/run_bench_sandbox.py @base --map Maps/Custom/test_contact.map --seed 32507161 --run-id fresh_open
-python -B tools/bench_sim.py prepare "$sb/bench_out/fresh_open" build/opening.csv
-python -B tools/bench_sim.py ground-map "$sb/Maps/Custom/ground_check.map"
-python -B tools/run_bench_sandbox.py @base --map Maps/Custom/ground_check.map --seed 41320751 --run-id fresh_off
-python -B tools/run_bench_sandbox.py @base --map Maps/Custom/ground_check.map --seed 41320751 --run-id fresh_on --with-sfc
-python -B tools/bench_sim.py score --ground --opening build/opening.csv --out build/score "$sb/bench_out/fresh_off" "$sb/bench_out/fresh_on"
-```
-
-`score` 检查地图哈希、实战退出、模式、种子、阵容、采样和火控加载状态。同一批使用相同的测试 DLL 和火控 DLL。比较混编时移除 `--ground`。汇总归档的 `split` 列区分校准局和留出局，`legacy` 和 `squad` 是模拟模型，`sfc` 是开关。两种模型都扩容并导入同一开局。旧模型在固定位置下不会因种子变化而改变这份开局的战果。
+`sim05.csv` 的 `split` 把 1 局校准和 10 局留出分开。每局各有两行，`sfc` 是火控开关。`sim05_pairs.csv` 仅包含 5 对留出局的两种模型。按[操作指南](10-headless-engine-bench.md)复跑时，评分用 `--models legacy squad`。下一轮使用全新的种子，不能把这里的 25,500 和下一轮的末帧误差直接比较。
 
 本次规则 SHA-256 为 `8607e14e36a3bfeef16427f739123605baa92d094b8370a5f47253dfda29b747`，测试 DLL 为 `ff7b241f52389bfc7abc8115afefa8c6477ebdfe96080cf998fd05e165ba1b44`。每局轨迹和火控 DLL 哈希见逐局表。仓库中只需开局与汇总，实战完整轨迹留在沙盒。
 

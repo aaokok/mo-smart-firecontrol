@@ -25,6 +25,11 @@ struct RealWeaponDef {
     float       PercentAtMax = 1.0f;
     int32_t     RadLevel = 0;
     int32_t     ProjectileSpeed = 0;      // 0 = instant hitscan; >0 = leptons/frame
+    int32_t     FlightSpeed = 0;          // Physical wave mode, Inviso is independent of Speed
+    int32_t     Acceleration = 0;
+    bool        Guided = false;
+    double      ScatterMin = -1.0;        // negative selects the global fallback
+    double      ScatterMax = -1.0;
     uint8_t     ControlMask = ControlBits::None;
 
     // Live debuff / special effects (including Airburst/Shrapnel chain propagation)
@@ -65,6 +70,7 @@ struct RealUnitDef {
     double      SpeedLeptonsPerFrame = 0.0;
     double      JumpjetSpeed = 0.0;
     bool        IsInfantry = false;
+    int         LeadershipRating = 0;
     double      StaticThreatDps = 0.0;
     int32_t     TurnRateROT = 8;
     int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2, SEITAAD=1)
@@ -113,6 +119,9 @@ public:
     bool IsLoaded() const noexcept { return m_stats.Loaded; }
     const RulesLoadStats& Stats() const noexcept { return m_stats; }
     const RulesRangeParams& RangeParams() const noexcept { return m_rangeParams; }
+    double Gravity() const noexcept { return m_gravity; }
+    int MinDamage() const noexcept { return m_minDamage; }
+    int MaxDamage() const noexcept { return m_maxDamage; }
 
     int FindArmorIndex(const char* armorName) const noexcept;
     uint32_t FindWarheadId(const char* whName) const noexcept;
@@ -125,6 +134,9 @@ private:
     Impl* m_impl = nullptr;
     RulesLoadStats m_stats{};
     RulesRangeParams m_rangeParams{};
+    double m_gravity = 6.0;
+    int m_minDamage = 1;
+    int m_maxDamage = 1000;
 
 public:
     RulesMoDb() noexcept = default;

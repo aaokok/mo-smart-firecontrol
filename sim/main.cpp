@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
     const char* wave = nullptr;
     bool smart = false;
     bool legacyWave = false;
+    const char* waveModel = nullptr;
     bool batchOption = false;
     int explainFriendIdx = -1; // -1 = none, -2 = all/diffs, >=0 = specific friend index
     uint32_t seed = 1337u;
@@ -60,6 +61,8 @@ int main(int argc, char** argv) {
             smart = true;
         } else if (std::strcmp(argv[i], "--legacy-wave") == 0) {
             legacyWave = true;
+        } else if (std::strcmp(argv[i], "--wave-model") == 0 && (i + 1) < argc) {
+            waveModel = argv[++i];
         } else if (std::strcmp(argv[i], "--replay") == 0 && (i + 1) < argc) {
             replayPath = argv[++i];
         } else if (std::strcmp(argv[i], "--explain") == 0 && (i + 1) < argc) {
@@ -90,6 +93,7 @@ int main(int argc, char** argv) {
             std::printf("  --wave <csv>        Simulate a bench_sim.py opening offline, requires --csv <trace>\n");
             std::printf("  --smart             Enable SmartFire on side 0 in --wave mode (default both vanilla)\n");
             std::printf("  --legacy-wave       Compare the original arena model on the same wave\n");
+            std::printf("  --wave-model <id>   squad (default), flight, routing or combined\n");
             std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
             std::printf("  --explain <all|N>   With --replay, print up to %d candidate scores\n",
                         sfc::solver_cfg::kFallbackTopK);
@@ -111,7 +115,7 @@ int main(int argc, char** argv) {
 
     int exitCode = 0;
     if ((forceSynthetic && explicitRules) || (!runTests && !runArena) ||
-        (!wave && (smart || legacyWave)) ||
+        (!wave && (smart || legacyWave || waveModel)) || (legacyWave && waveModel) ||
         (wave && (!csvOutputPath || replayPath || forceSynthetic || !runArena || dumpUnitId ||
                   filterScenario || batchOption || seed == 0 || explainFriendIdx != -1))) {
         std::fprintf(stderr, "[ERROR] Conflicting simulator options\n");
@@ -119,12 +123,23 @@ int main(int argc, char** argv) {
     }
 
     if (wave) {
+        using sfc::sim::WaveModel;
+        WaveModel model = legacyWave ? WaveModel::Legacy : WaveModel::Squad;
+        if (waveModel) {
+            if (!std::strcmp(waveModel, "flight")) model = WaveModel::Flight;
+            else if (!std::strcmp(waveModel, "routing")) model = WaveModel::Routing;
+            else if (!std::strcmp(waveModel, "combined")) model = WaveModel::Combined;
+            else if (std::strcmp(waveModel, "squad")) {
+                std::fprintf(stderr, "[ERROR] Unknown wave model\n");
+                return 2;
+            }
+        }
         sfc::sim::RulesMoDb db;
         if (!db.LoadFromIni(rulesPath)) {
             std::fprintf(stderr, "[ERROR] Wave mode requires real MO rules\n");
             return 1;
         }
-        return sfc::sim::RunBenchWave(db, wave, csvOutputPath, seed, smart, legacyWave) ? 0 : 1;
+        return sfc::sim::RunBenchWave(db, wave, csvOutputPath, seed, smart, model) ? 0 : 1;
     }
 
     // Dedicated snapshot replay mode (Microscope)
@@ -189,6 +204,9 @@ int main(int argc, char** argv) {
         if (rsum.Failed > 0) {
             exitCode = 1;
         }
+        const bool waveOk = sfc::sim::RunWaveMechanicsTests(db);
+        std::printf("  [%s] Wave flight, splash, damage and traffic\n", waveOk ? "PASS" : "FAIL");
+        if (!waveOk) exitCode = 1;
         const bool rtOk = sfc::sim::RunSnapshotRoundTripSelfTest(db);
         std::printf("  [%s] R_T6_DecisionSnapshotExportReplayRoundTrip (100%% parity + Verses calib)\n\n",
                     rtOk ? "PASS" : "FAIL");

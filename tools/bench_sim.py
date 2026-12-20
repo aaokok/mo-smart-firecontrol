@@ -5,6 +5,7 @@ import configparser
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import statistics
@@ -16,7 +17,8 @@ from analyze_bench_activity import FRAMES, PER_SIDE, summarize
 ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "tools/Game Map/test_contact.map"
 FIELDS = "id side type x y hp max_hp cost ammo reload rearm team_id way_x way_y".split()
-METRICS = "units hp cost net rearming targets".split()
+METRICS = "units hp cost net rearming targets hp_loss ground_speed".split()
+MODELS = ("legacy", "squad", "flight", "routing", "combined")
 AIR = {"JUMPJET", "COMA", "CRYO"}
 GROUND = Counter({k: v for k, v in PER_SIDE.items() if k not in AIR})
 
@@ -143,11 +145,32 @@ def measure(path, ground=False):
                          net=sum(int(r["cost"]) * (1 if r["side"] == "0" else -1) for r in units),
                          rearming=sum(int(r["rearm"]) > 0 for r in units),
                          targets=len({int(r["target_id"]) for r in units if int(r["target_id"])}))
+        # Diff aggregate HP so control transfers cannot masquerade as damage.
+        prev = f - FRAMES.step
+        if prev in result:
+            result[f]["hp_loss"] = result[prev]["hp"] - result[f]["hp"]
+            speeds = [math.hypot(int(r["x"]) - int(old["x"]), int(r["y"]) - int(old["y"])) / FRAMES.step
+                      for r in units if r["type"] in GROUND and (old := frames[prev].get(int(r["id"])))]
+            # No surviving ground units means zero movement, not a dropped late sample.
+            result[f]["ground_speed"] = statistics.mean(speeds) if speeds else 0.0
     return result
 
 
-def simulate(args, seed, spawn, smart, legacy):
-    name = f"{seed}_{spawn}_{'on' if smart else 'off'}_{'legacy' if legacy else 'squad'}"
+def check_physics(row, name):
+    """Use the same accounting checks for simulator output and the archived CSV."""
+    counts = [float(row[k]) for k in ("launched", "resolved", "primary", "lost", "harmful", "detours", "waits")]
+    launched, resolved, primary, lost, harmful, _, _ = counts
+    effective, applied, excess, delayed = amounts = [float(row[k]) for k in
+                                                   ("effective", "applied", "excess", "delayed")]
+    if (not all(v.is_integer() and v >= 0 for v in counts)
+            or not all(math.isfinite(v) and v >= 0 for v in amounts)
+            or not harmful <= resolved <= launched or primary + lost > resolved
+            or delayed > applied or abs(effective - excess - applied) > 0.002):
+        raise ValueError(f"{name}: inconsistent damage accounting")
+
+
+def simulate(args, seed, spawn, smart, model):
+    name = f"{seed}_{spawn}_{'on' if smart else 'off'}_{model}"
     start = args.opening.resolve()
     if spawn == "B" or args.ground:
         with start.open(newline="") as stream:
@@ -165,29 +188,45 @@ def simulate(args, seed, spawn, smart, legacy):
         cmd += ["--rules", args.rules]
     if smart:
         cmd.append("--smart")
-    if legacy:
+    if model == "legacy":
         cmd.append("--legacy-wave")
+    elif model != "squad":
+        cmd += ["--wave-model", model]
     begin = time.perf_counter()
-    subprocess.run(cmd, check=True, timeout=60)
+    proc = subprocess.run(cmd, check=True, timeout=60, stdout=subprocess.PIPE, text=True)
     elapsed = round(time.perf_counter() - begin, 3)
-    return measure(path, args.ground), elapsed
+    physics = {}
+    for line in proc.stdout.splitlines():
+        if line.startswith("Physics "):
+            physics = {k: float(v) for k, v in (tok.split("=") for tok in line.split()[1:])}
+            check_physics(physics, name)
+    if model not in ("legacy", "squad") and not physics:
+        raise ValueError(f"{name}: missing model telemetry")
+    return measure(path, args.ground), elapsed, physics
 
 
 def paired_deltas(rows):
     grouped = defaultdict(dict)
     for row in rows:
-        grouped[row["model"], row["seed"], row["spawn"]][row["sfc"]] = row
+        key = row["roster"], row["model"], row["seed"], row["spawn"], row.get("split")
+        group = grouped[key]
+        flag = int(row["sfc"])
+        if flag not in (0, 1) or flag in group:
+            raise ValueError(f"Invalid or duplicate SFC state {flag} for {key}")
+        group[flag] = row
     pairs = []
-    for (model, seed, spawn), group in grouped.items():
+    for (roster, model, seed, spawn, split), group in grouped.items():
         if group.keys() != {0, 1}:
             continue
         off, on = group[0], group[1]
-        pair = dict(roster=on["roster"], model=model, seed=seed, spawn=spawn)
+        pair = dict(roster=roster, model=model, seed=seed, spawn=spawn)
         for f in (301, 601, 901, 1501):
             for prefix in ("sim", "live"):
                 key = f"{prefix}_net_{f}"
                 if key in on:
-                    pair[f"{prefix}_gain_{f}"] = on[key] - off[key]
+                    pair[f"{prefix}_gain_{f}"] = int(on[key]) - int(off[key])
+        if split is not None:
+            pair["split"] = split
         pairs.append(pair)
     return pairs
 
@@ -222,17 +261,19 @@ def evaluate(args):
         if source:
             folder, meta = source
             live = measure(folder / "bench_units.csv", args.ground)
-        for legacy in ((True, False) if source else (False,)):
-            pred, elapsed = simulate(args, seed, spawn, smart, legacy)
+        models = args.models or (("legacy", "squad") if source else ("squad",))
+        for model in dict.fromkeys(models):
+            pred, elapsed, physics = simulate(args, seed, spawn, smart, model)
             row = dict(roster="ground" if args.ground else "contact",
-                       seed=seed, spawn=spawn, sfc=int(smart), model="legacy" if legacy else "squad",
+                       seed=seed, spawn=spawn, sfc=int(smart), model=model,
                        sim_sec=elapsed, opening_sha256=digest(args.opening))
+            row.update(physics)
             if source:
                 row.update(run=folder.name, live_sec=meta["wall_seconds"],
                            units_sha256=digest(folder / "bench_units.csv"), sfc_sha256=meta["sfc_sha256"])
                 for key in METRICS:
                     row["mae_" + key] = round(statistics.mean(
-                        abs(live[f][key] - pred[f][key]) for f in FRAMES if f > 91), 2)
+                        abs(live[f][key] - pred[f][key]) for f in FRAMES if f > 91), 4)
             for f in (301, 601, 901, 1501):
                 for key in ("units", "hp", "cost", "net"):
                     row[f"sim_{key}_{f}"] = pred[f][key]
@@ -262,9 +303,11 @@ def main():
     export.add_argument("opening", type=Path)
     run = commands.add_parser("run", help="offline pairs on both sides, no game needed")
     run.add_argument("--seeds", type=int, nargs="+", required=True)
-    score = commands.add_parser("score", help="compare both models with separate live traces")
+    score = commands.add_parser("score", help="compare wave models with separate live traces")
     score.add_argument("folders", type=Path, nargs="+")
     for child in (run, score):
+        child.add_argument("--models", nargs="+", choices=MODELS,
+                           help="Models on the same opening (run default: squad, score default: legacy squad)")
         child.add_argument("--ground", action="store_true", help="omit all air squads")
         child.add_argument("--opening", type=Path, default=ROOT / "docs/bench/contact_opening.csv")
         child.add_argument("--sim", type=Path, default=ROOT / "build/x86-release/sfc_sim.exe")

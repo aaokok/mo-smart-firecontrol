@@ -477,6 +477,13 @@ struct RulesMoDb::Impl {
         }
 
         const int wSpeed = wSec->GetInt("speed", 100);
+        if (pSec && !isInviso && !out.IsMindControl && !out.IsTemporal) {
+            out.FlightSpeed = std::max(1, static_cast<int>(std::lround(std::clamp(wSpeed, 0, 100) * 2.55)));
+            out.Guided = pSec->GetInt("rot", 0) > 0;
+            out.Acceleration = std::max(0, pSec->GetInt("acceleration", 0));
+            out.ScatterMin = pSec->GetDouble("ballisticscatter.min", -1.0) * 256.0;
+            out.ScatterMax = pSec->GetDouble("ballisticscatter.max", -1.0) * 256.0;
+        }
         if (isInviso || wSpeed >= 100 || out.IsMindControl || out.IsTemporal) {
             out.ProjectileSpeed = 0; // Hitscan / instant
         } else {
@@ -671,6 +678,12 @@ bool RulesMoDb::LoadFromIni(const char* iniPath) noexcept {
 
     // 3. Build RulesRangeParams (ElevationModel / CombatDamage / Radiation)
     m_impl->BuildRangeParams(m_rangeParams);
+    const auto* av = m_impl->FindSection("AudioVisual");
+    const auto* cd = m_impl->FindSection("CombatDamage");
+    m_gravity = av ? std::max(0.1, av->GetDouble("gravity", 6.0)) : 6.0;
+    m_minDamage = cd ? std::max(0, cd->GetInt("mindamage", 1)) : 1;
+    m_maxDamage = cd ? std::max(1, cd->GetInt("maxdamage", 1000)) : 1000;
+    m_minDamage = std::min(m_minDamage, m_maxDamage);
 
     // 4. Populate offline Ares stub with full 734 x 249 matrix
     ApplyToOfflineStub();
@@ -765,6 +778,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.HasTurret = sec->GetBool("turret", true);
     u.JumpjetSpeed = sec->GetDouble("jumpjetspeed", rawSpeed);
     u.IsInfantry = ToLowerStr(sec->GetStr("category")) == "soldier";
+    u.LeadershipRating = sec->GetInt("leadershiprating", 0);
     if (u.IsInfantry) {
         u.HasTurret = true; // Infantry rotate instantaneously in YR
     }

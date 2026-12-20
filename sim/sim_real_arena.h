@@ -27,7 +27,9 @@ ArenaResult RunRealArenaScenario(
 
 bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept;
 
+enum class WaveModel { Legacy, Squad, Flight, Routing, Combined };
+bool RunWaveMechanicsTests(RulesMoDb& db) noexcept;
 bool RunBenchWave(RulesMoDb& db, const char* opening, const char* trace,
-                  uint32_t seed, bool smart, bool legacy) noexcept;
+                  uint32_t seed, bool smart, WaveModel model) noexcept;
 
 } // namespace sfc::sim
