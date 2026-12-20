@@ -357,7 +357,8 @@ struct RulesMoDb::Impl {
         }
     }
 
-    bool ParseWeapon(const std::string& wpnName, const IniSection* unitSec, bool isLandNotOk, RealWeaponDef& out) {
+    bool ParseWeapon(const std::string& wpnName, const IniSection* unitSec, bool isLandNotOk,
+                     RealWeaponDef& out, bool allowSplit = true) {
         out = RealWeaponDef{};
         if (wpnName.empty() || ToLowerStr(wpnName) == "none") {
             return false;
@@ -410,6 +411,7 @@ struct RulesMoDb::Impl {
             return false;
         }
         out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(wp.CellSpread * 256.0));
+        const auto carrierRadius = out.SplashRadiusLeptons;
         out.PercentAtMax = wp.PercentAtMax;
         out.AffectsAllies = wp.AffectsAllies;
         out.AffectsEnemies = wp.AffectsEnemies;
@@ -443,7 +445,7 @@ struct RulesMoDb::Impl {
         // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst/Splits carriers
         // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag).
         // Matches Antares BulletTypeExt::HasSplitBehavior() = Airburst || Splits.
-        if (pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
+        if (allowSplit && pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
             out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
             const std::string abName = pSec->GetStr("airburstweapon");
             if (!abName.empty() && ToLowerStr(abName) != ToLowerStr(wpnName)) {
@@ -468,6 +470,20 @@ struct RulesMoDb::Impl {
                                 out.AffectsEnemies = abWp.AffectsEnemies;
                                 if (out.RadLevel <= 0) {
                                     out.RadLevel = abSec->GetInt("radlevel", 0);
+                                }
+                                // Only model ranged, around-target Splits with a real child projectile.
+                                // Other carriers keep the pre-existing proxy and cannot recurse.
+                                const double range = wSec->GetDouble("projectilerange", 0);
+                                const int count = pSec->GetInt("cluster", 1);
+                                if (pSec->GetBool("splits", false) && pSec->GetBool("aroundtarget", false)
+                                    && count > 1 && count <= 64 && range > 0 && range <= 512 && carrierRadius > 0) {
+                                    auto child = std::make_shared<RealWeaponDef>();
+                                    if (ParseWeapon(abName, nullptr, false, *child, false) && child->FlightSpeed > 0) {
+                                        out.Fragment = child;
+                                        out.Cluster = count;
+                                        out.SplitRange = static_cast<int>(std::lround(range * 256));
+                                        out.SplitRadius = carrierRadius;
+                                    }
                                 }
                             }
                         }

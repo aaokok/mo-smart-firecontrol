@@ -20,11 +20,11 @@ struct Flight {
     bool Expired{};
 
     void Launch(const RealWeaponDef& wp, double x, double y, double tx, double ty,
-                double gravity, int scatter, uint32_t key) noexcept {
+                double gravity, int scatter, uint32_t key, bool locked = false) noexcept {
         *this = {};
         X = x;
         Y = y;
-        if (wp.IsInaccurate) {
+        if (wp.IsInaccurate && !locked) {
             const double high = wp.ScatterMax >= 0 ? wp.ScatterMax : scatter;
             const double low = wp.ScatterMin >= 0 ? wp.ScatterMin : (wp.FlakScatter ? 0.0 : high * 0.5);
             const double r = high - (high - std::min(low, high)) * Draw(key);

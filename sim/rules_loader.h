@@ -4,6 +4,7 @@
 #include "solver/solver_context.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,12 @@ struct RealWeaponDef {
     int32_t     FlightSpeed = 0;          // Physical wave mode, Inviso is independent of Speed
     int32_t     Acceleration = 0;
     bool        Guided = false;
+    // Optional one-level split. Damage/Warhead above remain the solver's
+    // compact payload estimate, not the physical damage of the carrier.
+    std::shared_ptr<const RealWeaponDef> Fragment;
+    int32_t     Cluster = 0;
+    int32_t     SplitRange = 0;
+    int32_t     SplitRadius = 0;
     double      ScatterMin = -1.0;        // negative selects the global fallback
     double      ScatterMax = -1.0;
     uint8_t     ControlMask = ControlBits::None;

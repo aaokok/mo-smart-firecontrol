@@ -2,7 +2,7 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos 引擎）** 的游戏内智能交火与战术微操插件项目文档与工程工作区。
 
-> **实验分支 `exp/headless-engine-bench`**　从[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)开始。查看[弹道、伤害与寻路实测报告](docs/15-offline-flight-routing.md)，或运行 `python -B tools/check_bench_sim.py --results-only` 复核已提交的两轮离线对照表。复核汇总表无需安装游戏。
+> **实验分支 `exp/headless-engine-bench`**　从[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)开始。查看[引擎扣血、补弹和分裂弹实测](docs/16-offline-damage-events.md)，或运行 `python -B tools/check_bench_sim.py --results-only` 复核三轮离线对照表。复核汇总表无需安装游戏。
 
 > **合规与使用边界声明**
 > 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后请通过 `scripts/deploy_local_test.ps1 -Action uninstall` 或直接删除游戏根目录下的 `SmartFireControl.dll` 恢复原版状态。
@@ -42,6 +42,7 @@
 | [13-headless-map-contact.md](docs/13-headless-map-contact.md) | Contact 双人测试地图与增援停滞诊断 |
 | [14-offline-wave-validation.md](docs/14-offline-wave-validation.md) | 开局导出与小队模型的首轮验证 |
 | [15-offline-flight-routing.md](docs/15-offline-flight-routing.md) | 实测弹体飞行、地面绕行和伤害结算，比较四种离线模型 |
+| [16-offline-damage-events.md](docs/16-offline-damage-events.md) | 引擎逐次扣血、装填和分裂弹消融、步兵存活偏差 |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | `references/`（本地可选目录，未入库） | 外部只读逆向参考仓库目录（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`，由 `.gitignore` 忽略，构建无需拉取；上游索引见 [03-upstream-projects-and-code-map.md](docs/mp-b3-reference/03-upstream-projects-and-code-map.md)） |
 

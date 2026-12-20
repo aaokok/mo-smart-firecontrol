@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MAP = ROOT / "tools/Game Map/test_contact.map"
 FIELDS = "id side type x y hp max_hp cost ammo reload rearm team_id way_x way_y".split()
 METRICS = "units hp cost net rearming targets hp_loss ground_speed".split()
-MODELS = ("legacy", "squad", "flight", "routing", "combined")
+MODELS = ("legacy", "squad", "flight", "routing", "combined", "reload", "split", "payload")
 AIR = {"JUMPJET", "COMA", "CRYO"}
 GROUND = Counter({k: v for k, v in PER_SIDE.items() if k not in AIR})
 
@@ -188,6 +188,8 @@ def simulate(args, seed, spawn, smart, model):
         cmd += ["--rules", args.rules]
     if smart:
         cmd.append("--smart")
+    if args.trace_damage:
+        cmd.append("--damage-events")
     if model == "legacy":
         cmd.append("--legacy-wave")
     elif model != "squad":
@@ -202,6 +204,14 @@ def simulate(args, seed, spawn, smart, model):
             check_physics(physics, name)
     if model not in ("legacy", "squad") and not physics:
         raise ValueError(f"{name}: missing model telemetry")
+    if args.trace_damage:
+        events = [line.removeprefix("Payload ") for line in proc.stdout.splitlines() if line.startswith("Payload ")]
+        fields = "frame,attacker,target,wh,primary,applied,excess,rad,rad_excess"
+        payloads = list(csv.DictReader([fields, *events]))
+        for key in ("applied", "excess"):
+            if not physics or abs(sum(float(e[key]) for e in payloads) - physics[key]) > 0.002:
+                raise ValueError(f"{name}: inconsistent {key} in damage trace")
+        (args.out / (name + "_damage.csv")).write_text("\n".join([fields, *events]) + "\n", encoding="ascii")
     return measure(path, args.ground), elapsed, physics
 
 
@@ -309,6 +319,7 @@ def main():
         child.add_argument("--models", nargs="+", choices=MODELS,
                            help="Models on the same opening (run default: squad, score default: legacy squad)")
         child.add_argument("--ground", action="store_true", help="omit all air squads")
+        child.add_argument("--trace-damage", action="store_true", help="save ordinary damage totals per detonation")
         child.add_argument("--opening", type=Path, default=ROOT / "docs/bench/contact_opening.csv")
         child.add_argument("--sim", type=Path, default=ROOT / "build/x86-release/sfc_sim.exe")
         child.add_argument("--rules", type=Path)

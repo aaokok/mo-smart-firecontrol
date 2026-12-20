@@ -1,6 +1,6 @@
 """Check archived wave results or run --wave regressions without launching the game."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 from pathlib import Path
 import statistics
@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from bench_sim import ROOT, FRAMES, check_physics, digest, measure, paired_deltas
+from analyze_bench_damage import live_damage
 
 
 def check_results():
@@ -21,6 +22,7 @@ def check_results():
     for batch, models, splits in [
         ("sim05", ("legacy", "squad"), {"calibration": 1, "holdout": 10}),
         ("sim06", ("squad", "flight", "routing", "combined"), {"holdout": 16, "confirmation": 8}),
+        ("sim07", ("squad", "flight", "reload", "split", "payload"), {"holdout": 24}),
     ]:
         rows = read(batch)
         runs = {}
@@ -32,7 +34,7 @@ def check_results():
                     ("seed", "roster", "spawn", "sfc", "split", "units_sha256", "sfc_sha256")}
             if runs.setdefault(r["run"], live) != live or r["opening_sha256"] != opening:
                 raise ValueError(f"{batch}: inconsistent input for {r['run']}")
-            if batch == "sim06":
+            if batch != "sim05":
                 check_physics(r, r["run"])
         pairs = paired_deltas(rows)
         archived = read(batch + "_pairs")
@@ -49,6 +51,8 @@ def check_results():
             raise ValueError(f"{batch}: inconsistent archived pairs")
         if batch == "sim06":
             check_flights(read("sim06_flights"), runs.keys())
+        if batch == "sim07":
+            check_damage(read("sim07_damage"), rows)
         for model in models:
             group = [p for p in pairs if p["model"] == model]
             errors = [statistics.mean(abs(p[f"sim_gain_{f}"] - p[f"live_gain_{f}"]) for p in group)
@@ -67,6 +71,78 @@ def check_flights(flights, runs):
           *(round(sum(int(r[m + "_abs_frames"]) for r in flights) / count, 3) for m in ("squad", "flight")))
 
 
+def check_damage(details, rows):
+    groups = defaultdict(dict)
+    for d in details:
+        if d["wh"] in groups[d["run"]] or not 0 <= int(d["original"]) <= int(d["credited"]) <= int(d["visible"]):
+            raise ValueError(f"Duplicate or invalid damage group {d['run']}")
+        groups[d["run"]][d["wh"]] = d
+    if set(groups) != {r["run"] for r in rows}:
+        raise ValueError("Inconsistent damage run set")
+    seed_cases = Counter((r["roster"], r["seed"], r["spawn"]) for r in rows if r["model"] == "flight")
+    if len(seed_cases) != 12 or any(n != 2 or (roster, seed, "B" if side == "A" else "A") not in seed_cases
+                                    for (roster, seed, side), n in seed_cases.items()):
+        raise ValueError("Missing swapped spawns")
+    errors = defaultdict(list)
+    for r in rows:
+        items = groups[r["run"]].values()
+        if any(x[key] != r[key] for x in items for key in ("seed", "spawn", "roster", "sfc")):
+            raise ValueError(f"Wrong damage group for {r['run']}")
+        for key in ("live_hits", "live_applied", "live_excess", "visible", "credited", "original"):
+            if sum(int(x[key]) for x in items) != int(r[key]):
+                raise ValueError(f"{r['run']}: {key} does not reconcile")
+        model = r["model"]
+        fragments = groups[r["run"]]["SEITAADMISSILEFRAGWH"]
+        for src, m in (("live", "live"), ("sim", model)):
+            counts = [(int(r[f"{src}_frag_inf_{f}"]), int(r[f"{src}_frag_assigned_{f}"]))
+                      for f in (601, 901, 1501)]
+            if (any(not 0 <= i <= n for i, n in counts)
+                    or sum(i for i, n in counts) != int(fragments[m + "_infantry"])
+                    or sum(n for i, n in counts) != int(fragments[m + "_resolved"]) - int(fragments[m + "_unassigned"])):
+                raise ValueError(f"{r['run']}: inconsistent fragment target groups")
+        for x in items:
+            for m in ("live", model):
+                n, infantry, unknown = (int(x[m + "_" + k]) for k in ("resolved", "infantry", "unassigned"))
+                if min(n, infantry, unknown) < 0 or infantry + unknown > n:
+                    raise ValueError(f"{r['run']}: invalid target counts for {m}")
+        for key in ("applied", "excess"):
+            if not abs(sum(float(x[f"{model}_{key}"]) for x in items) - float(r[key])) < 0.003:
+                raise ValueError(f"{r['run']}: {model} {key} does not reconcile")
+        error = sum(abs(float(x[f"{model}_applied"]) - int(x["live_applied"])) for x in items)
+        if not abs(error - float(r["wh_abs"])) < 0.003:
+            raise ValueError(f"{r['run']}: incorrect summed warhead error")
+        errors[model].append(error)
+    for model, values in errors.items():
+        print(f"sim07 {model}: mean summed absolute warhead error {statistics.mean(values):.1f}")
+
+
+def check_damage_trace(folder):
+    (folder / "bench_units.csv").write_text("frame,id,type\n91,10,ABRM\n91,20,E2\n", encoding="ascii")
+    (folder / "bench_projectiles.csv").write_text("id,speed,type\n100,102,CannonAbrams\n", encoding="ascii")
+    log = folder / "bench_harness.log"
+    log.write_text("[DAMAGE] rows=5\n", encoding="ascii")
+    path = folder / "bench_damage.csv"
+    events = ("tick,frame,event,bullet,context,type,attacker,target,wh,victim,before,after,amount,distance\n"
+              "98,98,L,100,0,CannonAbrams,10,20,WH,0,0,0,30,0\n"
+              "99,99,D,100,1,CannonAbrams,10,20,WH,0,0,0,30,0\n"
+              "99,99,H,100,1,-,10,0,WH,20,15,0,30,0\n"
+              "99,99,H,100,1,-,0,0,Other,10,50,48,2,0\n"
+              "100,100,H,0,0,-,0,0,RadSite,10,48,47,1,0\n")
+    path.write_text(events, encoding="ascii")
+    totals, _ = live_damage(folder)
+    if [totals[k] for k in ("live_applied", "live_excess", "outside_hp", "ambiguous_hp",
+                            "visible", "credited", "original")] != [18, 15, 1, 2, 1, 1, 1]:
+        raise AssertionError("Incorrect attribution of damage, overkill or radiation")
+    for bad in (events.replace(",15,0,30,", ",15,3,30,"), events.replace("H,100,1", "H,100,2"),
+                events.replace("99,99,D", "99,98,D"), events[:events.index("100,100,H")]):
+        path.write_text(bad, encoding="ascii")
+        try:
+            live_damage(folder)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted invalid engine damage events")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sim", type=Path, default=ROOT / "build/x86-release/sfc_sim.exe")
@@ -81,6 +157,7 @@ def main():
     base = (ROOT / "docs/bench/contact_opening.csv").read_text().splitlines()
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder)
+        check_damage_trace(path)
         opening = path / "opening.csv"
         out = path / "trace.csv"
 
@@ -116,15 +193,16 @@ def main():
         if vanilla == run("--seed", "72214") or vanilla == run("--legacy-wave"):
             raise AssertionError("Model selection or seed ignored")
         outputs = set()
-        for model in ("squad", "flight", "routing", "combined"):
+        models = ("squad", "flight", "routing", "combined", "reload", "split", "payload")
+        for model in models:
             flags = ["--seed", "72213", "--smart", "--wave-model", model]
             trace = run(*flags)
-            if trace != run(*flags) or (model == "squad" and trace != smart):
+            if trace != run(*flags, "--damage-events") or (model == "squad" and trace != smart):
                 raise AssertionError(f"{model}: unstable trace or default changed")
             if measure(out)[91] != actual[91]:
                 raise AssertionError(f"{model}: changed the common opening")
             outputs.add(trace)
-        if len(outputs) != 4:
+        if len(outputs) != len(models):
             raise AssertionError("Two wave models produced identical traces")
         if list(actual) != list(FRAMES) or actual[91]["units"] != 668 or actual[91]["net"] != 0:
             raise AssertionError("Unexpected frame sequence or roster")
@@ -140,7 +218,7 @@ def main():
             pass
         else:
             raise AssertionError("Accepted duplicate simulation result")
-    print("[PASS] Wave parsing, opening fidelity, seed variation, deterministic solver, pairing")
+    print("[PASS] Wave parsing, opening fidelity, seeds, deterministic solver, pairing and damage traces")
 
 
 if __name__ == "__main__":

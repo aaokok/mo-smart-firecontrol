@@ -297,6 +297,7 @@ def write_bench_config(out_dir: Path, args: argparse.Namespace) -> Path:
         f"ProbeSfc={int(args.with_sfc)}\n"
         f"TraceUnits={int(args.trace_units)}\n"
         f"TraceProjectiles={int(getattr(args, 'trace_projectiles', False))}\n"
+        f"TraceDamage={int(getattr(args, 'trace_damage', False))}\n"
         f"StrictFrames={1 if args.strict_frames else 0}\n"
         f"MaxFrames={args.max_frames}\n"
         f"NoContactFrames={args.no_contact_frames}\n"
@@ -345,6 +346,12 @@ def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None
         with (out_dir / "bench_projectiles.csv").open(encoding="ascii") as stream:
             if not stream.readline().startswith("frame,id,type,x,y,z,"):
                 raise ValueError("missing projectile trace header")
+    if getattr(args, "trace_damage", False):
+        count = re.findall(r"\[DAMAGE\] rows=(\d+)", log)
+        with (out_dir / "bench_damage.csv").open(encoding="ascii") as stream:
+            if (not stream.readline().startswith("tick,frame,event,bullet,context,")
+                    or count != [str(sum(1 for _ in stream))]):
+                raise ValueError("unbalanced callbacks or incomplete damage trace")
     # Both fixtures add 334 reinforcements to each side in the same spawn window.
     if map_hash == TEST_MAP_SHA256 or map_hash in CONTACT_MAP_HASHES:
         wave = [t for t in trace if 91 <= t["frame"] <= 121]
@@ -370,6 +377,16 @@ def run_once(args: argparse.Namespace) -> int:
         return 2
 
     src_map = (sandbox / args.map).resolve()
+    if args.trace_damage:
+        from check_ares_hooks import PE32, parse_syhks00
+        if (not args.harness_dll.is_file() or len([h for h in parse_syhks00(PE32(args.harness_dll), "bench")
+                                                   if h.name.startswith("Bench_D")]) != 6):
+            print("[ERROR] --trace-damage requires a harness built with -DSFC_BENCH_DAMAGE=ON")
+            return 2
+        if hashlib.sha256((sandbox / "gamemd.exe").read_bytes()).hexdigest() != (
+                "7b8a068535d6af06845edf95ae829b113d00c02909330e16f197426cd7db94b6"):
+            print("[ERROR] Unverified game version for damage probes")
+            return 2
     if not src_map.is_relative_to(sandbox) or not src_map.is_file():
         print("[ERROR] Expected a map inside the sandbox")
         return 2
@@ -630,6 +647,7 @@ def launch(args: argparse.Namespace, sandbox: Path, out_dir: Path,
     report = {
         "run_id": args.run_id, "map_sha256": map_hash, "seed": args.seed,
         "game_speed": args.game_speed, "with_sfc": args.with_sfc,
+        "trace_damage": args.trace_damage,
         "harness_sha256": hashlib.sha256(harness_src.read_bytes()).hexdigest(),
         "sfc_sha256": hashlib.sha256(sfc_dst.read_bytes()).hexdigest() if args.with_sfc else None,
         "wall_seconds": round(total_wall, 3), "launcher_exit_code": exit_code,
@@ -660,10 +678,14 @@ def main() -> int:
     parser.add_argument("--mute-audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--trace-units", action="store_true", help="Sample mobile unit state, squads and targets into bench_units.csv")
     parser.add_argument("--trace-projectiles", action="store_true", help="Trace active projectiles every game frame")
+    parser.add_argument("--trace-damage", action="store_true",
+                        help="Record launches, detonations and HP writes (also enables unit and projectile traces)")
     parser.add_argument("--strict-frames", action="store_true", default=False)
     parser.add_argument("--swap-spawns", action="store_true", help="Start the local player at B and AI at A")
     parser.add_argument("--with-sfc", action="store_true", default=False)
     args = parser.parse_args()
+    if args.trace_damage:
+        args.trace_units = args.trace_projectiles = True
     if not 0 <= args.seed <= 0x7fffffff:
         parser.error("--seed must be between 0 and 2147483647")
     if args.max_frames < 1 or args.sample_interval < 1 or args.timeout <= 0:

@@ -23,6 +23,14 @@
 #include <cstring>
 #include <windows.h>
 
+#ifdef SFC_BENCH_DAMAGE
+namespace bench_damage {
+    void Start(const char* path) noexcept;
+    void OnSample(int frame) noexcept;
+    int Finish() noexcept;
+}
+#endif
+
 namespace {
 
 constexpr uint32_t kExpectedExeFilesize  = 0x00497110u;
@@ -36,6 +44,7 @@ struct BenchConfig {
     bool ProbeSfc = false;
     bool TraceUnits = false;
     bool TraceProjectiles = false;
+    bool TraceDamage = false;
     int  MaxFrames = 1500;
     int  NoContactFrames = 900;
     int  StalemateFrames = 1200;
@@ -150,6 +159,7 @@ void LoadConfig() noexcept {
     c.ProbeSfc          = GetPrivateProfileIntA("Bench", "ProbeSfc", 0, ini) != 0;
     c.TraceUnits        = GetPrivateProfileIntA("Bench", "TraceUnits", 0, ini) != 0;
     c.TraceProjectiles  = GetPrivateProfileIntA("Bench", "TraceProjectiles", 0, ini) != 0;
+    c.TraceDamage       = GetPrivateProfileIntA("Bench", "TraceDamage", 0, ini) != 0;
     c.StrictFrames      = GetPrivateProfileIntA("Bench", "StrictFrames", 0, ini) != 0;
     c.MaxFrames         = static_cast<int>(GetPrivateProfileIntA("Bench", "MaxFrames", 1500, ini));
     c.NoContactFrames   = static_cast<int>(GetPrivateProfileIntA("Bench", "NoContactFrames", 900, ini));
@@ -537,6 +547,9 @@ void RequestGracefulExit(const char* reason) noexcept {
         return;
     }
     g_bench.ExitTriggered = true;
+#ifdef SFC_BENCH_DAMAGE
+    if (g_bench.Cfg.TraceDamage) LogLine("[DAMAGE] rows=%d", bench_damage::Finish());
+#endif
     if (g_flights) {
         std::fclose(g_flights);
         g_flights = nullptr;
@@ -594,6 +607,16 @@ void OnFrameSyncTick() noexcept {
     }
 
     g_bench.LastObservedFrame = frame;
+#ifdef SFC_BENCH_DAMAGE
+    if (g_bench.Cfg.TraceDamage) {
+        if (!g_bench.Started) {
+            char path[MAX_PATH]{};
+            BuildPath(path, sizeof(path), g_bench.Cfg.OutputDir, "bench_damage.csv");
+            bench_damage::Start(path);
+        }
+        bench_damage::OnSample(frame);
+    }
+#endif
     if (g_bench.Cfg.TraceProjectiles) TraceProjectiles(frame);
 
     if (!g_bench.Started) {

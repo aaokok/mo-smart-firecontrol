@@ -200,12 +200,17 @@ endif()
 # Enable via: cmake -DSFC_BUILD_BENCH=ON ...
 # ============================================================================
 option(SFC_BUILD_BENCH "Build sandbox headless benchmark harness DLLs (SfcBenchHarness + dsound stub)" OFF)
+option(SFC_BENCH_DAMAGE "Include optional MO 3.3.6 projectile and damage probes in the sandbox harness" OFF)
 
 if(SFC_BUILD_BENCH)
     add_library(SfcBenchHarness SHARED
         third_party/YRpp/StaticInits.cpp
         src/bench/bench_harness.cpp
     )
+    if(SFC_BENCH_DAMAGE)
+        target_sources(SfcBenchHarness PRIVATE src/bench/bench_damage.cpp)
+        target_compile_definitions(SfcBenchHarness PRIVATE SFC_BENCH_DAMAGE=1)
+    endif()
 
     target_include_directories(SfcBenchHarness PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
