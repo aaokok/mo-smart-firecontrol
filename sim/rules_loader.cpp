@@ -357,7 +357,8 @@ struct RulesMoDb::Impl {
         }
     }
 
-    bool ParseWeapon(const std::string& wpnName, const IniSection* unitSec, bool isLandNotOk, RealWeaponDef& out) {
+    bool ParseWeapon(const std::string& wpnName, const IniSection* unitSec, bool isLandNotOk,
+                     RealWeaponDef& out, bool allowSplit = true) {
         out = RealWeaponDef{};
         if (wpnName.empty() || ToLowerStr(wpnName) == "none") {
             return false;
@@ -391,7 +392,10 @@ struct RulesMoDb::Impl {
                 char key[32];
                 std::snprintf(key, sizeof(key), "burstdelay%d", b);
                 const int v = unitSec->GetInt(key, -1);
-                if (v >= 0) out.BurstDelays[b] = v;
+                if (v >= 0) {
+                    out.BurstDelays[b] = v;
+                    out.ExplicitDelay[b] = true;
+                }
             }
         }
         if (out.Burst > 1) {
@@ -410,6 +414,7 @@ struct RulesMoDb::Impl {
             return false;
         }
         out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(wp.CellSpread * 256.0));
+        const auto carrierRadius = out.SplashRadiusLeptons;
         out.PercentAtMax = wp.PercentAtMax;
         out.AffectsAllies = wp.AffectsAllies;
         out.AffectsEnemies = wp.AffectsEnemies;
@@ -426,6 +431,7 @@ struct RulesMoDb::Impl {
             const bool projAllowsGroundTechno = ag || !aa;
             out.CanAA = aa;
             out.CanAG = !isLandNotOk && projAllowsGroundTechno;
+            out.PassiveGround = !isLandNotOk && ag;
             out.IsArcing = pSec->GetBool("arcing", false);
             out.IsInaccurate = pSec->GetBool("inaccurate", false);
             out.FlakScatter = pSec->GetBool("flakscatter", false);
@@ -442,7 +448,7 @@ struct RulesMoDb::Impl {
         // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst/Splits carriers
         // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag).
         // Matches Antares BulletTypeExt::HasSplitBehavior() = Airburst || Splits.
-        if (pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
+        if (allowSplit && pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
             out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
             const std::string abName = pSec->GetStr("airburstweapon");
             if (!abName.empty() && ToLowerStr(abName) != ToLowerStr(wpnName)) {
@@ -468,6 +474,20 @@ struct RulesMoDb::Impl {
                                 if (out.RadLevel <= 0) {
                                     out.RadLevel = abSec->GetInt("radlevel", 0);
                                 }
+                                // Only model ranged, around-target Splits with a real child projectile.
+                                // Other carriers keep the pre-existing proxy and cannot recurse.
+                                const double range = wSec->GetDouble("projectilerange", 0);
+                                const int count = pSec->GetInt("cluster", 1);
+                                if (pSec->GetBool("splits", false) && pSec->GetBool("aroundtarget", false)
+                                    && count > 1 && count <= 64 && range > 0 && range <= 512 && carrierRadius > 0) {
+                                    auto child = std::make_shared<RealWeaponDef>();
+                                    if (ParseWeapon(abName, nullptr, false, *child, false) && child->FlightSpeed > 0) {
+                                        out.Fragment = child;
+                                        out.Cluster = count;
+                                        out.SplitRange = static_cast<int>(std::lround(range * 256));
+                                        out.SplitRadius = carrierRadius;
+                                    }
+                                }
                             }
                         }
                     }
@@ -476,11 +496,30 @@ struct RulesMoDb::Impl {
         }
 
         const int wSpeed = wSec->GetInt("speed", 100);
+        if (pSec && !isInviso && !out.IsMindControl && !out.IsTemporal) {
+            out.FlightSpeed = std::max(1, static_cast<int>(std::lround(std::clamp(wSpeed, 0, 100) * 2.55)));
+            out.Guided = pSec->GetInt("rot", 0) > 0;
+            out.Acceleration = std::max(0, pSec->GetInt("acceleration", 0));
+            out.ScatterMin = pSec->GetDouble("ballisticscatter.min", -1.0) * 256.0;
+            out.ScatterMax = pSec->GetDouble("ballisticscatter.max", -1.0) * 256.0;
+        }
         if (isInviso || wSpeed >= 100 || out.IsMindControl || out.IsTemporal) {
             out.ProjectileSpeed = 0; // Hitscan / instant
         } else {
             // YR projectile speed ~= Speed * 2.5 leptons/frame (Speed=40 -> ~100 leptons/frame)
             out.ProjectileSpeed = std::max(25, static_cast<int32_t>(std::lround(static_cast<double>(wSpeed) * 2.5)));
+        }
+
+        // Resolve just the one-hop instantaneous case. Do not follow another
+        // ShrapnelWeapon from a child or combine it with a physical split.
+        if (allowSplit && isInviso && !out.Fragment && pSec->GetInt("shrapnelcount", 0) == 1) {
+            const auto name = pSec->GetStr("shrapnelweapon");
+            auto child = std::make_shared<RealWeaponDef>();
+            if (ToLowerStr(name) != ToLowerStr(wpnName) && ParseWeapon(name, nullptr, false, *child, false)
+                && child->FlightSpeed == 0 && child->Damage > 0 && child->AffectsEnemies &&
+                !child->IsControlOnly && !child->IsSuicide) {
+                out.Shrapnel = child;
+            }
         }
 
         // Gather debuff/control chain
@@ -670,6 +709,14 @@ bool RulesMoDb::LoadFromIni(const char* iniPath) noexcept {
 
     // 3. Build RulesRangeParams (ElevationModel / CombatDamage / Radiation)
     m_impl->BuildRangeParams(m_rangeParams);
+    const auto* av = m_impl->FindSection("AudioVisual");
+    const auto* cd = m_impl->FindSection("CombatDamage");
+    const auto* general = m_impl->FindSection("General");
+    m_teamRetaliate = general && general->GetBool("teamretaliate", false);
+    m_gravity = av ? std::max(0.1, av->GetDouble("gravity", 6.0)) : 6.0;
+    m_minDamage = cd ? std::max(0, cd->GetInt("mindamage", 1)) : 1;
+    m_maxDamage = cd ? std::max(1, cd->GetInt("maxdamage", 1000)) : 1000;
+    m_minDamage = std::min(m_minDamage, m_maxDamage);
 
     // 4. Populate offline Ares stub with full 734 x 249 matrix
     ApplyToOfflineStub();
@@ -762,7 +809,23 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.SpeedLeptonsPerFrame = (rawSpeed > 0.0) ? (rawSpeed * 3.0) : 0.0;
     u.TurnRateROT = sec->GetInt("rot", 8);
     u.HasTurret = sec->GetBool("turret", true);
-    if (sec->GetStr("category") == "Soldier") {
+    u.JumpjetSpeed = sec->GetDouble("jumpjetspeed", rawSpeed);
+    u.IsInfantry = ToLowerStr(sec->GetStr("category")) == "soldier";
+    if (const auto* list = m_impl->FindSection("InfantryTypes")) {
+        u.InfantryType = std::any_of(list->Ordered.begin(), list->Ordered.end(),
+            [&](const auto& entry) { return ToLowerStr(entry.second) == key; });
+    }
+    if (u.InfantryType) {
+        if (const auto* countries = m_impl->FindSection("Countries")) {
+            if (const auto* country = m_impl->FindSection(countries->GetStr("0"))) {
+                const double armor = country->GetDouble("armorinfantrymult", 1.0);
+                if (std::isfinite(armor) && armor > 0) u.WaveArmor = armor;
+            }
+        }
+    }
+    u.LeadershipRating = sec->GetInt("leadershiprating", 0);
+    u.SightLeptons = std::clamp(sec->GetInt("sight", 0), 0, 512) * 256;
+    if (u.IsInfantry) {
         u.HasTurret = true; // Infantry rotate instantaneously in YR
     }
     u.IsTurretlessSlowTurn = (!u.HasTurret && u.TurnRateROT > 0 && u.TurnRateROT <= 4);
@@ -774,6 +837,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.DamageSelf = sec->GetBool("damageself", false);
     u.IsGattling = sec->GetBool("isgattling", false);
     u.MaxAmmo = sec->GetInt("ammo", -1);
+    u.ReloadAmount = std::clamp(sec->GetInt("reloadamount", 1), 1, std::max(1, u.MaxAmmo));
     u.ReloadFrames = std::max(sec->GetInt("emptyreload", 0), sec->GetInt("reload", 0));
     u.NoAmmoWeapon = static_cast<int8_t>(sec->GetInt("noammoweapon", -1));
     u.NoAmmoAmount = sec->GetInt("noammoamount", 0);
@@ -823,6 +887,26 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     tryAddWeapon(priName);
     if (!secName.empty() && ToLowerStr(secName) != ToLowerStr(priName)) {
         tryAddWeapon(secName);
+    }
+
+    // Only cyclic ground slots. Retain the solver's fixed profile and AA slot.
+    const int stages = sec->GetInt("weaponstages", 0);
+    if (u.IsGattling && sec->GetBool("gattling.cycle", false) && stages >= 2 && stages <= 16) {
+        u.RateUp = std::max(1, sec->GetInt("rateup", 1));
+        u.RateDown = std::max(0, sec->GetInt("ratedown", 1));
+        int previous = 0;
+        for (int i = 1; i <= stages; ++i) {
+            GroundWeaponStage stage;
+            stage.End = sec->GetInt(("stage" + std::to_string(i)).c_str(), 0);
+            const auto name = sec->GetStr(("weapon" + std::to_string(2 * i - 1)).c_str());
+            if (stage.End <= previous || !m_impl->ParseWeapon(name, sec, isLandNotOk, stage.Weapon) ||
+                !stage.Weapon.CanAG) {
+                u.GroundCycle.clear();
+                break;
+            }
+            previous = stage.End;
+            u.GroundCycle.push_back(std::move(stage));
+        }
     }
 
     // Channel routing & threat DPS estimation (mirrors UnitProfileCache::GetOrBuild)

@@ -4,6 +4,7 @@
 #include "solver/solver_context.h"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@ struct RealWeaponDef {
     double      Damage = 0.0;             // Base per-shot damage
     int32_t     Burst = 1;
     int32_t     BurstDelays[4] = { 4, 4, 4, 4 }; // YR BurstDelay0..3 (default 4f)
+    bool        ExplicitDelay[4]{};
     double      VolleyDamage = 0.0;       // Damage * Burst
     int32_t     ROF = 30;                 // Frames between bursts
     double      EffROF = 30.0;            // Including burst inter-shot delay
@@ -25,6 +27,18 @@ struct RealWeaponDef {
     float       PercentAtMax = 1.0f;
     int32_t     RadLevel = 0;
     int32_t     ProjectileSpeed = 0;      // 0 = instant hitscan; >0 = leptons/frame
+    int32_t     FlightSpeed = 0;          // Physical wave mode, Inviso is independent of Speed
+    int32_t     Acceleration = 0;
+    bool        Guided = false;
+    // Optional one-level split. Damage/Warhead above remain the solver's
+    // compact payload estimate, not the physical damage of the carrier.
+    std::shared_ptr<const RealWeaponDef> Fragment;
+    std::shared_ptr<const RealWeaponDef> Shrapnel; // single instantaneous secondary hit
+    int32_t     Cluster = 0;
+    int32_t     SplitRange = 0;
+    int32_t     SplitRadius = 0;
+    double      ScatterMin = -1.0;        // negative selects the global fallback
+    double      ScatterMax = -1.0;
     uint8_t     ControlMask = ControlBits::None;
 
     // Live debuff / special effects (including Airburst/Shrapnel chain propagation)
@@ -39,6 +53,7 @@ struct RealWeaponDef {
     double      AttachEffectRofMult = 1.0;
 
     bool        CanAG = true;
+    bool        PassiveGround = true;    // Scripted acquisition, separate from explicit targeting
     bool        CanAA = false;
     bool        OmniFire = false;
     bool        AffectsAllies = true;
@@ -54,6 +69,11 @@ struct RealWeaponDef {
     bool        IsSuicide = false;
 };
 
+struct GroundWeaponStage {
+    int End = 0;
+    RealWeaponDef Weapon;
+};
+
 struct RealUnitDef {
     std::string Id;
     std::string Name;
@@ -62,9 +82,16 @@ struct RealUnitDef {
     double      MaxHp = 100.0;
     double      Cost = 200.0;
     double      SpeedLeptonsPerFrame = 0.0;
+    double      JumpjetSpeed = 0.0;
+    bool        IsInfantry = false;
+    bool        InfantryType = false;   // InfantryTypes membership, independent of AI Category
+    double      WaveArmor = 1.0;        // Both benchmark slots use Countries[0]
+    int         LeadershipRating = 0;
+    int         SightLeptons = 0;
     double      StaticThreatDps = 0.0;
     int32_t     TurnRateROT = 8;
     int32_t     MaxAmmo = -1;            // -1 = unlimited; >0 = real MO Ammo count (e.g. CHRTNK=1, TTNK=2, SEITAAD=1)
+    int32_t     ReloadAmount = 1;
     int32_t     ReloadFrames = 0;        // Reload / EmptyReload frames when Ammo > 0
     int8_t      NoAmmoWeapon = -1;       // Ares NoAmmoWeapon (-1 = none; 0/1 = fallback slot when Ammo <= NoAmmoAmount)
     int32_t     NoAmmoAmount = 0;        // Ares NoAmmoAmount (default 0)
@@ -73,6 +100,8 @@ struct RealUnitDef {
     uint8_t     NavalTargeting = 0u;
     uint8_t     WeaponCount = 0u;
     RealWeaponDef Weapons[2]{};
+    std::vector<GroundWeaponStage> GroundCycle;
+    int         RateUp = 1, RateDown = 1;
 
     bool        HasTurret = true;
     bool        IsTurretlessSlowTurn = false;
@@ -109,6 +138,10 @@ public:
     bool IsLoaded() const noexcept { return m_stats.Loaded; }
     const RulesLoadStats& Stats() const noexcept { return m_stats; }
     const RulesRangeParams& RangeParams() const noexcept { return m_rangeParams; }
+    double Gravity() const noexcept { return m_gravity; }
+    int MinDamage() const noexcept { return m_minDamage; }
+    int MaxDamage() const noexcept { return m_maxDamage; }
+    bool TeamRetaliate() const noexcept { return m_teamRetaliate; }
 
     int FindArmorIndex(const char* armorName) const noexcept;
     uint32_t FindWarheadId(const char* whName) const noexcept;
@@ -121,6 +154,10 @@ private:
     Impl* m_impl = nullptr;
     RulesLoadStats m_stats{};
     RulesRangeParams m_rangeParams{};
+    double m_gravity = 6.0;
+    int m_minDamage = 1;
+    int m_maxDamage = 1000;
+    bool m_teamRetaliate = false;
 
 public:
     RulesMoDb() noexcept = default;

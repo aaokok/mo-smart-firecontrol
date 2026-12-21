@@ -27,4 +27,10 @@ ArenaResult RunRealArenaScenario(
 
 bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept;
 
+enum class WaveModel { Legacy, Squad, Flight, Routing, Combined, Reload, Split, Payload,
+                       Armor, Cadence, Staged, Cycle, Chain, Retaliate, ChainRetaliate };
+bool RunWaveMechanicsTests(RulesMoDb& db) noexcept;
+bool RunBenchWave(RulesMoDb& db, const char* opening, const char* trace,
+                  uint32_t seed, bool smart, WaveModel model, bool damageEvents = false) noexcept;
+
 } // namespace sfc::sim

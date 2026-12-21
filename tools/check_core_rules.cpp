@@ -84,6 +84,18 @@ bool CacheReadinessResetAndChanges() {
     return cache.Refresh(true, 3, 0, compute) == 43 && calls == 6;
 }
 
+bool BuildMismatchBlocksOrders() {
+    LanRoster roster;
+    if (!roster.Add(0, false) || !roster.Add(1, false)) return false;
+    LanAdmission a, b;
+    a.Observe(roster, 2, 0, 100, 200, 300);
+    b.Observe(roster, 2, 0, 101, 200, 300);
+    a.Confirm(0, a.Version, a.Fingerprint, a.Rules);
+    a.Confirm(1, b.Version, b.Fingerprint, b.Rules);
+    a.Confirm(1, a.Version, a.Fingerprint, a.Rules);
+    return a.Blocked && !a.Ready() && !a.CanIssue(0);
+}
+
 bool QuorumAndInvalidation() {
     LanRoster roster;
     roster.Add(0, false);
@@ -134,6 +146,7 @@ int main() {
         {"determinism and input changes", StableAndSensitive},
         {"signature readiness, recheck and reset", CacheReadinessResetAndChanges},
         {"quorum and invalidation", QuorumAndInvalidation},
+        {"mixed LAN builds stay blocked", BuildMismatchBlocksOrders},
         {"LAN enable/disable flag and automatic/fixed counts", OptInAndCounts},
     };
     int failed = 0;

@@ -5,6 +5,7 @@
 #include "snapshot_replay.h"
 #include "solver/solver_context.h"
 
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,12 @@ int main(int argc, char** argv) {
     const char* dumpUnitId = nullptr;
     const char* csvOutputPath = nullptr;
     const char* replayPath = nullptr;
+    const char* wave = nullptr;
+    bool smart = false;
+    bool legacyWave = false;
+    bool damageEvents = false;
+    const char* waveModel = nullptr;
+    bool batchOption = false;
     int explainFriendIdx = -1; // -1 = none, -2 = all/diffs, >=0 = specific friend index
     uint32_t seed = 1337u;
     int seedCount = 5;
@@ -35,8 +42,10 @@ int main(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--strict") == 0) {
             strict = true;
         } else if (std::strcmp(argv[i], "--swap") == 0) {
+            batchOption = true;
             swapSides = true;
         } else if (std::strcmp(argv[i], "--no-swap") == 0) {
+            batchOption = true;
             swapSides = false;
         } else if (std::strcmp(argv[i], "--rules") == 0 && (i + 1) < argc) {
             explicitRules = true;
@@ -47,6 +56,16 @@ int main(int argc, char** argv) {
             dumpUnitId = argv[++i];
         } else if (std::strcmp(argv[i], "--csv") == 0 && (i + 1) < argc) {
             csvOutputPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--wave") == 0 && (i + 1) < argc) {
+            wave = argv[++i];
+        } else if (std::strcmp(argv[i], "--smart") == 0) {
+            smart = true;
+        } else if (std::strcmp(argv[i], "--legacy-wave") == 0) {
+            legacyWave = true;
+        } else if (std::strcmp(argv[i], "--damage-events") == 0) {
+            damageEvents = true;
+        } else if (std::strcmp(argv[i], "--wave-model") == 0 && (i + 1) < argc) {
+            waveModel = argv[++i];
         } else if (std::strcmp(argv[i], "--replay") == 0 && (i + 1) < argc) {
             replayPath = argv[++i];
         } else if (std::strcmp(argv[i], "--explain") == 0 && (i + 1) < argc) {
@@ -57,8 +76,15 @@ int main(int argc, char** argv) {
                 explainFriendIdx = std::atoi(arg);
             }
         } else if (std::strcmp(argv[i], "--seed") == 0 && (i + 1) < argc) {
-            seed = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+            const char* arg = argv[++i];
+            const char* end = arg + std::strlen(arg);
+            const auto parsed = std::from_chars(arg, end, seed);
+            if (parsed.ec != std::errc{} || parsed.ptr != end) {
+                std::fprintf(stderr, "[ERROR] Invalid seed\n");
+                return 2;
+            }
         } else if (std::strcmp(argv[i], "--seeds") == 0 && (i + 1) < argc) {
+            batchOption = true;
             seedCount = std::atoi(argv[++i]);
             if (seedCount < 1) seedCount = 1;
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
@@ -67,6 +93,12 @@ int main(int argc, char** argv) {
             std::printf("  --rules <path>      Path to MO 3.3.6 rulesmo.ini (default: %s)\n",
                         sfc::sim::RulesMoDb::kDefaultMoRulesPath);
             std::printf("  --replay <json>     Replay a live F9 decision snapshot JSON & check parity/diffs\n");
+            std::printf("  --wave <csv>        Simulate a bench_sim.py opening offline, requires --csv <trace>\n");
+            std::printf("  --smart             Enable SmartFire on side 0 in --wave mode (default both vanilla)\n");
+            std::printf("  --legacy-wave       Compare the original arena model on the same wave\n");
+            std::printf("  --damage-events     Emit per-payload damage records on stdout with --wave\n");
+            std::printf("  --wave-model <id>   squad (default), flight, routing, combined, reload, split, payload,\n");
+            std::printf("                      armor, cadence, staged, cycle, chain, retaliate or chainretaliate\n");
             std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
             std::printf("  --explain <all|N>   With --replay, print up to %d candidate scores\n",
                         sfc::solver_cfg::kFallbackTopK);
@@ -87,9 +119,42 @@ int main(int argc, char** argv) {
     }
 
     int exitCode = 0;
-    if ((forceSynthetic && explicitRules) || (!runTests && !runArena)) {
+    if ((forceSynthetic && explicitRules) || (!runTests && !runArena) ||
+        (!wave && (smart || legacyWave || waveModel || damageEvents)) || (legacyWave && waveModel) ||
+        (wave && (!csvOutputPath || replayPath || forceSynthetic || !runArena || dumpUnitId ||
+                  filterScenario || batchOption || seed == 0 || explainFriendIdx != -1))) {
         std::fprintf(stderr, "[ERROR] Conflicting simulator options\n");
         return 2;
+    }
+
+    if (wave) {
+        using sfc::sim::WaveModel;
+        WaveModel model = legacyWave ? WaveModel::Legacy : WaveModel::Squad;
+        if (waveModel) {
+            if (!std::strcmp(waveModel, "flight")) model = WaveModel::Flight;
+            else if (!std::strcmp(waveModel, "routing")) model = WaveModel::Routing;
+            else if (!std::strcmp(waveModel, "combined")) model = WaveModel::Combined;
+            else if (!std::strcmp(waveModel, "reload")) model = WaveModel::Reload;
+            else if (!std::strcmp(waveModel, "split")) model = WaveModel::Split;
+            else if (!std::strcmp(waveModel, "payload")) model = WaveModel::Payload;
+            else if (!std::strcmp(waveModel, "armor")) model = WaveModel::Armor;
+            else if (!std::strcmp(waveModel, "cadence")) model = WaveModel::Cadence;
+            else if (!std::strcmp(waveModel, "staged")) model = WaveModel::Staged;
+            else if (!std::strcmp(waveModel, "cycle")) model = WaveModel::Cycle;
+            else if (!std::strcmp(waveModel, "chain")) model = WaveModel::Chain;
+            else if (!std::strcmp(waveModel, "retaliate")) model = WaveModel::Retaliate;
+            else if (!std::strcmp(waveModel, "chainretaliate")) model = WaveModel::ChainRetaliate;
+            else if (std::strcmp(waveModel, "squad")) {
+                std::fprintf(stderr, "[ERROR] Unknown wave model\n");
+                return 2;
+            }
+        }
+        sfc::sim::RulesMoDb db;
+        if (!db.LoadFromIni(rulesPath)) {
+            std::fprintf(stderr, "[ERROR] Wave mode requires real MO rules\n");
+            return 1;
+        }
+        return sfc::sim::RunBenchWave(db, wave, csvOutputPath, seed, smart, model, damageEvents) ? 0 : 1;
     }
 
     // Dedicated snapshot replay mode (Microscope)
@@ -154,6 +219,9 @@ int main(int argc, char** argv) {
         if (rsum.Failed > 0) {
             exitCode = 1;
         }
+        const bool waveOk = sfc::sim::RunWaveMechanicsTests(db);
+        std::printf("  [%s] Movement goals, wave flight, traffic, armor, cadence, stages and secondary hits\n", waveOk ? "PASS" : "FAIL");
+        if (!waveOk) exitCode = 1;
         const bool rtOk = sfc::sim::RunSnapshotRoundTripSelfTest(db);
         std::printf("  [%s] R_T6_DecisionSnapshotExportReplayRoundTrip (100%% parity + Verses calib)\n\n",
                     rtOk ? "PASS" : "FAIL");

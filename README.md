@@ -2,6 +2,10 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos 引擎）** 的游戏内智能交火与战术微操插件项目文档与工程工作区。
 
+> **[v0.6.0 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.0)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用 v0.5.3 和 v0.6.0。
+
+> **开发与验证**　参阅[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)与[两轮留出实测](docs/17-offline-combat-validation.md)。运行 `python -B tools/check_bench_sim.py --results-only` 即可复核五轮离线对照表，无需游戏。测试采集 DLL 和静音桩只供独立沙盒使用，发行包不含这些组件。
+
 > **合规与使用边界声明**
 > 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后请通过 `scripts/deploy_local_test.ps1 -Action uninstall` 或直接删除游戏根目录下的 `SmartFireControl.dll` 恢复原版状态。
 
@@ -35,6 +39,13 @@
 | [07-solver-v2-implementation-and-milestones.md](docs/07-solver-v2-implementation-and-milestones.md) | V2 模块化求解器现行实现基线、历史阶段修补摘要（Step 3~4C / B3 联机加固 / 武器路由与 LOS 预算）及当前回归数据 |
 | [08-active-review-backlog.md](docs/08-active-review-backlog.md) | 当前有效未闭环审查待办清单（联机 B3 协议、离线工具与边界收口优先级） |
 | [09-step5-tactical-micro-v3-design.md](docs/09-step5-tactical-micro-v3-design.md) | Step 5 局部战术微操（V3）预研与架构设计文档（短缰绳微位移、玩家意图隔离与 MO 特殊单位适配矩阵） |
+| [10-headless-engine-bench.md](docs/10-headless-engine-bench.md) | 离线批跑、双人位实战采集、开关配对与验收 |
+| [12-headless-ablation.md](docs/12-headless-ablation.md) | 原图历史 Auto 对照和 V2.1 消融，已合并原第 11 篇 |
+| [13-headless-map-contact.md](docs/13-headless-map-contact.md) | Contact 双人测试地图与增援停滞诊断 |
+| [14-offline-wave-validation.md](docs/14-offline-wave-validation.md) | 开局导出与小队模型的首轮验证 |
+| [15-offline-flight-routing.md](docs/15-offline-flight-routing.md) | 实测弹体飞行、地面绕行和伤害结算，比较四种离线模型 |
+| [16-offline-damage-events.md](docs/16-offline-damage-events.md) | 引擎逐次扣血、装填和分裂弹消融、步兵存活偏差 |
+| [17-offline-combat-validation.md](docs/17-offline-combat-validation.md) | 步兵护甲、射击间隔、循环武器、连锁和反击，14 个新种子共 56 局 |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | `references/`（本地可选目录，未入库） | 外部只读逆向参考仓库目录（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`，由 `.gitignore` 忽略，构建无需拉取；上游索引见 [03-upstream-projects-and-code-map.md](docs/mp-b3-reference/03-upstream-projects-and-code-map.md)） |
 
@@ -46,11 +57,13 @@
 mo-smart-firecontrol/
 ├── LICENSE                         # GNU General Public License v3.0 (GPL-3.0)
 ├── README.md
-├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
-├── docs/                           # 精简现行设计、核验、V2 实现基线、现行待办、V3 预研与联机 B3 查修中心（01~09 + mp-b3-reference/）
+├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 正式 DLL 构建配置与 LAN 兼容指纹
+├── cmake/Offline.cmake             # 离线模拟器及可选的独立沙盒目标
+├── docs/                           # 设计与核验、联机 B3、实测指南与分析报告，bench/ 保存开局和汇总 CSV
 ├── references/                     # （本地可选，已 .gitignore）外部只读逆向参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
 ├── src/
+│   ├── bench/                      # 可选的无头采集 DLL 与静音桩，仅用于独立离线沙盒
 │   ├── dllmain.cpp                 # SyringeHandshake 导出、Debug/Auto 双版本入口与 DLL 生命周期管理
 │   ├── hooks/                      # 9 个四路零碰撞安全 Hook（主循环 / 热键 / 人类操作监听 / 切图复位 / HUD / Hook E 联机同步执行）
 │   ├── bridge/                     # Ares 3.0 互操作、SmartFireControl.ini 配置持久化（config.*）、自动轮转日志与 Route B3 联机同步传输层（mp_b3_transport.*）
@@ -68,8 +81,8 @@ mo-smart-firecontrol/
 │       ├── target_scoring.*        #   Step 3 Direct（零调用 3D/高地射程、Top-1/Top-3 回退与 Top-5 AOE）
 │       ├── special_channels.*      #   Step 3 Special（零调用 Channel C / M / T 打分与 PendingControlMask）
 │       └── fire_control_solver.*   #   主控入口、QPC 统计、预算制 Step 4 LOS 复核与发令派发
-├── sim/                            # 独立离线火控仿真器（sfc_sim.exe）：MO 3.3.6 rulesmo.ini 加载、单元测试、30 FPS 竞技场与 F9 快照回放
-├── tools/                          # 四路 Hook 冲突校验脚本 + WAE 地图编辑器（含 MapEditorMCP）+ 测试图（test.map / test2_mp.map）
+├── sim/                            # sfc_sim.exe 真实规则、竞技场、F9 回放与增援波次推演
+├── tools/                          # Hook 校验、无头运行器、离线批跑、结果复核和 Game Map/ 下的测试图
 └── scripts/                        # 一键编译双版本（build_x86.bat）、离线仿真入口（run_sim.bat）与本地部署/回滚/拉日志脚本（deploy_local_test.ps1）
 ```
 
@@ -98,6 +111,8 @@ mo-smart-firecontrol/
   ```powershell
   .\build\x86-release\sfc_sim.exe --tests-only --strict  # 要求默认真实规则存在，含快照回环
   python tools\check_sim_regressions.py                 # 无需游戏资源的 CLI 正反例
+  python -B tools/check_bench_sandbox.py               # 临时目录中的沙盒保护测试，无需游戏
+  python -B tools/check_build_compat.py                # 在 MSVC x86 开发环境中检查 LAN 指纹范围
   cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 70 局对称竞技场
   ```
 - **本地单机 / 局域网部署与一键清理**：

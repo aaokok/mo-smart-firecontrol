@@ -1,4 +1,5 @@
 #include "sim_real_arena.h"
+#include "wave_physics.h"
 
 #include "control/fire_control_state.h"
 #include "solver/damage_matrix_cache.h"
@@ -7,10 +8,14 @@
 #include "solver/target_scoring.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <new>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -20,12 +25,25 @@
 namespace sfc::sim {
 namespace {
 
-constexpr int kRealMaxUnits = 256;
+constexpr int kRealMaxUnits = solver_cfg::kMaxAllies + solver_cfg::kMaxEnemies;
 constexpr int kRealMaxBullets = 1536;
 constexpr int kRealMaxFrames = 4500; // 150 seconds at 30 FPS
 constexpr int kRealSolveInterval = 4;
 
 struct RealSimUnit {
+    uint32_t           SourceId = 0; // external ID, distinct from the solver's dense index
+    int                Squad = -1;
+    int                AimDelay = 0;
+    uint32_t           Launches = 0;
+    uint32_t           DelayDraws = 0;
+    int                Charge = 0;
+    int                Attacker = -1;
+    bool               Moving = false;
+    int                TurnSign = 0;
+    double             LastDX = 0, LastDY = 0;
+    bool               Approaching = true;
+    int                WayX = -1;
+    int                WayY = -1;
     uint32_t           UniqueId = 0;
     const RealUnitDef* Def = nullptr;
     int                Team = 0; // 0 = Blue, 1 = Red
@@ -58,6 +76,9 @@ struct RealSimUnit {
 };
 
 struct RealSimBullet {
+    wave::Flight         Path{};
+    int                  Created = -1;
+    uint32_t             SplitKey = 0;
     int                  Team = 0;
     int                  ShooterIdx = -1;
     int                  TargetIdx = -1;
@@ -74,7 +95,45 @@ struct RealCliffWall {
     double YMax = 0.0;
 };
 
+struct SquadOrder {
+    int Side = 0;
+    int Id = 0;
+    int Start = 0;
+    int Target = -1;
+};
+
 struct RealArenaWorld {
+    bool             Scripted = false;
+    bool             FlightModel = false;
+    bool             Routing = false;
+    bool             RestartReload = false;
+    bool             Split = false;
+    bool             CountryArmor = false;
+    bool             Cadence = false;
+    bool             Staged = false;
+    bool             Chain = false;
+    bool             Retaliate = false;
+    bool             TraceDamage = false;
+    int              Frame = 0;
+    double           Radiation = 0;
+    double           RadExcess = 0;
+    uint32_t         Seed = 0;
+    struct {
+        int Launched = 0;
+        int Resolved = 0;
+        int PrimaryHit = 0;
+        int Lost = 0;
+        int Harmful = 0;
+        int Detours = 0;
+        int Waits = 0;
+        double Effective = 0.0;
+        double Excess = 0.0;
+        double Applied = 0.0;
+        double Delayed = 0.0;
+    } Stats{};
+    bool             Overflow = false;
+    SquadOrder       Squads[kRealMaxUnits]{};
+    int              SquadCount = 0;
     RulesMoDb*       Db = nullptr;
     RealSimUnit      Units[kRealMaxUnits]{};
     int              UnitCount = 0;
@@ -251,7 +310,8 @@ void ApplyRealDamage(
     int victimIdx,
     uint32_t whId,
     double rawDmg,
-    const RealWeaponDef* debuffSource = nullptr) noexcept {
+    const RealWeaponDef* debuffSource = nullptr,
+    int shooterIdx = -1) noexcept {
     RealSimUnit& v = w.Units[victimIdx];
     if (!v.Alive) return;
 
@@ -267,8 +327,24 @@ void ApplyRealDamage(
     if (rawDmg <= 0.0) return;
 
     const double arm = (v.ArmorMult > 0.05) ? v.ArmorMult : 0.05;
-    const double effDmg = (rawDmg * static_cast<double>(cv.Verses)) / arm;
+    double effDmg = (rawDmg * static_cast<double>(cv.Verses)) / arm;
+    if (w.CountryArmor && v.Def->WaveArmor != 1.0) {
+        // The engine truncates the armored hit before applying Verses.
+        // Keep the solver snapshot unchanged, as in the live adapter.
+        effDmg = std::floor(rawDmg / (arm * v.Def->WaveArmor)) * static_cast<double>(cv.Verses);
+    }
     if (effDmg <= 0.0) return;
+    if (w.FlightModel) {
+        effDmg = std::clamp(std::floor(effDmg), static_cast<double>(w.Db->MinDamage()),
+                            static_cast<double>(w.Db->MaxDamage()));
+    }
+    w.Stats.Effective += effDmg;
+    w.Stats.Excess += std::max(0.0, effDmg - v.Hp);
+    w.Stats.Applied += std::min(v.Hp, effDmg);
+    if (!debuffSource) {
+        w.Radiation += std::min(v.Hp, effDmg);
+        w.RadExcess += std::max(0.0, effDmg - v.Hp);
+    }
 
     if (attackerTeam == w.ControlledTeam) {
         if (v.Team == w.ControlledTeam) {
@@ -282,6 +358,9 @@ void ApplyRealDamage(
     }
 
     v.Hp -= effDmg;
+    if (w.Retaliate && v.Team != attackerTeam && shooterIdx >= 0 && effDmg > 0) {
+        v.Attacker = shooterIdx;
+    }
     if (v.Hp <= 0.0) {
         KillRealUnit(w, victimIdx);
     }
@@ -293,18 +372,28 @@ void DetonateRealPayload(
     int shooterIdx,
     int centerIdx,
     const RealWeaponDef& wp,
-    double shotDmg) noexcept {
-    const double cx = w.Units[centerIdx].X;
-    const double cy = w.Units[centerIdx].Y;
-    const bool centerAir = w.Units[centerIdx].Def->IsInAir;
+    double shotDmg,
+    const wave::Flight* impact = nullptr) noexcept {
+    // Free fragments can aim at empty ground. There is no implicit victim.
+    const auto* target = centerIdx >= 0 ? &w.Units[centerIdx] : nullptr;
+    if (!target && !impact) return;
+    const double hp = target ? target->Hp : 0;
+    const double applied = w.Stats.Applied, excess = w.Stats.Excess;
+    const double rad = w.Radiation, radExcess = w.RadExcess;
+    const double cx = impact ? impact->AimX : target->X;
+    const double cy = impact ? impact->AimY : target->Y;
+    const bool direct = target && target->Alive && (!impact ||
+        Dist2D(cx, cy, target->X, target->Y) <= wave::BodyRadius(*target->Def));
+    if (impact && direct) ++w.Stats.PrimaryHit;
+    const bool centerAir = target && target->Def->IsInAir;
     const double dmg = std::max(0.0, shotDmg);
 
     // Direct hit: honor Warhead AffectsAllies / AffectsEnemies and shooter DamageSelf
-    if (w.Units[centerIdx].Alive) {
+    if (direct) {
         const bool isAlly = (w.Units[centerIdx].Team == attackerTeam);
         const bool skipSelf = (centerIdx == shooterIdx && !w.Units[centerIdx].Def->DamageSelf);
         if ((!isAlly && wp.AffectsEnemies) || (isAlly && wp.AffectsAllies && !skipSelf)) {
-            ApplyRealDamage(w, attackerTeam, centerIdx, wp.WarheadId, dmg, &wp);
+            ApplyRealDamage(w, attackerTeam, centerIdx, wp.WarheadId, dmg, &wp, shooterIdx);
         }
     }
 
@@ -321,7 +410,7 @@ void DetonateRealPayload(
             if (w.Units[i].Def->IsInAir != centerAir) continue;
             const bool isAlly = (w.Units[i].Team == attackerTeam);
             const bool skipSelf = (i == shooterIdx && !w.Units[i].Def->DamageSelf);
-            if (i == centerIdx) {
+            if (i == centerIdx && direct) {
                 // Still apply radiation to center ground target
                 if (wp.RadLevel > 0 && radWhId > 0u && !centerAir && !skipSelf) {
                     const double radDmg = static_cast<double>(wp.RadLevel) * radFactor * 3.0;
@@ -331,26 +420,165 @@ void DetonateRealPayload(
             }
             const double d = Dist2D(cx, cy, w.Units[i].X, w.Units[i].Y);
             if (d > static_cast<double>(splashR)) continue;
-            const double falloff = std::max(0.05, 1.0 - falloffSpan * (d * invR));
+            const double falloff = w.FlightModel ?
+                wave::DamageAt(d, wp.SplashRadiusLeptons, wp.PercentAtMax) :
+                std::max(0.05, 1.0 - falloffSpan * (d * invR));
 
             if (wp.SplashRadiusLeptons >= 32 && d <= static_cast<double>(wp.SplashRadiusLeptons)) {
                 if ((!isAlly && wp.AffectsEnemies) || (isAlly && wp.AffectsAllies && !skipSelf)) {
-                    ApplyRealDamage(w, attackerTeam, i, wp.WarheadId, dmg * falloff, &wp);
+                    ApplyRealDamage(w, attackerTeam, i, wp.WarheadId, dmg * falloff, &wp, shooterIdx);
                 }
             }
             if (wp.RadLevel > 0 && radWhId > 0u && !w.Units[i].Def->IsInAir && !skipSelf) {
-                const double radDmg = static_cast<double>(wp.RadLevel) * radFactor * 3.0 * falloff;
+                const double radScale = w.FlightModel ? wave::DamageAt(d, 512, wp.PercentAtMax) : falloff;
+                const double radDmg = static_cast<double>(wp.RadLevel) * radFactor * 3.0 * radScale;
                 ApplyRealDamage(w, attackerTeam, i, radWhId, radDmg, nullptr);
             }
         }
     }
+    if (w.TraceDamage) {
+        std::printf("Payload %d,%u,%u,%s,%.8f,%.8f,%.8f,%.8f,%.8f\n",
+            w.Frame, w.Units[shooterIdx].SourceId, target ? target->SourceId : 0, wp.WarheadName.c_str(),
+            target ? hp - target->Hp : 0.0, w.Stats.Applied - applied, w.Stats.Excess - excess,
+            w.Radiation - rad, w.RadExcess - radExcess);
+    }
+}
+
+// Split at the carrier's limited travel range. Use the aim area, not the
+// release point, for AroundTarget. Select distinct targets without replacement.
+void ReleaseFragments(RealArenaWorld& w, const RealSimBullet& carrier) noexcept {
+    const auto& wp = *carrier.Wpn;
+    const auto& child = *wp.Fragment;
+    const auto& goal = w.Units[carrier.TargetIdx];
+    const auto& path = carrier.Path;
+    const double cx = goal.Alive ? goal.X : path.AimX;
+    const double cy = goal.Alive ? goal.Y : path.AimY;
+    const double d = Dist2D(path.X, path.Y, cx, cy);
+    const double t = std::min(1.0, wp.SplitRange / std::max(d, 1.0));
+    const double x = path.X + (cx - path.X) * t, y = path.Y + (cy - path.Y) * t;
+    int choices[kRealMaxUnits], n = 0;
+    for (int j = 0; j < w.UnitCount; ++j) {
+        const auto& e = w.Units[j];
+        if (!e.Alive || e.Team == carrier.Team || (e.Def->IsInAir ? !child.CanAA : !child.CanAG)
+            || std::abs(cx - e.X) > wp.SplitRadius || std::abs(cy - e.Y) > wp.SplitRadius) continue;
+        const auto cv = QueryVersesFull(child.WarheadId, e.Def->ArmorIdx);
+        if (cv.Valid && cv.Verses > 0.0f) choices[n++] = j;
+    }
+    uint32_t key = carrier.SplitKey;
+    int slot = 0;
+    for (int i = 0; i < wp.Cluster; ++i) {
+        while (slot < kRealMaxBullets && w.Bullets[slot].Active) ++slot;
+        if (slot == kRealMaxBullets) { w.Overflow = true; return; }
+        auto& b = w.Bullets[slot++];
+        b = {};
+        b.Active = true;
+        b.Created = w.Frame; // Never advance on the release frame, regardless of slot order.
+        b.Team = carrier.Team;
+        b.ShooterIdx = carrier.ShooterIdx;
+        b.Wpn = &child;
+        b.ShotDamage = child.Damage;
+        double tx = cx, ty = cy;
+        if (n) {
+            const int selected = static_cast<int>(wave::Draw(key) * n);
+            b.TargetIdx = choices[selected];
+            choices[selected] = choices[--n];
+            tx = w.Units[b.TargetIdx].X;
+            ty = w.Units[b.TargetIdx].Y;
+        } else {
+            tx += (2 * wave::Draw(key) - 1) * wp.SplitRadius;
+            ty += (2 * wave::Draw(key) - 1) * wp.SplitRadius;
+        }
+        b.Path.Launch(child, x, y, tx, ty, w.Db->Gravity(), w.Ctx.RangeParams.BallisticScatterLeptons,
+                      key ^ (i * 2654435761u), b.TargetIdx >= 0 && child.Guided);
+        ++w.Stats.Launched;
+    }
+}
+
+void FireShrapnel(RealArenaWorld& w, int shooterIdx, int targetIdx, const RealWeaponDef& child) noexcept {
+    const auto& center = w.Units[targetIdx];
+    const int team = w.Units[shooterIdx].Team;
+    double best = child.RangeLeptons;
+    int next = -1;
+    for (int i = 0; i < w.UnitCount; ++i) {
+        const auto& e = w.Units[i];
+        if (!e.Alive || i == targetIdx || e.Team == team || (e.Def->IsInAir ? !child.CanAA : !child.CanAG)) continue;
+        const double d = Dist2D(center.X, center.Y, e.X, e.Y);
+        if (d > best || d < child.MinRangeLeptons) continue;
+        const auto cv = QueryVersesFull(child.WarheadId, e.Def->ArmorIdx);
+        if (!cv.Valid || cv.Verses <= 0.0001f) continue;
+        best = d;
+        next = i;
+    }
+    if (next >= 0) DetonateRealPayload(w, team, shooterIdx, next, child, child.Damage);
+}
+
+void AdvanceCharge(RealSimUnit& u) noexcept {
+    const auto& d = *u.Def;
+    if (d.GroundCycle.empty()) return;
+    // Approximate sustained engagement by time spent rearming after a shot.
+    if (u.Rearm > 0 && u.EmpFrames <= 0 && u.DisableWeaponFrames <= 0) {
+        u.Charge = static_cast<int>((static_cast<int64_t>(u.Charge) + d.RateUp) % d.GroundCycle.back().End);
+    } else {
+        u.Charge = std::max(0, u.Charge - d.RateDown);
+    }
+}
+
+const RealWeaponDef& ActiveWeapon(const RealArenaWorld& w, const RealSimUnit& u,
+                                  const RealSimUnit& target, int slot) noexcept {
+    if (w.Staged && slot == 0 && !target.Def->IsInAir) {
+        for (const auto& stage : u.Def->GroundCycle) {
+            if (u.Charge < stage.End) return stage.Weapon;
+        }
+    }
+    return u.Def->Weapons[slot];
+}
+
+// One opportunity to answer a nearby attacker before the next squad order.
+// Never interrupt a burst or a target already in weapon range.
+void AnswerAttack(RealArenaWorld& w, RealSimUnit& u) noexcept {
+    const int idx = u.Attacker;
+    u.Attacker = -1;
+    if (idx < 0 || !u.Alive || u.EmpFrames > 0 || u.DisableWeaponFrames > 0 ||
+        u.WayX >= 0 || u.BurstIndex || u.MasterUnitIdx >= 0 || u.TargetIdx == idx) return;
+    const auto& enemy = w.Units[idx];
+    if (!enemy.Alive || u.Team == enemy.Team) return;
+    const int wi = PickRealWeaponIndex(u, enemy);
+    if (wi < 0) return;
+    const auto& wp = ActiveWeapon(w, u, enemy, wi);
+    if (wp.IsMindControl || wp.IsTemporal || (enemy.Def->IsInAir ? !wp.CanAA : !wp.PassiveGround)) return;
+    const auto cv = QueryVersesFull(wp.WarheadId, enemy.Def->ArmorIdx);
+    if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) return;
+    const double d = Dist2D(u.X, u.Y, enemy.X, enemy.Y);
+    if (d > std::max(u.Def->SightLeptons, wp.RangeLeptons) || d < wp.MinRangeLeptons) return;
+    if (u.TargetIdx >= 0) {
+        const auto& old = w.Units[u.TargetIdx];
+        if (old.Alive && old.Team != u.Team) {
+            const int slot = PickRealWeaponIndex(u, old);
+            const double prev = Dist2D(u.X, u.Y, old.X, old.Y);
+            if (prev <= d || (slot >= 0 && prev <= ActiveWeapon(w, u, old, slot).RangeLeptons)) return;
+        }
+    }
+    u.TargetIdx = idx;
+    u.TargetWpnIdx = static_cast<int8_t>(wi);
+}
+
+int ShotDelay(const RealArenaWorld& w, RealSimUnit& u, const RealWeaponDef& wp, int burstSlot) noexcept {
+    if (burstSlot >= 0 && (!w.Cadence || wp.ExplicitDelay[burstSlot])) {
+        return std::max(1, wp.BurstDelays[burstSlot]);
+    }
+    if (!w.Cadence) return wp.ROF;
+    // A separate stream per shooter keeps timing independent of flight scatter and squad orders.
+    uint32_t key = w.Seed ^ (u.SourceId * 2654435761u) ^ (++u.DelayDraws * 2246822519u) ^ 0x93a87b1du;
+    const int jitter = static_cast<int>(3 * wave::Draw(key));
+    if (burstSlot >= 0) return 3 + jitter;
+    return wp.ROF + jitter + (u.Def->InfantryType ? 2 : 0);
 }
 
 void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpnIdx) noexcept {
     RealSimUnit& s = w.Units[shooterIdx];
     RealSimUnit& t = w.Units[targetIdx];
     const RealUnitDef& sd = *s.Def;
-    const RealWeaponDef& wp = sd.Weapons[wpnIdx];
+    const RealWeaponDef& wp = ActiveWeapon(w, s, t, wpnIdx);
 
     if (s.BurstWpnIdx != wpnIdx) {
         s.BurstIndex = 0;
@@ -361,7 +589,7 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
         const bool isFreeNoAmmoFallback = (sd.NoAmmoWeapon >= 0 && wpnIdx == sd.NoAmmoWeapon);
         if (!isFreeNoAmmoFallback && sd.MaxAmmo > 0 && s.Ammo > 0) {
             --s.Ammo;
-            if (s.ReloadTimer <= 0 && sd.ReloadFrames > 0) {
+            if ((w.RestartReload || s.ReloadTimer <= 0) && sd.ReloadFrames > 0) {
                 s.ReloadTimer = sd.ReloadFrames;
             }
         }
@@ -420,33 +648,48 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
     const bool moreInBurst = (wp.Burst > 1) && (shotNum + 1 < wp.Burst);
     if (moreInBurst) {
         const int dIdx = (shotNum < 4) ? shotNum : 3;
-        s.Rearm = std::max(1, wp.BurstDelays[dIdx]);
+        s.Rearm = ShotDelay(w, s, wp, dIdx);
         ++s.BurstIndex;
+        if (w.Scripted) consumeAmmo();
     } else {
         s.BurstIndex = 0;
-        s.Rearm = std::max(1, wp.ROF);
+        s.Rearm = ShotDelay(w, s, wp, -1);
         consumeAmmo();
     }
 
     const double shotDmg = std::max(0.0, wp.Damage * s.FirepowerMult);
-    if (wp.ProjectileSpeed <= 0) {
+    const int speed = w.FlightModel ? wp.FlightSpeed : wp.ProjectileSpeed;
+    if (speed <= 0) {
         DetonateRealPayload(w, s.Team, shooterIdx, targetIdx, wp, shotDmg);
+        if (w.Chain && wp.Shrapnel) FireShrapnel(w, shooterIdx, targetIdx, *wp.Shrapnel);
     } else {
         const double dist = Dist2D(s.X, s.Y, t.X, t.Y);
-        const int flight = std::max(1, static_cast<int>(std::ceil(dist / static_cast<double>(wp.ProjectileSpeed))));
+        const int flight = std::max(1, static_cast<int>(std::ceil(dist / speed)));
         for (int bi = 0; bi < kRealMaxBullets; ++bi) {
             if (!w.Bullets[bi].Active) {
                 RealSimBullet& b = w.Bullets[bi];
+                b.Created = w.Frame;
                 b.Team = s.Team;
                 b.ShooterIdx = shooterIdx;
                 b.TargetIdx = targetIdx;
                 b.Wpn = &wp;
                 b.ShotDamage = shotDmg;
                 b.FramesLeft = flight;
+                ++w.Stats.Launched;
+                if (w.FlightModel) {
+                    const uint32_t key = w.Seed ^ (s.SourceId * 2654435761u) ^ (++s.Launches * 2246822519u);
+                    if (w.Split && wp.Fragment) {
+                        b.SplitKey = key;
+                        b.FramesLeft = std::max(1, static_cast<int>(std::ceil(std::min<double>(dist, wp.SplitRange) / speed)));
+                    }
+                    b.Path.Launch(wp, s.X, s.Y, t.X, t.Y, w.Db->Gravity(),
+                                  w.Ctx.RangeParams.BallisticScatterLeptons, key);
+                }
                 b.Active = true;
-                break;
+                return;
             }
         }
+        w.Overflow = true;
     }
 }
 
@@ -509,6 +752,221 @@ void RunRealVanillaAI(RealArenaWorld& w, int team) noexcept {
     }
 }
 
+// Attack Any selects a common objective. Most members keep that order even if
+// they have to approach from beyond weapon range. A live solver override persists
+// until the assigned target dies or changes owner.
+void RunSquadOrders(RealArenaWorld& w, int frame) noexcept {
+    for (int si = 0; si < w.SquadCount; ++si) {
+        auto& squad = w.Squads[si];
+        if (frame < squad.Start) continue;
+        if (squad.Target >= 0 && w.Units[squad.Target].Alive &&
+            w.Units[squad.Target].Team != squad.Side) continue;
+        double x = 0, y = 0;
+        int n = 0;
+        const RealSimUnit* leader = nullptr;
+        for (int i = 0; i < w.UnitCount; ++i) {
+            const auto& u = w.Units[i];
+            if (!u.Alive || u.Team != squad.Side || u.Squad != si) continue;
+            // TeamClass::FetchALeader prefers the highest LeadershipRating.
+            // In a tie, retain the ground-capable representative for Attack Any.
+            const int rating = w.Routing ? u.Def->LeadershipRating : 0;
+            const int current = w.Routing && leader ? leader->Def->LeadershipRating : 0;
+            if (!leader || rating > current || (rating == current &&
+                !leader->Def->Weapons[0].PassiveGround && u.Def->Weapons[0].PassiveGround)) leader = &u;
+            x += u.X;
+            y += u.Y;
+            ++n;
+        }
+        squad.Target = -1;
+        if (!leader) continue;
+        x = w.Routing ? leader->X : x / n;
+        y = w.Routing ? leader->Y : y / n;
+        double best = 1e18;
+        for (int j = 0; j < w.UnitCount; ++j) {
+            const auto& e = w.Units[j];
+            if (!e.Alive || e.Team == squad.Side) continue;
+            const int wi = PickRealWeaponIndex(*leader, e);
+            if (wi < 0) continue;
+            const auto& wp = leader->Def->Weapons[wi];
+            if (e.Def->IsInAir ? !wp.CanAA : !wp.PassiveGround) continue;
+            const auto cv = QueryVersesFull(wp.WarheadId, e.Def->ArmorIdx);
+            if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) continue;
+            // The map's team Attack Any objective overwhelmingly selects ground
+            // objects. Still permit air targets when no valid ground objective remains.
+            const double d = Dist2D(x, y, e.X, e.Y) + (e.Def->IsInAir ? 200000.0 : 0.0);
+            if (d < best) {
+                best = d;
+                squad.Target = j;
+            }
+        }
+    }
+    for (int i = 0; i < w.UnitCount; ++i) {
+        auto& u = w.Units[i];
+        if (!u.Alive || u.EmpFrames > 0) continue;
+        if (u.TargetIdx >= 0 && w.Units[u.TargetIdx].Alive &&
+            w.Units[u.TargetIdx].Team != u.Team) continue;
+        u.TargetIdx = -1;
+        u.BurstIndex = 0;
+        const auto& squad = w.Squads[u.Squad];
+        if (squad.Side != u.Team || squad.Target < 0 || u.WayX >= 0) continue;
+        const int wi = PickRealWeaponIndex(u, w.Units[squad.Target]);
+        if (wi < 0) continue;
+        if (!w.Units[squad.Target].Def->IsInAir && !u.Def->Weapons[wi].PassiveGround &&
+            !u.Def->Weapons[wi].CanAA) continue;
+        u.TargetIdx = squad.Target;
+        u.TargetWpnIdx = static_cast<int8_t>(wi);
+        u.AimDelay = 4 + static_cast<int>(w.NextRand() % 12);
+    }
+}
+
+double ApproachSpeed(const RealSimUnit& u) noexcept {
+    // JumpjetSpeed is already in leptons/frame. Ground rates include formation
+    // congestion and turning, estimated over the first unengaged movement samples.
+    const auto& d = *u.Def;
+    if (d.IsInAir) return d.JumpjetSpeed;
+    return d.SpeedLeptonsPerFrame * (d.IsInfantry ? 0.65 : 0.85);
+}
+
+// Short-horizon navigation for a crowded open field. Rebuild from a common
+// snapshot each frame. Check a disc swept over the next solve interval before
+// taking a step. Obstacles behind the mover must never prevent separation.
+struct GroundTraffic {
+    static constexpr int Dim = 64;
+    static constexpr int Cell = 512;
+    int Head[Dim * Dim];
+    int Next[kRealMaxUnits];
+    double X[kRealMaxUnits], Y[kRealMaxUnits], Radius[kRealMaxUnits];
+
+    static int Bucket(int x, int y) noexcept {
+        return (y & (Dim - 1)) * Dim + (x & (Dim - 1));
+    }
+
+    void Build(const RealArenaWorld& w) noexcept {
+        std::fill_n(Head, Dim * Dim, -1);
+        for (int i = 0; i < w.UnitCount; ++i) {
+            const auto& u = w.Units[i];
+            if (!u.Alive || u.Def->IsInAir) continue;
+            X[i] = u.X;
+            Y[i] = u.Y;
+            Radius[i] = wave::BodyRadius(*u.Def);
+            const int b = Bucket(static_cast<int>(X[i] / Cell), static_cast<int>(Y[i] / Cell));
+            Next[i] = Head[b];
+            Head[b] = i;
+        }
+    }
+
+    void Step(RealArenaWorld& w, int i, double nx, double ny, double step) const noexcept {
+        auto& u = w.Units[i];
+        const double look = std::min(256.0, step * kRealSolveInterval);
+        const int bx = static_cast<int>(X[i] / Cell), by = static_cast<int>(Y[i] / Cell);
+        // Candidate headings are straight, +/-45 degrees, +/-90 degrees. Prefer
+        // the previous detour side on ties to reduce left/right oscillation.
+        constexpr double diag = 0.7071067811865476;
+        constexpr double along[] = {1, diag, diag, 0, 0};
+        constexpr double across[] = {0, diag, -diag, 1, -1};
+        const int sign = u.TurnSign ? u.TurnSign : ((u.SourceId & 1) ? 1 : -1);
+        double best = -1.0;
+        double dx = 0, dy = 0;
+        int choice = -1;
+        for (int c = 0; c < 5; ++c) {
+            const double vx = nx * along[c] - ny * across[c] * sign;
+            const double vy = ny * along[c] + nx * across[c] * sign;
+            double free = look;
+            for (int yy = by - 1; yy <= by + 1 && free > 0; ++yy) {
+                for (int xx = bx - 1; xx <= bx + 1 && free > 0; ++xx) {
+                    for (int j = Head[Bucket(xx, yy)]; j >= 0; j = Next[j]) {
+                        if (i == j) continue;
+                        // Allow a column to advance behind its moving leader.
+                        // Never extrapolate farther than our own lookahead.
+                        const auto& other = w.Units[j];
+                        const double advance = std::clamp((other.LastDX * vx + other.LastDY * vy)
+                                                          * kRealSolveInterval, 0.0, look);
+                        const double ax = X[j] - X[i] + vx * advance;
+                        const double ay = Y[j] - Y[i] + vy * advance;
+                        const double projected = ax * vx + ay * vy;
+                        if (projected <= 0) continue;
+                        // Mobile groups can yield to each other. Reserve one body
+                        // around a mobile centre; use full clearance against fixed
+                        // objects. SeparateGroundUnits shares the residual overlap.
+                        const bool fixed = other.EmpFrames > 0 || other.Def->SpeedLeptonsPerFrame <= 0;
+                        const double gap = fixed ? Radius[i] + Radius[j] : std::max(Radius[i], Radius[j]);
+                        if (projected >= free + gap) continue;
+                        const double side = ax * vy - ay * vx;
+                        if (side * side >= gap * gap) continue;
+                        free = std::min(free, projected - std::sqrt(gap * gap - side * side));
+                        if (free <= 0) break;
+                    }
+                }
+            }
+            if (free <= 0) continue;
+            const double score = free * (1 + along[c]);
+            if (score > best) {
+                const double move = std::min(free, step);
+                best = score;
+                dx = vx * move;
+                dy = vy * move;
+                choice = c;
+            }
+            if (c == 0 && free == look) break;
+        }
+        if (choice < 0) {
+            ++w.Stats.Waits;
+            u.Moving = false;
+            return;
+        }
+        if (choice > 0) {
+            ++w.Stats.Detours;
+            u.TurnSign = across[choice] > 0 ? sign : -sign;
+        }
+        u.X += dx;
+        u.Y += dy;
+    }
+};
+
+// Approximate one vehicle or three infantry per cell. Resolve only local
+// overlaps, independently of faction and policy. This is not terrain pathfinding.
+void SeparateGroundUnits(RealArenaWorld& w) noexcept {
+    constexpr int dim = 64;
+    int head[dim * dim];
+    int next[kRealMaxUnits];
+    std::fill_n(head, dim * dim, -1);
+    for (int i = 0; i < w.UnitCount; ++i) {
+        auto& u = w.Units[i];
+        if (!u.Alive || u.Def->IsInAir) continue;
+        const int x = static_cast<int>(u.X / 256.0);
+        const int y = static_cast<int>(u.Y / 256.0);
+        const auto bucket = [](int bx, int by) {
+            return (by & (dim - 1)) * dim + (bx & (dim - 1));
+        };
+        const double radius = u.Def->IsInfantry ? 74.0 : 128.0;
+        for (int by = y - 1; by <= y + 1; ++by) {
+            for (int bx = x - 1; bx <= x + 1; ++bx) {
+                for (int j = head[bucket(bx, by)]; j >= 0; j = next[j]) {
+                    auto& v = w.Units[j];
+                    const double gap = radius + (v.Def->IsInfantry ? 74.0 : 128.0);
+                    double dx = u.X - v.X, dy = u.Y - v.Y;
+                    if (dx * dx + dy * dy >= gap * gap) continue;
+                    if (dx == 0 && dy == 0) dx = 1;
+                    const double dist = std::sqrt(dx * dx + dy * dy);
+                    const double shift = (gap - dist) * 0.5 / dist;
+                    const bool lockU = w.Routing && (u.EmpFrames > 0 || u.Def->SpeedLeptonsPerFrame <= 0);
+                    const bool lockV = w.Routing && (v.EmpFrames > 0 || v.Def->SpeedLeptonsPerFrame <= 0);
+                    if (!lockU) {
+                        u.X += dx * shift * (lockV ? 2 : 1);
+                        u.Y += dy * shift * (lockV ? 2 : 1);
+                    }
+                    if (!lockV) {
+                        v.X -= dx * shift * (lockU ? 2 : 1);
+                        v.Y -= dy * shift * (lockU ? 2 : 1);
+                    }
+                }
+            }
+        }
+        next[i] = head[bucket(x, y)];
+        head[bucket(x, y)] = i;
+    }
+}
+
 struct RealArenaEngineOps {
     RealArenaWorld* W = nullptr;
     const int* EnemyToUnit = nullptr;
@@ -534,7 +992,7 @@ struct RealArenaEngineOps {
         const RealSimUnit& eu = W->Units[FindUnitFromEnemy(e)];
         if (nativeSlot < 0 || nativeSlot >= su.Def->WeaponCount) return FireError::ILLEGAL;
         if (su.EmpFrames > 0 || su.DisableWeaponFrames > 0) return FireError::CANT;
-        const RealWeaponDef& wp = su.Def->Weapons[nativeSlot];
+        const RealWeaponDef& wp = ActiveWeapon(*W, su, eu, nativeSlot);
         if (eu.Def->IsInAir ? !wp.CanAA : !wp.CanAG) return FireError::ILLEGAL;
         const bool isNoAmmoFallback = (su.Def->NoAmmoWeapon >= 0 && nativeSlot == su.Def->NoAmmoWeapon);
         if (!isNoAmmoFallback && su.Def->MaxAmmo > 0 && su.Ammo <= 0) return FireError::AMMO;
@@ -561,7 +1019,7 @@ struct RealArenaEngineOps {
         const RealSimUnit& su = W->Units[FindUnitFromFriend(f)];
         const RealSimUnit& eu = W->Units[FindUnitFromEnemy(e)];
         if (nativeSlot < 0 || nativeSlot >= su.Def->WeaponCount) return false;
-        const RealWeaponDef& wp = su.Def->Weapons[nativeSlot];
+        const RealWeaponDef& wp = ActiveWeapon(*W, su, eu, nativeSlot);
         const double d = Dist2D(su.X, su.Y, eu.X, eu.Y);
         const int elevDiff = (!su.Def->IsInAir && !eu.Def->IsInAir && su.CellLevel > eu.CellLevel)
             ? (su.CellLevel - eu.CellLevel) : 0;
@@ -637,6 +1095,7 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
         if (!u.Alive) continue;
         const RealUnitDef& d = *u.Def;
         if (u.Team == team) {
+            if (ctx.AllyCount >= solver_cfg::kMaxAllies) { w.Overflow = true; return; }
             const int aIdx = ctx.AllyCount++;
             AllySnap& al = ctx.Allies[aIdx];
             al = AllySnap{};
@@ -650,6 +1109,7 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
             al.IsArmedPlayerUnit = (d.StaticThreatDps > 0.0);
             ctx.AllyGrid.Insert(static_cast<int16_t>(aIdx), al.Coord.X, al.Coord.Y);
         } else {
+            if (ctx.EnemyCount >= solver_cfg::kMaxEnemies) { w.Overflow = true; return; }
             const int eIdx = ctx.EnemyCount++;
             unitToEnemyIdx[i] = eIdx;
             enemyToUnitIdx[eIdx] = i;
@@ -697,6 +1157,8 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
     for (int bi = 0; bi < kRealMaxBullets; ++bi) {
         const RealSimBullet& b = w.Bullets[bi];
         if (!b.Active || !b.Wpn || b.TargetIdx < 0 || b.TargetIdx >= w.UnitCount) continue;
+        // The carrier is not a guaranteed burst of damage against its original target.
+        if (w.Split && b.Wpn->Fragment) continue;
         const int eIdx = unitToEnemyIdx[b.TargetIdx];
         if (eIdx < 0) continue;
         const CachedVerses cv = QueryVersesFull(b.Wpn->WarheadId, ctx.Enemies[eIdx].ArmorIdx);
@@ -708,6 +1170,13 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
                     b.Wpn->SplashRadiusLeptons, b.Wpn->PercentAtMax,
                     tgtE.BuildingRangeBonusLeptons, tgtE.IsBuilding,
                     b.Wpn->FlakScatter, ctx.RangeParams.BallisticScatterLeptons);
+            }
+            if (w.FlightModel) {
+                // Same moving-target discount as battlefield_snapshot.cpp. Never
+                // expose the sampled landing point or future movement to the solver.
+                if (!b.Wpn->Guided && (b.Wpn->IsArcing || b.Wpn->IsInaccurate) &&
+                    w.Units[b.TargetIdx].Moving) inc *= b.Wpn->IsInaccurate ? 0.50 : 0.35;
+                inc = std::min(inc, w.Db->MaxDamage() * ctx.Enemies[eIdx].EffectiveArmorMult);
             }
             ctx.Enemies[eIdx].IncomingRawDmg += inc;
         }
@@ -793,6 +1262,11 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
                 pushWeaponSlot(wi);
             }
         }
+        if (w.Scripted && f.WeaponCount) {
+            double rof = f.Weapons[0].EffROF;
+            for (int j = 1; j < f.WeaponCount; ++j) rof = std::min(rof, f.Weapons[j].EffROF);
+            f.IsReadySoon = u.Rearm <= std::clamp(static_cast<int>(rof * 0.25), 15, 24);
+        }
         ctx.ResolveLosBlockedForShooter(f.UniqueId, f.Coord, frame, f.LosBlockedEnemyIdx);
         if (f.CurEnemyIdx >= 0 && f.IsEnemyLosMemoBlocked(f.CurEnemyIdx)) {
             f.CurTargetLosBlocked = true;
@@ -805,7 +1279,8 @@ void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept 
     // Step 3 & Step 4: Production scoring & budgeted dispatch
     RealArenaEngineOps ops{ &w, enemyToUnitIdx };
     SolveCycleTelemetry tel{};
-    RunSolveAndDispatch(ctx, frame, 64, ops, tel);
+    // Match the single-player OrderDispatcher limit for captured battles.
+    RunSolveAndDispatch(ctx, frame, w.Scripted ? 20 : 64, ops, tel);
 
     const auto t1 = std::chrono::steady_clock::now();
     const double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
@@ -947,6 +1422,90 @@ void SetupRealScenario(RealArenaWorld& w, int scenarioIdx) noexcept {
     }
 }
 
+constexpr int kWaveStart = 91;
+constexpr int kWaveEnd = 1501;
+constexpr int kSampleStep = 30;
+
+// The input is exactly one pre-contact sample. Never look ahead into the live trace.
+bool ReadOpening(RealArenaWorld& w, FILE* input) noexcept {
+    char line[512];
+    if (!std::fgets(line, sizeof(line), input) ||
+        std::string_view(line) != "id,side,type,x,y,hp,max_hp,cost,ammo,reload,rearm,team_id,way_x,way_y\n") return false;
+    int counts[2]{};
+    while (std::fgets(line, sizeof(line), input)) {
+        std::string_view rest(line);
+        if (rest.empty() || rest.back() != '\n') return false;
+        rest.remove_suffix(1);
+        int a[14]{};
+        std::string type;
+        for (int i = 0; i < 14; ++i) {
+            const auto sep = rest.find(',');
+            if ((sep == rest.npos) != (i == 13)) return false;
+            const auto field = rest.substr(0, sep);
+            if (field.empty()) return false;
+            if (i == 2) {
+                if (field.size() > 32 || field.find_first_not_of(
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") != field.npos) return false;
+                type.assign(field);
+            } else {
+                const char* end = field.data() + field.size();
+                const auto num = std::from_chars(field.data(), end, a[i]);
+                if (num.ec != std::errc{} || num.ptr != end) return false;
+            }
+            if (i < 13) rest.remove_prefix(sep + 1);
+        }
+        const int side = a[1];
+        if (side < 0 || side > 1 || ++counts[side] > solver_cfg::kMaxFriends ||
+            a[0] <= 0 || a[3] < 0 || a[3] >= 131072 || a[4] < 0 || a[4] >= 131072 ||
+            a[5] < 1 || a[5] > a[6] || a[9] < 0 || a[10] < 0 || a[10] > 32767 || a[11] <= 0) return false;
+        for (int i = 0; i < w.UnitCount; ++i) {
+            if (w.Units[i].SourceId == static_cast<uint32_t>(a[0])) return false;
+        }
+        const int idx = w.AddUnit(side, type.c_str(), a[3], a[4]);
+        if (idx < 0) return false;
+        auto& u = w.Units[idx];
+        const auto& def = *u.Def;
+        if (def.MaxHp != a[6] || def.Cost != a[7] || !def.WeaponCount ||
+            (def.MaxAmmo > 0 && (a[8] < 0 || a[8] > def.MaxAmmo))) {
+            std::fprintf(stderr, "Wave/rules mismatch: %s\n", type.c_str());
+            return false;
+        }
+        u.SourceId = a[0];
+        u.Hp = a[5];
+        u.Ammo = a[8];
+        u.ReloadTimer = a[9];
+        u.Rearm = a[10];
+        if ((a[12] == -1) != (a[13] == -1) || a[12] < -1 || a[13] < -1 ||
+            a[12] >= 131072 || a[13] >= 131072) return false;
+        u.WayX = a[12];
+        u.WayY = a[13];
+        int s = 0;
+        while (s < w.SquadCount && w.Squads[s].Id != a[11]) ++s;
+        if (s == w.SquadCount) {
+            auto& squad = w.Squads[w.SquadCount++];
+            squad.Id = a[11];
+            squad.Side = side;
+            // One order per squad, issued over a mission scan interval after deployment.
+            squad.Start = kWaveStart + 30 + static_cast<int>(w.NextRand() % 60);
+        }
+        if (w.Squads[s].Side != side) return false;
+        u.Squad = s;
+    }
+    return !std::ferror(input) && counts[0] && counts[1];
+}
+
+void WriteWaveSample(const RealArenaWorld& w, FILE* out, int frame) noexcept {
+    for (int i = 0; i < w.UnitCount; ++i) {
+        const auto& u = w.Units[i];
+        if (!u.Alive) continue;
+        const auto* target = u.TargetIdx >= 0 ? &w.Units[u.TargetIdx] : nullptr;
+        const auto targetId = target && target->Alive && target->Team != u.Team ? target->SourceId : 0u;
+        std::fprintf(out, "%d,%u,%d,%s,%.0f,%.0f,%.3f,%.0f,%d,%d,%u\n",
+            frame, u.SourceId, u.Team, u.Def->Id.c_str(), u.X, u.Y, u.Hp, u.Def->Cost,
+            u.Rearm, u.Ammo, targetId);
+    }
+}
+
 FILE* OpenUtf8FileForWrite(const char* path) noexcept {
     if (!path || !path[0]) return nullptr;
 #ifdef _WIN32
@@ -993,30 +1552,57 @@ const char* GetRealScenarioName(int index) noexcept {
     return kRealScenarioNames[index];
 }
 
-ArenaResult RunRealArenaScenario(
-    RulesMoDb& db,
-    int scenarioIdx,
-    BluePolicy policy,
-    uint32_t seed,
-    int controlledTeam) noexcept {
-    const int ownTeam = (controlledTeam == 1) ? 1 : 0;
-    const int oppTeam = 1 - ownTeam;
-
-    g_rworld = RealArenaWorld{};
+static void ResetArena(RulesMoDb& db, uint32_t seed, int ownTeam) noexcept {
+    // Avoid a second full arena on the 32-bit executable's stack.
+    g_rworld.~RealArenaWorld();
+    new (&g_rworld) RealArenaWorld{};
     g_rworld.Db = &db;
     g_rworld.RngState = (seed != 0u) ? seed : 1337u;
+    g_rworld.Seed = g_rworld.RngState;
     g_rworld.ControlledTeam = ownTeam;
     g_rworld.Ctx.ResetAll();
     g_rworld.Ctx.RangeParams = db.RangeParams();
     db.ApplyToOfflineStub();
     FireControlState::ResetMatch();
+}
 
-    SetupRealScenario(g_rworld, scenarioIdx);
+// A dead target or a former enemy is never a valid fallback destination.
+// Scripted squads wait for a new order. Classic arenas can approach another enemy.
+static int ResolveMoveGoal(const RealArenaWorld& w, RealSimUnit& u) noexcept {
+    int moveGoalIdx = u.TargetIdx;
+    if (moveGoalIdx < 0 || !w.Units[moveGoalIdx].Alive || w.Units[moveGoalIdx].Team == u.Team) {
+        u.TargetIdx = -1;
+        u.BurstIndex = 0;
+        if (w.Scripted) return -1;
+        moveGoalIdx = -1;
+        double bestD = 1e18;
+        for (int j = 0; j < w.UnitCount; ++j) {
+            const RealSimUnit& e = w.Units[j];
+            if (!e.Alive || e.Team == u.Team) continue;
+            const int wi = PickRealWeaponIndex(u, e);
+            if (wi < 0) continue;
+            const RealWeaponDef& wp = u.Def->Weapons[wi];
+            if (e.Def->IsInAir ? !wp.CanAA : !wp.CanAG) continue;
+            const CachedVerses cv = QueryVersesFull(wp.WarheadId, e.Def->ArmorIdx);
+            if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) continue;
+            const double d = Dist2D(u.X, u.Y, e.X, e.Y);
+            if (d < bestD) {
+                bestD = d;
+                moveGoalIdx = j;
+            }
+        }
+    }
+    return moveGoalIdx;
+}
+
+static ArenaResult SimulateArena(int scenarioIdx, BluePolicy policy, FILE* wave) noexcept {
+    const int ownTeam = g_rworld.ControlledTeam;
+    const int oppTeam = 1 - ownTeam;
 
     ArenaResult res{};
     res.ScenarioName = GetRealScenarioName(scenarioIdx);
     res.Policy = policy;
-    res.Seed = (seed != 0u) ? seed : 1337u;
+    res.Seed = g_rworld.RngState;
     res.ControlledTeam = ownTeam;
     for (int i = 0; i < g_rworld.UnitCount; ++i) {
         if (g_rworld.Units[i].Team == ownTeam) {
@@ -1028,8 +1614,11 @@ ArenaResult RunRealArenaScenario(
         }
     }
 
-    int finalFrame = kRealMaxFrames;
-    for (int frame = 0; frame < kRealMaxFrames; ++frame) {
+    const int end = wave ? kWaveEnd + 1 : kRealMaxFrames;
+    GroundTraffic traffic;
+    int finalFrame = end;
+    for (int frame = wave ? kWaveStart + 1 : 0; frame < end; ++frame) {
+        g_rworld.Frame = frame;
         int ownAlive = 0;
         int oppAlive = 0;
         for (int i = 0; i < g_rworld.UnitCount; ++i) {
@@ -1038,11 +1627,13 @@ ArenaResult RunRealArenaScenario(
             if (u.Team == ownTeam) ++ownAlive;
             else ++oppAlive;
 
+            if (g_rworld.Staged) AdvanceCharge(u);
             if (u.Rearm > 0) --u.Rearm;
+            if (u.AimDelay > 0) --u.AimDelay;
             if (u.Def->MaxAmmo > 0 && u.Ammo < u.Def->MaxAmmo) {
                 if (u.ReloadTimer > 0) --u.ReloadTimer;
                 if (u.ReloadTimer <= 0) {
-                    ++u.Ammo;
+                    u.Ammo = std::min(u.Def->MaxAmmo, u.Ammo + (g_rworld.Scripted ? u.Def->ReloadAmount : 1));
                     if (u.Ammo < u.Def->MaxAmmo) {
                         u.ReloadTimer = u.Def->ReloadFrames;
                     }
@@ -1061,7 +1652,7 @@ ArenaResult RunRealArenaScenario(
             u.BeingWarped = false;
         }
 
-        if (ownAlive == 0 || oppAlive == 0) {
+        if (!wave && (ownAlive == 0 || oppAlive == 0)) {
             finalFrame = frame;
             break;
         }
@@ -1069,17 +1660,37 @@ ArenaResult RunRealArenaScenario(
         // Step in-flight bullets (exact per-shot damage)
         for (int bi = 0; bi < kRealMaxBullets; ++bi) {
             RealSimBullet& b = g_rworld.Bullets[bi];
-            if (!b.Active) continue;
-            --b.FramesLeft;
-            if (b.FramesLeft <= 0) {
+            if (!b.Active || b.Created == frame) continue;
+            if (g_rworld.Split && b.Wpn->Fragment) {
+                if (--b.FramesLeft > 0) continue;
+                ReleaseFragments(g_rworld, b);
                 b.Active = false;
-                if (b.Wpn && b.TargetIdx >= 0 && b.TargetIdx < g_rworld.UnitCount) {
-                    DetonateRealPayload(g_rworld, b.Team, b.ShooterIdx, b.TargetIdx, *b.Wpn, b.ShotDamage);
-                }
+                ++g_rworld.Stats.Resolved;
+                continue;
             }
+            const auto* target = b.TargetIdx >= 0 ? &g_rworld.Units[b.TargetIdx] : nullptr;
+            const bool physical = g_rworld.FlightModel;
+            const bool due = physical ? b.Path.Advance(*b.Wpn, target && target->Alive,
+                                                       target ? target->X : 0, target ? target->Y : 0)
+                                      : --b.FramesLeft <= 0;
+            if (!due) continue;
+            b.Active = false;
+            auto& stats = g_rworld.Stats;
+            ++stats.Resolved;
+            if (target && !target->Alive) ++stats.Lost;
+            if (physical && (b.Path.Expired || (target && !target->Alive && target->Def->IsInAir))) continue;
+            const double before = stats.Applied;
+            DetonateRealPayload(g_rworld, b.Team, b.ShooterIdx, b.TargetIdx, *b.Wpn,
+                                b.ShotDamage, physical ? &b.Path : nullptr);
+            if (stats.Applied > before) ++stats.Harmful;
+            stats.Delayed += stats.Applied - before;
         }
 
-        // Target acquisition every 4 frames
+        // Teams can replace a lost objective between solver cycles.
+        if (g_rworld.Retaliate) {
+            for (int i = 0; i < g_rworld.UnitCount; ++i) AnswerAttack(g_rworld, g_rworld.Units[i]);
+        }
+        if (g_rworld.Scripted) RunSquadOrders(g_rworld, frame);
         if ((frame % kRealSolveInterval) == 0) {
             if (policy == BluePolicy::SmartFireV2) {
                 for (int i = 0; i < g_rworld.UnitCount; ++i) {
@@ -1091,44 +1702,38 @@ ArenaResult RunRealArenaScenario(
                     }
                 }
                 RunRealSmartFireV2ForTeam(g_rworld, ownTeam, frame);
-            } else {
+            } else if (!g_rworld.Scripted) {
                 RunRealVanillaAI(g_rworld, ownTeam);
             }
-            RunRealVanillaAI(g_rworld, oppTeam);
+            if (!g_rworld.Scripted) RunRealVanillaAI(g_rworld, oppTeam);
         }
 
         // Attack-Move & Firing execution
+        if (g_rworld.Routing) traffic.Build(g_rworld);
         for (int i = 0; i < g_rworld.UnitCount; ++i) {
             RealSimUnit& u = g_rworld.Units[i];
+            u.Moving = false;
             if (!u.Alive || u.EmpFrames > 0 || u.Def->WeaponCount == 0) continue;
 
-            int moveGoalIdx = u.TargetIdx;
-            if (moveGoalIdx < 0 || !g_rworld.Units[moveGoalIdx].Alive || g_rworld.Units[moveGoalIdx].Team == u.Team) {
-                u.TargetIdx = -1;
-                u.BurstIndex = 0;
-                double bestD = 1e18;
-                for (int j = 0; j < g_rworld.UnitCount; ++j) {
-                    const RealSimUnit& e = g_rworld.Units[j];
-                    if (!e.Alive || e.Team == u.Team) continue;
-                    const int wi = PickRealWeaponIndex(u, e);
-                    if (wi < 0) continue;
-                    const RealWeaponDef& wp = u.Def->Weapons[wi];
-                    if (e.Def->IsInAir ? !wp.CanAA : !wp.CanAG) continue;
-                    const CachedVerses cv = QueryVersesFull(wp.WarheadId, e.Def->ArmorIdx);
-                    if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) continue;
-                    const double d = Dist2D(u.X, u.Y, e.X, e.Y);
-                    if (d < bestD) {
-                        bestD = d;
-                        moveGoalIdx = j;
-                    }
+            if (g_rworld.Scripted && u.WayX >= 0 && frame >= g_rworld.Squads[u.Squad].Start) {
+                // Approach waypoint before the attack loop. Keep moving during silent overrides.
+                const double distance = Dist2D(u.X, u.Y, u.WayX, u.WayY);
+                if (distance <= 256.0) {
+                    u.WayX = u.WayY = -1;
+                } else {
+                    const double step = std::min(distance, ApproachSpeed(u) * u.SpeedMult);
+                    u.Moving = step > 0;
+                    u.X += step * (u.WayX - u.X) / distance;
+                    u.Y += step * (u.WayY - u.Y) / distance;
                 }
             }
+            const int moveGoalIdx = ResolveMoveGoal(g_rworld, u);
             if (moveGoalIdx < 0) continue;
 
             const RealSimUnit& goal = g_rworld.Units[moveGoalIdx];
             const int wi = PickRealWeaponIndex(u, goal);
             if (wi < 0 || wi >= u.Def->WeaponCount) continue;
-            const RealWeaponDef& wp = u.Def->Weapons[wi];
+            const RealWeaponDef& wp = ActiveWeapon(g_rworld, u, goal, wi);
 
             const double dist = Dist2D(u.X, u.Y, goal.X, goal.Y);
             const int elevDiff = (!u.Def->IsInAir && !goal.Def->IsInAir && u.CellLevel > goal.CellLevel)
@@ -1153,10 +1758,31 @@ ArenaResult RunRealArenaScenario(
                 !blocked;
 
             if (canFireNow) {
-                if (u.Rearm <= 0) {
+                if (g_rworld.Scripted && u.Approaching) {
+                    u.Approaching = false;
+                    u.AimDelay = std::max(u.AimDelay, 4 + static_cast<int>(g_rworld.NextRand() % 12));
+                }
+                if (u.Rearm <= 0 && u.AimDelay <= 0 &&
+                    (!g_rworld.Scripted || !wp.IsMindControl ||
+                     (goal.Def->IsMindControllable && goal.MasterUnitIdx < 0 &&
+                      (u.Def->InfiniteMindControl || u.ControlledCount < u.Def->MaxControlNodes)))) {
                     FireRealWeapon(g_rworld, i, u.TargetIdx, static_cast<int8_t>(wi));
                 }
-            } else if (u.Def->SpeedLeptonsPerFrame > 0.0) {
+                // Air units continue their attack run instead of stacking at maximum range.
+                if (!g_rworld.Scripted) continue;
+                if (u.Def->IsInAir) {
+                    if (dist <= effMax * 0.6) continue;
+                } else {
+                    // Finish the approach while lining up the shot, without
+                    // marching stationary shooters toward a target already in range.
+                    if (!g_rworld.Routing || u.AimDelay <= 0 || dist <= wp.MinRangeLeptons + 256 ||
+                        (u.LastDX == 0 && u.LastDY == 0)) continue;
+                }
+            }
+            if (u.Def->SpeedLeptonsPerFrame > 0.0) {
+                const bool backOut = g_rworld.Routing && !u.Def->IsInAir &&
+                    dist < wp.MinRangeLeptons && !blocked;
+                if (g_rworld.Scripted && (u.WayX >= 0 || (!canFireNow && !backOut && dist <= effMax && !blocked))) continue;
                 double tx = goal.X;
                 double ty = goal.Y;
                 if (blocked && g_rworld.Cliff.Enabled) {
@@ -1168,12 +1794,31 @@ ArenaResult RunRealArenaScenario(
                 const double dy = ty - u.Y;
                 const double d = std::sqrt(dx * dx + dy * dy);
                 if (d > 1.0) {
-                    const double step = u.Def->SpeedLeptonsPerFrame * u.SpeedMult;
-                    u.X += (dx / d) * std::min(step, d);
-                    u.Y += (dy / d) * std::min(step, d);
+                    // Traffic already accounts for obstruction. Do not also
+                    // apply the aggregate congestion penalty from the squad model.
+                    const bool useAverage = g_rworld.Scripted && (!g_rworld.Routing || u.Def->IsInAir);
+                    const double step = (useAverage ? ApproachSpeed(u) : u.Def->SpeedLeptonsPerFrame) * u.SpeedMult;
+                    u.Moving = step > 0;
+                    if (g_rworld.Routing && !u.Def->IsInAir) {
+                        const double direction = backOut ? -1.0 : 1.0;
+                        traffic.Step(g_rworld, i, direction * dx / d, direction * dy / d, std::min(step, d));
+                    } else {
+                        u.X += (dx / d) * std::min(step, d);
+                        u.Y += (dy / d) * std::min(step, d);
+                    }
                 }
             }
         }
+        if (g_rworld.Scripted && frame % kRealSolveInterval == 0) SeparateGroundUnits(g_rworld);
+        if (g_rworld.Routing) {
+            for (int i = 0; i < g_rworld.UnitCount; ++i) {
+                auto& u = g_rworld.Units[i];
+                if (!u.Alive || u.Def->IsInAir) continue;
+                u.LastDX = u.Moving ? u.X - traffic.X[i] : 0;
+                u.LastDY = u.Moving ? u.Y - traffic.Y[i] : 0;
+            }
+        }
+        if (wave && (frame - kWaveStart) % kSampleStep == 0) WriteWaveSample(g_rworld, wave, frame);
     }
 
     res.DurationFrames = finalFrame;
@@ -1202,6 +1847,251 @@ ArenaResult RunRealArenaScenario(
         ? (g_rworld.TotalSolveUs / static_cast<double>(g_rworld.SolveCycles))
         : 0.0;
     return res;
+}
+
+ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy policy,
+                                 uint32_t seed, int controlledTeam) noexcept {
+    ResetArena(db, seed, controlledTeam == 1 ? 1 : 0);
+    SetupRealScenario(g_rworld, scenarioIdx);
+    auto res = SimulateArena(scenarioIdx, policy, nullptr);
+    res.Seed = seed ? seed : 1337u;
+    return res;
+}
+
+bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
+    ResetArena(db, 711u, 0);
+    auto& w = g_rworld;
+    if (w.AddUnit(0, "E2", 256, 256) < 0 || w.AddUnit(1, "E2", 512, 256) < 0) return false;
+    auto& moverTest = w.Units[0];
+    moverTest.TargetIdx = 1;
+    moverTest.BurstIndex = 1;
+    if (ResolveMoveGoal(w, moverTest) != 1 || moverTest.BurstIndex != 1) return false;
+    KillRealUnit(w, 1);
+    if (ResolveMoveGoal(w, moverTest) != -1 || moverTest.TargetIdx != -1 || moverTest.BurstIndex != 0)
+        return false;
+    if (w.AddUnit(1, "E2", 1024, 256) < 0 || w.AddUnit(1, "E2", 768, 256) < 0) return false;
+    moverTest.TargetIdx = 3;
+    w.Units[3].Team = 0;
+    if (ResolveMoveGoal(w, moverTest) != 2 || moverTest.TargetIdx != -1) return false;
+    w.Scripted = true;
+    moverTest.TargetIdx = 3;
+    if (ResolveMoveGoal(w, moverTest) != -1 || moverTest.TargetIdx != -1) return false;
+
+    ResetArena(db, 711u, 0);
+    w.FlightModel = w.Routing = true;
+    if (w.AddUnit(0, "E2", 256, 256) < 0 || w.AddUnit(1, "E2", 1280, 256) < 0 ||
+        w.AddUnit(1, "E2", 1280, 384) < 0 || w.AddUnit(0, "E2", 1280, 320) < 0) return false;
+    const auto* gun = db.ResolveUnit("PANTHER");
+    if (!gun || gun->Weapons[0].FlightSpeed == 0 || !gun->Weapons[0].Guided ||
+        w.Units[0].Def->Weapons[0].FlightSpeed != 0) return false;
+
+    RealWeaponDef test = w.Units[0].Def->Weapons[0];
+    test.FlightSpeed = 256;
+    test.AffectsAllies = false;
+    test.SplashRadiusLeptons = 256;
+    test.PercentAtMax = 0.5f;
+    wave::Flight p;
+    const auto launch = [&] { p.Launch(test, 256, 256, 1280, 256, db.Gravity(), 256, 17); };
+    launch();
+    auto& target = w.Units[1];
+    target.X += 512;
+    for (int tick = 1; tick <= 4; ++tick) {
+        if (p.Advance(test, true, target.X, target.Y) != (tick == 4)) return false;
+    }
+    if (p.AimX != 1280 || p.AimY != 256) return false;
+    // Orphan shot lands at the old aim point. Nearby enemy takes splash, ally is immune.
+    KillRealUnit(w, 0);
+    DetonateRealPayload(w, 0, 0, 1, test, 24, &p);
+    if (target.Hp != target.MaxHp || w.Units[2].Hp >= w.Units[2].MaxHp ||
+        w.Units[3].Hp != w.Units[3].MaxHp || w.Stats.PrimaryHit != 0) return false;
+
+    test.Guided = true;
+    launch();
+    for (int tick = 1; tick <= 6; ++tick) {
+        if (p.Advance(test, true, target.X, target.Y) != (tick == 6)) return false;
+    }
+    if (p.Expired || p.AimX != target.X) return false;
+    target.Hp = 1;
+    const double before = w.Stats.Applied;
+    DetonateRealPayload(w, 0, 0, 1, test, 24, &p);
+    if (target.Alive || w.Stats.PrimaryHit != 1 || w.Stats.Applied != before + 1 ||
+        w.Stats.Excess <= 0 || w.Stats.Effective != w.Stats.Applied + w.Stats.Excess) return false;
+
+    test.IsInaccurate = true;
+    test.ScatterMin = 64;
+    test.ScatterMax = 192;
+    launch();
+    const double r = std::hypot(p.OffsetX, p.OffsetY);
+    const auto firstFlight = p;
+    launch();
+    if (r < 64 || r > 192 || p.AimX != firstFlight.AimX || p.AimY != firstFlight.AimY) return false;
+
+    auto& mover = w.Units[2];
+    auto& fixed = w.Units[3];
+    mover.X = mover.Y = fixed.Y = 512;
+    fixed.X = 670;
+    fixed.EmpFrames = 10;
+    GroundTraffic traffic;
+    traffic.Build(w);
+    traffic.Step(w, 2, 1, 0, 20);
+    const double step = Dist2D(mover.X, mover.Y, 512, 512);
+    if (w.Stats.Detours != 1 || mover.Y == 512 || fixed.X != 670 || step <= 0 || step > 20.001) return false;
+
+    ResetArena(db, 101u, 0);
+    w.Scripted = w.FlightModel = w.RestartReload = w.Split = true;
+    if (w.AddUnit(0, "SEITAAD", 0, 0) < 0 || w.AddUnit(1, "E2", 2048, 0) < 0 ||
+        w.AddUnit(1, "E2", 2048, 256) < 0 || w.AddUnit(0, "E2", 2048, 128) < 0 ||
+        w.AddUnit(0, "COMA", 1536, 0) < 0) return false;
+    auto& launcher = w.Units[0];
+    launcher.Ammo = 0;
+    const auto& missile = launcher.Def->Weapons[1];
+    if (!missile.Fragment || missile.Cluster != 12 || missile.Fragment->Damage != 80 ||
+        missile.Fragment->Fragment || missile.SplitRange != 768) return false;
+    FireRealWeapon(w, 0, 1, 1);
+    if (!w.Bullets[0].Active || w.Bullets[0].Wpn != &missile) return false;
+    const auto rng = w.RngState;
+    w.Frame = 20;
+    ReleaseFragments(w, w.Bullets[0]);
+    if (w.Stats.Launched != 13 || w.RngState != rng || w.Overflow) return false;
+    bool seen[3]{};
+    for (int i = 1; i <= 12; ++i) {
+        const auto& b = w.Bullets[i];
+        if (!b.Active || b.Created != 20 || b.Wpn != missile.Fragment.get()) return false;
+        if (b.TargetIdx >= 0) {
+            if (b.TargetIdx < 1 || b.TargetIdx > 2 || seen[b.TargetIdx]) return false;
+            seen[b.TargetIdx] = true;
+        }
+    }
+    if (!seen[1] || !seen[2]) return false;
+    wave::Flight ground{};
+    ground.AimX = 2048;
+    DetonateRealPayload(w, 0, 0, -1, *missile.Fragment, 80, &ground);
+    if (w.Stats.PrimaryHit || w.Stats.Applied <= 0 || w.Units[3].Hp != w.Units[3].MaxHp) return false;
+    auto& aircraft = w.Units[4];
+    aircraft.ReloadTimer = 2;
+    FireRealWeapon(w, 4, 2, 0);
+    if (aircraft.Ammo != 7 || aircraft.ReloadTimer != aircraft.Def->ReloadFrames) return false;
+    aircraft.Ammo = 0;
+    aircraft.ReloadTimer = 7;
+    FireRealWeapon(w, 4, 2, 1);
+    if (aircraft.Ammo != 0 || aircraft.ReloadTimer != 7) return false;
+
+    ResetArena(db, 109u, 0);
+    w.FlightModel = true;
+    if (w.AddUnit(0, "PANTHER", 0, 0) < 0 || w.AddUnit(1, "E2", 1024, 0) < 0 ||
+        w.AddUnit(0, "MAMM", 256, 0) < 0 || w.AddUnit(1, "JUMPJET", 768, 0) < 0) return false;
+    auto& tank = w.Units[0];
+    auto& soldier = w.Units[1];
+    auto& heavy = w.Units[2];
+    auto& jet = w.Units[3];
+    const auto& rifle = soldier.Def->Weapons[0];
+    if (soldier.Def->WaveArmor != 1.3 || jet.Def->WaveArmor != 1.3 ||
+        tank.Def->WaveArmor != 1 || heavy.Def->WaveArmor != 1) return false;
+    ApplyRealDamage(w, 0, 1, rifle.WarheadId, 16);
+    if (soldier.MaxHp - soldier.Hp != 12) return false;
+    w.CountryArmor = true;
+    ApplyRealDamage(w, 0, 1, rifle.WarheadId, 16);
+    ApplyRealDamage(w, 0, 1, missile.Fragment->WarheadId, 80);
+    if (soldier.MaxHp - soldier.Hp != 12 + 9 + 15 || soldier.ArmorMult != 1.0) return false;
+
+    if (tank.Def->GroundCycle.size() != 2 || heavy.Def->GroundCycle.size() != 3) return false;
+    w.Staged = true;
+    tank.Rearm = 1;
+    for (int i = 0; i < 209; ++i) AdvanceCharge(tank);
+    if (ActiveWeapon(w, tank, soldier, 0).Id != "JagdPanther") return false;
+    AdvanceCharge(tank);
+    if (ActiveWeapon(w, tank, soldier, 0).Id != "JagdMissile") return false;
+    for (int i = 0; i < 70; ++i) AdvanceCharge(tank);
+    if (tank.Charge != 0) return false;
+    heavy.Charge = 200;
+    if (ActiveWeapon(w, heavy, soldier, 0).Id != "ApocStrike" ||
+        ActiveWeapon(w, heavy, jet, 1).Id != "ApocMissile") return false;
+    AdvanceCharge(heavy);
+    if (heavy.Charge != 190 || ActiveWeapon(w, heavy, soldier, 0).Id != "120mmx") return false;
+
+    if (ShotDelay(w, soldier, rifle, -1) != 20) return false;
+    w.Cadence = true;
+    const auto saved = w.RngState;
+    unsigned delays = 0;
+    for (int i = 0; i < 32; ++i) {
+        const int delay = ShotDelay(w, soldier, rifle, -1);
+        const int burst = ShotDelay(w, heavy, heavy.Def->Weapons[0], 0);
+        if (delay < 22 || delay > 24 || burst < 3 || burst > 5 ||
+            ShotDelay(w, tank, tank.Def->GroundCycle[1].Weapon, 0) != 1) return false;
+        delays |= 1u << (delay - 22);
+    }
+    if (delays != 7 || w.RngState != saved || soldier.Launches != 0) return false;
+
+    ResetArena(db, 127u, 0);
+    w.Scripted = w.FlightModel = w.CountryArmor = w.Chain = w.Retaliate = true;
+    if (!db.TeamRetaliate() || w.AddUnit(0, "SHOCK", 0, 0) < 0 ||
+        w.AddUnit(1, "E2", 1024, 0) < 0 || w.AddUnit(1, "E2", 1200, 0) < 0 ||
+        w.AddUnit(0, "E2", 1120, 0) < 0 || w.AddUnit(0, "E2", 3500, 0) < 0 ||
+        w.AddUnit(1, "E2", 1320, 0) < 0) return false;
+    const auto& child = w.Units[0].Def->Weapons[0].Shrapnel;
+    if (!child || child->Shrapnel || child->Damage != 20 || child->RangeLeptons != 256) return false;
+    auto& first = w.Units[1];
+    auto& second = w.Units[2];
+    first.TargetIdx = 4;
+    second.TargetIdx = 3;
+    FireRealWeapon(w, 0, 1, 0);
+    if (first.MaxHp - first.Hp != 48 || second.MaxHp - second.Hp != 15 ||
+        w.Stats.Applied != 63 || w.Units[3].Hp != w.Units[3].MaxHp || w.Units[5].Hp != w.Units[5].MaxHp)
+        return false;
+    AnswerAttack(w, first);
+    AnswerAttack(w, second);
+    if (first.TargetIdx != 0 || second.TargetIdx != 3 || first.Attacker != -1 || second.Attacker != -1)
+        return false;
+    KillRealUnit(w, 2);
+    FireShrapnel(w, 0, 1, *child);
+    return w.Stats.Applied == 63;
+}
+
+bool RunBenchWave(RulesMoDb& db, const char* opening, const char* trace,
+                  uint32_t seed, bool smart, WaveModel model, bool damageEvents) noexcept {
+    ResetArena(db, seed, 0);
+    g_rworld.TraceDamage = damageEvents;
+    g_rworld.Scripted = model != WaveModel::Legacy;
+    g_rworld.Chain = model == WaveModel::Chain || model == WaveModel::ChainRetaliate;
+    const bool respond = model == WaveModel::Retaliate || model == WaveModel::ChainRetaliate;
+    g_rworld.Retaliate = respond && db.TeamRetaliate();
+    const bool cycle = model == WaveModel::Cycle || g_rworld.Chain || respond;
+    g_rworld.Cadence = model == WaveModel::Cadence || cycle;
+    g_rworld.Staged = model == WaveModel::Staged || cycle;
+    g_rworld.CountryArmor = model == WaveModel::Armor || g_rworld.Cadence || g_rworld.Staged;
+    const bool payload = model == WaveModel::Payload || g_rworld.CountryArmor;
+    g_rworld.RestartReload = model == WaveModel::Reload || payload;
+    g_rworld.Split = model == WaveModel::Split || payload;
+    g_rworld.FlightModel = model == WaveModel::Flight || model == WaveModel::Combined ||
+                           g_rworld.RestartReload || g_rworld.Split;
+    g_rworld.Routing = model == WaveModel::Routing || model == WaveModel::Combined;
+    FILE* in = std::fopen(opening, "r");
+    const bool ok = in && ReadOpening(g_rworld, in);
+    if (in) std::fclose(in);
+    std::error_code ec;
+    if (!ok || std::filesystem::equivalent(opening, trace, ec)) {
+        std::fprintf(stderr, "[ERROR] Invalid wave opening or output path\n");
+        return false;
+    }
+    FILE* out = OpenUtf8FileForWrite(trace);
+    if (!out) return false;
+    std::fputs("frame,id,side,type,x,y,hp,cost,rearm,ammo,target_id\n", out);
+    WriteWaveSample(g_rworld, out, kWaveStart);
+    const auto res = SimulateArena(-1, smart ? BluePolicy::SmartFireV2 : BluePolicy::VanillaNearest, out);
+    const bool failed = std::ferror(out) != 0 || g_rworld.Overflow;
+    if (std::fclose(out) || failed) {
+        std::fprintf(stderr, "[ERROR] Wave output failed or arena capacity exceeded\n");
+        return false;
+    }
+    std::printf("Wave units=%d squads=%d retargets=%llu remaining=%d/%d\n",
+        g_rworld.UnitCount, g_rworld.SquadCount, res.BlueRetargets, res.BlueAliveCount, res.RedAliveCount);
+    const auto& st = g_rworld.Stats;
+    std::printf("Physics launched=%d resolved=%d primary=%d lost=%d harmful=%d delayed=%.3f "
+                "effective=%.3f applied=%.3f excess=%.3f detours=%d waits=%d\n",
+        st.Launched, st.Resolved, g_rworld.FlightModel ? st.PrimaryHit : st.Resolved - st.Lost,
+        st.Lost, st.Harmful, st.Delayed,
+        st.Effective, st.Applied, st.Excess, st.Detours, st.Waits);
+    return true;
 }
 
 bool RunAllRealArenaComparisons(RulesMoDb& db, const RealArenaRunConfig& cfg) noexcept {
