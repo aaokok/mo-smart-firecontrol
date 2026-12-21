@@ -2,7 +2,9 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos 引擎）** 的游戏内智能交火与战术微操插件项目文档与工程工作区。
 
-> **实验分支 `exp/headless-engine-bench`**　从[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)开始。查看[步兵护甲、武器阶段和局部交战的两轮实测](docs/17-offline-combat-validation.md)，或运行 `python -B tools/check_bench_sim.py --results-only` 复核五轮离线对照表。复核汇总表无需安装游戏。
+> **[v0.6.0 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.0)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用 v0.5.3 和 v0.6.0。
+
+> **开发与验证**　参阅[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)与[两轮留出实测](docs/17-offline-combat-validation.md)。运行 `python -B tools/check_bench_sim.py --results-only` 即可复核五轮离线对照表，无需游戏。测试采集 DLL 和静音桩只供独立沙盒使用，发行包不含这些组件。
 
 > **合规与使用边界声明**
 > 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后请通过 `scripts/deploy_local_test.ps1 -Action uninstall` 或直接删除游戏根目录下的 `SmartFireControl.dll` 恢复原版状态。
@@ -55,7 +57,8 @@
 mo-smart-firecontrol/
 ├── LICENSE                         # GNU General Public License v3.0 (GPL-3.0)
 ├── README.md
-├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 (/utf-8 /MT /Zp8) 双版本 DLL + 离线仿真器构建配置
+├── CMakeLists.txt                  # MSVC 32-bit x86 C++20 正式 DLL 构建配置与 LAN 兼容指纹
+├── cmake/Offline.cmake             # 离线模拟器及可选的独立沙盒目标
 ├── docs/                           # 设计与核验、联机 B3、实测指南与分析报告，bench/ 保存开局和汇总 CSV
 ├── references/                     # （本地可选，已 .gitignore）外部只读逆向参考库（YRpp / Antares / ra2-decomp / SyringeEx / yrpp-spawner）
 ├── third_party/                    # 实际编译依赖（锁定 commit 的 YRpp 头文件）
@@ -108,6 +111,8 @@ mo-smart-firecontrol/
   ```powershell
   .\build\x86-release\sfc_sim.exe --tests-only --strict  # 要求默认真实规则存在，含快照回环
   python tools\check_sim_regressions.py                 # 无需游戏资源的 CLI 正反例
+  python -B tools/check_bench_sandbox.py               # 临时目录中的沙盒保护测试，无需游戏
+  python -B tools/check_build_compat.py                # 在 MSVC x86 开发环境中检查 LAN 指纹范围
   cmd /c scripts\run_sim.bat                     # 编译 sfc_sim 并运行全量测试与 70 局对称竞技场
   ```
 - **本地单机 / 局域网部署与一键清理**：

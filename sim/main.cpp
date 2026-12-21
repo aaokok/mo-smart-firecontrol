@@ -220,7 +220,7 @@ int main(int argc, char** argv) {
             exitCode = 1;
         }
         const bool waveOk = sfc::sim::RunWaveMechanicsTests(db);
-        std::printf("  [%s] Wave flight, traffic, armor, cadence, stages and secondary hits\n", waveOk ? "PASS" : "FAIL");
+        std::printf("  [%s] Movement goals, wave flight, traffic, armor, cadence, stages and secondary hits\n", waveOk ? "PASS" : "FAIL");
         if (!waveOk) exitCode = 1;
         const bool rtOk = sfc::sim::RunSnapshotRoundTripSelfTest(db);
         std::printf("  [%s] R_T6_DecisionSnapshotExportReplayRoundTrip (100%% parity + Verses calib)\n\n",

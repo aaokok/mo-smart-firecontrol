@@ -1,6 +1,6 @@
 # 10. 无头实测和离线模拟操作指南
 
-`exp/headless-engine-bench` · MO 3.3.6 · YR 1.001 · Ares 3.0
+`v0.6.0` · MO 3.3.6 · YR 1.001 · Ares 3.0
 
 日常在同一开局比较 `payload` 和 `cycle`，后者考虑国家步兵护甲、射击间隔和坦克循环武器。排查电击用 `chain`，检查受击后的目标切换用 `retaliate`。命令行默认仍是 `squad`。混编与纯地面组的收益误差方向可能不同，模型结论不一致、差距较小或涉及地形与特殊武器时，用独立游戏副本复核。**当前证据不足以给接近的算法排位。**
 
@@ -48,11 +48,15 @@ python -B tools/bench_sim.py run --ground --seeds 27183 38197 --models payload c
 
 ### 准备与构建
 
-在 MSVC x86 开发环境中使用 PowerShell、CMake 3.24+ 和 Ninja。将环境变量 `MO_BENCH_SANDBOX` 设为已核实的独立副本绝对路径，使用短 ASCII 路径。副本含启动器、游戏程序和配套 DLL。把 [test_contact.map](../tools/Game%20Map/test_contact.map) 放入副本的 `Maps\Custom`。仅复现历史实验时还需 [test.map](../tools/Game%20Map/test.map)。
+在 MSVC x86 开发环境中使用 PowerShell、CMake 3.24+ 和 Ninja。先把游戏完整复制到独立目录，使用短 ASCII 路径。将 `MO_GAME_DIR` 指向原安装目录，`MO_BENCH_SANDBOX` 指向可覆盖的副本。把 [test_contact.map](../tools/Game%20Map/test_contact.map) 放入副本的 `Maps\Custom`。仅复现历史实验时还需 [test.map](../tools/Game%20Map/test.map)。
+
+**先登记可写副本。** 下面的登记命令只在副本根目录创建 `.sfc-bench-sandbox.json`，不会替你复制游戏。启动前检查标记与目录身份、可写文件硬链接和输出目录重定向。不得将正式安装目录作为 `--sandbox`，也不要把登记标记拷贝到新目录。副本迁移后，先确认新路径与原安装目录独立，再移走副本中的旧标记并重新登记。历史文档中的运行命令也需要此步骤。读取已有记录和运行离线模拟无需登记。
 
 ```powershell
 $sb = $env:MO_BENCH_SANDBOX
-if (-not $sb) { throw '请先指定独立沙盒目录' }
+if (-not $sb -or -not $env:MO_GAME_DIR) { throw '请指定原安装目录和独立副本' }
+python -B tools/bench_sandbox_guard.py --source $env:MO_GAME_DIR --sandbox $sb
+if ($LASTEXITCODE) { throw '副本登记失败，请检查路径和链接' }
 $build = 'build/x86-release-bench'
 cmake -S . -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSFC_BUILD_BENCH=ON
 if ($LASTEXITCODE) { throw '配置失败' }

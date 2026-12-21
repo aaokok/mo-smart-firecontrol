@@ -28,6 +28,8 @@ import sys
 import time
 import uuid
 
+from bench_sandbox_guard import WRITABLE_FILES, require_sandbox
+
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SANDBOX = Path(r"D:\MO336_HeadlessSandbox")
@@ -366,17 +368,22 @@ def validate_run(out_dir: Path, args: argparse.Namespace, map_hash: str) -> None
 
 
 def run_once(args: argparse.Namespace) -> int:
-    sandbox = args.sandbox.resolve()
-    if not (sandbox / "Syringe.exe").exists() or not (sandbox / "gamemd.exe").exists():
-        print(f"[ERROR] Invalid sandbox directory: {sandbox}")
-        return 2
-
-    # Safety check: never accidentally target the user's original game directory
-    if sandbox == Path(r"d:\心灵终结").resolve():
-        print("[ERROR] Refusing to run against original d:\\心灵终结! Use isolated sandbox.")
+    try:
+        sandbox = require_sandbox(args.sandbox)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"[ERROR] {exc}")
         return 2
 
     src_map = (sandbox / args.map).resolve()
+    inputs = [args.harness_dll]
+    if args.mute_audio:
+        inputs.append(args.dsound_dll)
+    if args.with_sfc:
+        inputs.append(args.sfc_dll)
+    for dll in inputs:
+        if not dll.is_file() or dll.resolve().parent == sandbox:
+            print(f"[ERROR] Missing DLL or staging from the game root: {dll}")
+            return 2
     if args.trace_damage:
         from check_ares_hooks import PE32, parse_syhks00
         if (not args.harness_dll.is_file() or len([h for h in parse_syhks00(PE32(args.harness_dll), "bench")
@@ -387,7 +394,8 @@ def run_once(args: argparse.Namespace) -> int:
                 "7b8a068535d6af06845edf95ae829b113d00c02909330e16f197426cd7db94b6"):
             print("[ERROR] Unverified game version for damage probes")
             return 2
-    if not src_map.is_relative_to(sandbox) or not src_map.is_file():
+    if (not src_map.is_relative_to(sandbox) or not src_map.is_file()
+            or any(src_map == sandbox / name for name in WRITABLE_FILES)):
         print("[ERROR] Expected a map inside the sandbox")
         return 2
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", args.run_id):

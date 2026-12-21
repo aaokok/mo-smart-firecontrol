@@ -1566,6 +1566,35 @@ static void ResetArena(RulesMoDb& db, uint32_t seed, int ownTeam) noexcept {
     FireControlState::ResetMatch();
 }
 
+// A dead target or a former enemy is never a valid fallback destination.
+// Scripted squads wait for a new order. Classic arenas can approach another enemy.
+static int ResolveMoveGoal(const RealArenaWorld& w, RealSimUnit& u) noexcept {
+    int moveGoalIdx = u.TargetIdx;
+    if (moveGoalIdx < 0 || !w.Units[moveGoalIdx].Alive || w.Units[moveGoalIdx].Team == u.Team) {
+        u.TargetIdx = -1;
+        u.BurstIndex = 0;
+        if (w.Scripted) return -1;
+        moveGoalIdx = -1;
+        double bestD = 1e18;
+        for (int j = 0; j < w.UnitCount; ++j) {
+            const RealSimUnit& e = w.Units[j];
+            if (!e.Alive || e.Team == u.Team) continue;
+            const int wi = PickRealWeaponIndex(u, e);
+            if (wi < 0) continue;
+            const RealWeaponDef& wp = u.Def->Weapons[wi];
+            if (e.Def->IsInAir ? !wp.CanAA : !wp.CanAG) continue;
+            const CachedVerses cv = QueryVersesFull(wp.WarheadId, e.Def->ArmorIdx);
+            if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) continue;
+            const double d = Dist2D(u.X, u.Y, e.X, e.Y);
+            if (d < bestD) {
+                bestD = d;
+                moveGoalIdx = j;
+            }
+        }
+    }
+    return moveGoalIdx;
+}
+
 static ArenaResult SimulateArena(int scenarioIdx, BluePolicy policy, FILE* wave) noexcept {
     const int ownTeam = g_rworld.ControlledTeam;
     const int oppTeam = 1 - ownTeam;
@@ -1698,29 +1727,7 @@ static ArenaResult SimulateArena(int scenarioIdx, BluePolicy policy, FILE* wave)
                     u.Y += step * (u.WayY - u.Y) / distance;
                 }
             }
-            int moveGoalIdx = u.TargetIdx;
-            if (moveGoalIdx < 0 || !g_rworld.Units[moveGoalIdx].Alive || g_rworld.Units[moveGoalIdx].Team == u.Team) {
-                u.TargetIdx = -1;
-                u.BurstIndex = 0;
-                if (g_rworld.Scripted) continue;
-                moveGoalIdx = -1;
-                double bestD = 1e18;
-                for (int j = 0; j < g_rworld.UnitCount; ++j) {
-                    const RealSimUnit& e = g_rworld.Units[j];
-                    if (!e.Alive || e.Team == u.Team) continue;
-                    const int wi = PickRealWeaponIndex(u, e);
-                    if (wi < 0) continue;
-                    const RealWeaponDef& wp = u.Def->Weapons[wi];
-                    if (e.Def->IsInAir ? !wp.CanAA : !wp.CanAG) continue;
-                    const CachedVerses cv = QueryVersesFull(wp.WarheadId, e.Def->ArmorIdx);
-                    if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0.001f) continue;
-                    const double d = Dist2D(u.X, u.Y, e.X, e.Y);
-                    if (d < bestD) {
-                        bestD = d;
-                        moveGoalIdx = j;
-                    }
-                }
-            }
+            const int moveGoalIdx = ResolveMoveGoal(g_rworld, u);
             if (moveGoalIdx < 0) continue;
 
             const RealSimUnit& goal = g_rworld.Units[moveGoalIdx];
@@ -1854,6 +1861,23 @@ ArenaResult RunRealArenaScenario(RulesMoDb& db, int scenarioIdx, BluePolicy poli
 bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     ResetArena(db, 711u, 0);
     auto& w = g_rworld;
+    if (w.AddUnit(0, "E2", 256, 256) < 0 || w.AddUnit(1, "E2", 512, 256) < 0) return false;
+    auto& moverTest = w.Units[0];
+    moverTest.TargetIdx = 1;
+    moverTest.BurstIndex = 1;
+    if (ResolveMoveGoal(w, moverTest) != 1 || moverTest.BurstIndex != 1) return false;
+    KillRealUnit(w, 1);
+    if (ResolveMoveGoal(w, moverTest) != -1 || moverTest.TargetIdx != -1 || moverTest.BurstIndex != 0)
+        return false;
+    if (w.AddUnit(1, "E2", 1024, 256) < 0 || w.AddUnit(1, "E2", 768, 256) < 0) return false;
+    moverTest.TargetIdx = 3;
+    w.Units[3].Team = 0;
+    if (ResolveMoveGoal(w, moverTest) != 2 || moverTest.TargetIdx != -1) return false;
+    w.Scripted = true;
+    moverTest.TargetIdx = 3;
+    if (ResolveMoveGoal(w, moverTest) != -1 || moverTest.TargetIdx != -1) return false;
+
+    ResetArena(db, 711u, 0);
     w.FlightModel = w.Routing = true;
     if (w.AddUnit(0, "E2", 256, 256) < 0 || w.AddUnit(1, "E2", 1280, 256) < 0 ||
         w.AddUnit(1, "E2", 1280, 384) < 0 || w.AddUnit(0, "E2", 1280, 320) < 0) return false;
