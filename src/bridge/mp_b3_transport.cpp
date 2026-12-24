@@ -4,6 +4,7 @@
 #include "bridge/config.h"
 #include "bridge/core_rules_signature.h"
 #include "bridge/logger.h"
+#include "bridge/mp_b3_codec.h"
 #include "control/order_dispatcher.h"
 #include "solver/solver_pipeline.h"
 
@@ -11,7 +12,6 @@
 #include <CaptureManagerClass.h>
 #include <CCINIClass.h>
 #include <CellClass.h>
-#include <Drawing.h>
 #include <EventClass.h>
 #include <FootClass.h>
 #include <HouseClass.h>
@@ -21,7 +21,6 @@
 #include <RulesClass.h>
 #include <ScenarioClass.h>
 #include <SessionClass.h>
-#include <Surface.h>
 #include <TargetClass.h>
 #include <TechnoClass.h>
 #include <TechnoTypeClass.h>
@@ -42,36 +41,8 @@
 namespace sfc {
 namespace {
 
-constexpr uint32_t kMagicPrefix         = 0x53460000u; // 'SF' in high 16 bits
-constexpr uint8_t  kPingCheckByte       = 0xA5u;
-constexpr uint8_t  kRetargetMagicHi      = 0xA0u;
-constexpr uint8_t  kRetargetFlagMove     = 0x01u;
-constexpr uint8_t  kRetargetFlagSpecial  = 0x02u;
-constexpr uint8_t  kRetargetReservedMask = 0x0Cu; // Reserved bits 2..3 must be zero
-constexpr uint8_t  kCeaseCheckByte       = 0xA3u;
-constexpr uint8_t  kStatusCheckByte      = 0xA4u;
-
 constexpr double   kInvulnArmorThresh    = 5.0;
-constexpr int      kMaxTrackedHouses     = 24; // Matches CellClass::SensorsOfHouses[0x18]
 constexpr uint8_t  kMaxStatusRetries     = 16u;
-constexpr uint32_t kPendingTableSize     = 1024u;
-constexpr uint32_t kPendingTableMask    = kPendingTableSize - 1u;
-constexpr uint32_t kPendingProbeLimit   = 32u;
-
-enum class PendingKind : uint8_t {
-    None      = 0,
-    Retarget  = 1,
-    CeaseFire = 2
-};
-
-struct PendingOrderEntry {
-    uint32_t    UnitUid     = 0;
-    uint32_t    TargetUid   = 0;
-    int32_t     SentFrame   = -999;
-    int32_t     ExpireFrame = -999;
-    PendingKind Kind        = PendingKind::None;
-    uint8_t     Reason      = 0;
-};
 
 // Local bindings detect reloads or invalidated storage. Pointers never enter the shared signature.
 struct CoreRuleBindings {
@@ -110,7 +81,7 @@ struct MpB3RuntimeState {
     int TotalPacketsThisFrame = 0;
 
     MpB3Stats Stats{};
-    PendingOrderEntry Pending[kPendingTableSize]{};
+    b3::PendingOrderTable Pending{};
 };
 
 MpB3RuntimeState g_mp{};
@@ -119,7 +90,7 @@ LanRoster ReadRoster() noexcept {
     LanRoster roster{};
     const auto& houses = HouseClass::Array;
     if (!ScenarioClass::Instance || !houses.Items || houses.Count <= 0 ||
-        houses.Count > kMaxTrackedHouses) return {};
+        houses.Count > b3::kMaxTrackedHouses) return {};
     for (int i = 0; i < houses.Count; ++i) {
         auto* house = houses.Items[i];
         if (!house || house->ArrayIndex != i) return {};
@@ -246,10 +217,6 @@ uint32_t ObserveCoreRules(const LanRoster& roster, int engineCount, int expected
     });
 }
 
-inline uint32_t HashUid(uint32_t uid) noexcept {
-    return (uid * 2654435761u) >> 22;
-}
-
 const char* GameModeName(GameMode mode) noexcept {
     switch (mode) {
     case GameMode::Campaign: return "Campaign";
@@ -257,15 +224,6 @@ const char* GameModeName(GameMode mode) noexcept {
     case GameMode::Internet: return "Internet";
     case GameMode::Skirmish: return "Skirmish";
     default:                 return "Other";
-    }
-}
-
-const wchar_t* ShortModeName(FireControlMode mode) noexcept {
-    switch (mode) {
-    case FireControlMode::Off:          return L"关闭";
-    case FireControlMode::SelectedOnly: return L"仅选中";
-    case FireControlMode::AllUnits:     return L"全军";
-    default:                            return L"?";
     }
 }
 
@@ -280,63 +238,6 @@ int ComputeMinRetargetSwitchDelay() noexcept {
     // non-invulnerable target; once executed in Hook E (or if that target dies/invulns), allow immediately.
     const auto& sess = SessionClass::Instance;
     return std::clamp(sess.MaxAhead + sess.FrameSendRate, 12, 64);
-}
-
-PendingOrderEntry* FindPendingMutable(uint32_t unitUid) noexcept {
-    if (unitUid == 0u) {
-        return nullptr;
-    }
-    uint32_t idx = HashUid(unitUid) & kPendingTableMask;
-    for (uint32_t probe = 0; probe < kPendingProbeLimit; ++probe) {
-        auto& e = g_mp.Pending[idx];
-        if (e.UnitUid == unitUid) {
-            return &e;
-        }
-        if (e.UnitUid == 0u) {
-            return nullptr;
-        }
-        idx = (idx + 1u) & kPendingTableMask;
-    }
-    return nullptr;
-}
-
-PendingOrderEntry* FindOrInsertPending(uint32_t unitUid, int32_t currentFrame) noexcept {
-    if (unitUid == 0u) {
-        return nullptr;
-    }
-    uint32_t idx = HashUid(unitUid) & kPendingTableMask;
-    constexpr uint32_t kInvalid = ~0u;
-    uint32_t firstFreeOrExpired = kInvalid;
-    uint32_t oldestIdx = idx;
-    int32_t oldestFrame = 0x7FFFFFFF;
-
-    for (uint32_t probe = 0; probe < kPendingProbeLimit; ++probe) {
-        auto& e = g_mp.Pending[idx];
-        if (e.UnitUid == unitUid) {
-            return &e;
-        }
-        if (e.UnitUid == 0u) {
-            const uint32_t targetIdx = (firstFreeOrExpired != kInvalid) ? firstFreeOrExpired : idx;
-            auto& slot = g_mp.Pending[targetIdx];
-            slot = PendingOrderEntry{};
-            slot.UnitUid = unitUid;
-            return &slot;
-        }
-        if (firstFreeOrExpired == kInvalid && (e.Kind == PendingKind::None || currentFrame >= e.ExpireFrame)) {
-            firstFreeOrExpired = idx;
-        }
-        if (e.SentFrame < oldestFrame) {
-            oldestFrame = e.SentFrame;
-            oldestIdx = idx;
-        }
-        idx = (idx + 1u) & kPendingTableMask;
-    }
-
-    const uint32_t evictIdx = (firstFreeOrExpired != kInvalid) ? firstFreeOrExpired : oldestIdx;
-    auto& slot = g_mp.Pending[evictIdx];
-    slot = PendingOrderEntry{};
-    slot.UnitUid = unitUid;
-    return &slot;
 }
 
 bool IsMissionBlockedForRxRetarget(Mission m) noexcept {
@@ -488,11 +389,11 @@ void SendDiagnosticPing() noexcept {
 
     const uint32_t sampleUid = pSample ? static_cast<uint32_t>(pSample->UniqueID) : 0u;
     const uint16_t seq = ++g_mp.TxSeq;
-    const uint32_t payload2 = kMagicPrefix | static_cast<uint32_t>(seq);
+    const uint32_t payload2 = b3::EncodePingPayload2(seq);
     const int houseIdx = pPlayer->ArrayIndex;
 
     const bool ok = EnqueueArchiveSentinel(
-        houseIdx, sampleUid, MpB3Transport::kTagPing, payload2, kPingCheckByte, OrderDispatcher::kOutListSafeLimit);
+        houseIdx, sampleUid, MpB3Transport::kTagPing, payload2, b3::kPingCheckByte, OrderDispatcher::kOutListSafeLimit);
     if (ok) {
         ++g_mp.Stats.TxPing;
     }
@@ -520,7 +421,8 @@ void HandleRxPing(const EventClass* pEvent, HouseClass* pSenderHouse, int houseI
     const uint32_t payload2  = static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID);
     const uint8_t  chkByte   = pEvent->Archive.Whom2.m_RTTI;
 
-    if ((payload2 & 0xFFFF0000u) != kMagicPrefix || chkByte != kPingCheckByte) {
+    uint16_t seq = 0;
+    if (!b3::DecodePingPayload(payload2, chkByte, seq)) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][PING] ExecF=%d House=%d Whom2=0x%08lX Chk=0x%02X",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned long>(payload2), static_cast<unsigned>(chkByte));
@@ -528,7 +430,6 @@ void HandleRxPing(const EventClass* pEvent, HouseClass* pSenderHouse, int houseI
     }
 
     ++g_mp.Stats.RxPing;
-    const uint16_t seq = static_cast<uint16_t>(payload2 & 0xFFFFu);
     TechnoClass* pSample = ResolveAliveTechnoByUid(sampleUid);
     auto* pType = pSample ? pSample->GetTechnoType() : nullptr;
     const bool ownerOk = pSample && (pSample->Owner == pSenderHouse);
@@ -553,18 +454,15 @@ void HandleRxModeStatus(const EventClass* pEvent, HouseClass* pSenderHouse, int 
     const uint32_t payload2 = static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID);
     const uint8_t  chkByte  = pEvent->Archive.Whom2.m_RTTI;
 
-    if ((payload1 & 0xFFFF0000u) != kMagicPrefix ||
-        (payload2 & 0xFFFF0000u) != kMagicPrefix ||
-        chkByte != kStatusCheckByte) {
+    uint8_t protoVer = 0;
+    uint8_t rawMode = 0;
+    if (!b3::DecodeModeStatusPayload(payload1, payload2, chkByte, protoVer, rawMode)) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][STATUS] ExecF=%d House=%d P1=0x%08lX P2=0x%08lX Chk=0x%02X",
             Unsorted::CurrentFrame, houseIdx,
             static_cast<unsigned long>(payload1), static_cast<unsigned long>(payload2), static_cast<unsigned>(chkByte));
         return;
     }
-
-    const uint8_t protoVer = static_cast<uint8_t>((payload1 >> 8) & 0xFFu);
-    const uint8_t rawMode  = static_cast<uint8_t>(payload1 & 0xFFu);
 
     if (!g_mp.Admission.RecordMode(houseIdx, protoVer, rawMode)) {
         ++g_mp.Stats.RxBadPacket;
@@ -601,7 +499,7 @@ void HandleRxSilentRetarget(const EventClass* pEvent, HouseClass* pSenderHouse, 
     const uint32_t tgtUid  = static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID);
     const uint8_t  flags   = pEvent->Archive.Whom2.m_RTTI;
 
-    if ((flags & 0xF0u) != kRetargetMagicHi || (flags & kRetargetReservedMask) != 0u) {
+    if (!b3::IsValidRetargetFlags(flags)) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][RETARGET] ExecF=%d House=%d Flags=0x%02X",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(flags));
@@ -610,12 +508,7 @@ void HandleRxSilentRetarget(const EventClass* pEvent, HouseClass* pSenderHouse, 
 
     const bool isLocalPlayerSender = (pSenderHouse == HouseClass::CurrentPlayer);
     if (isLocalPlayerSender) {
-        if (auto* pe = FindPendingMutable(unitUid)) {
-            if (pe->Kind == PendingKind::Retarget && pe->TargetUid == tgtUid) {
-                pe->Kind = PendingKind::None;
-                pe->TargetUid = 0;
-            }
-        }
+        g_mp.Pending.ConsumeRetarget(unitUid, tgtUid);
     }
 
     // Only synchronized world facts may affect execution on players and observers.
@@ -767,15 +660,15 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
     const uint32_t payload2 = static_cast<uint32_t>(pEvent->Archive.Whom2.m_ID);
     const uint8_t  chkByte  = pEvent->Archive.Whom2.m_RTTI;
 
-    if ((payload2 & 0xFFFF0000u) != kMagicPrefix || chkByte != kCeaseCheckByte) {
+    uint8_t rawReason = 0;
+    const auto status = b3::DecodeCeaseFirePayload(payload2, chkByte, rawReason);
+    if (status == b3::CeaseDecodeStatus::BadMagic) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][CEASE] ExecF=%d House=%d P2=0x%08lX Chk=0x%02X",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned long>(payload2), static_cast<unsigned>(chkByte));
         return;
     }
-
-    const uint32_t rawReason = (payload2 >> 12) & 0x0Fu;
-    if (rawReason > static_cast<uint32_t>(CeaseFireReason::SolverClear)) {
+    if (status == b3::CeaseDecodeStatus::BadReason) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][CEASE-REASON] ExecF=%d House=%d Reason=%u P2=0x%08lX",
             Unsorted::CurrentFrame, houseIdx, static_cast<unsigned>(rawReason), static_cast<unsigned long>(payload2));
@@ -784,12 +677,7 @@ void HandleRxSilentCeaseFire(const EventClass* pEvent, HouseClass* pSenderHouse,
 
     const bool isLocalPlayerSender = (pSenderHouse == HouseClass::CurrentPlayer);
     if (isLocalPlayerSender) {
-        if (auto* pe = FindPendingMutable(unitUid)) {
-            if (pe->Kind == PendingKind::CeaseFire) {
-                pe->Kind = PendingKind::None;
-                pe->TargetUid = 0;
-            }
-        }
+        g_mp.Pending.ConsumeCeaseFire(unitUid);
     }
 
     TechnoClass* pUnit = ResolveAliveTechnoByUid(unitUid);
@@ -1026,7 +914,7 @@ void MpB3Transport::OnEventExecute(EventClass* pEvent) noexcept {
     }
 
     const int houseIdx = static_cast<int>(static_cast<signed char>(pEvent->HouseIndex));
-    if (houseIdx < 0 || houseIdx >= HouseClass::Array.Count || houseIdx >= kMaxTrackedHouses) {
+    if (houseIdx < 0 || houseIdx >= HouseClass::Array.Count || houseIdx >= b3::kMaxTrackedHouses) {
         ++g_mp.Stats.RxBadPacket;
         Logger::Log("[MP-B3][RX-BAD][HOUSE] ExecF=%d Tag=0x%02X HouseIdx=%d Count=%d",
             Unsorted::CurrentFrame, static_cast<unsigned>(tag), houseIdx, HouseClass::Array.Count);
@@ -1095,8 +983,8 @@ bool MpB3Transport::SubmitSilentRetarget(
     const uint32_t tgtUid  = static_cast<uint32_t>(pTarget->UniqueID);
 
     // In-flight deduplication & anti-chatter check
-    if (auto* pe = FindPendingMutable(unitUid)) {
-        if (pe->Kind == PendingKind::Retarget && frame < pe->ExpireFrame) {
+    if (const auto* pe = g_mp.Pending.Find(unitUid)) {
+        if (pe->Kind == b3::PendingKind::Retarget && frame < pe->ExpireFrame) {
             if (pe->TargetUid == tgtUid) {
                 ++g_mp.Stats.TxDedupSkip;
                 return false;
@@ -1120,13 +1008,7 @@ bool MpB3Transport::SubmitSilentRetarget(
         return false;
     }
 
-    uint8_t flags = kRetargetMagicHi;
-    if (isMoving) {
-        flags |= kRetargetFlagMove;
-    }
-    if (isSpecialChannel) {
-        flags |= kRetargetFlagSpecial;
-    }
+    const uint8_t flags = b3::EncodeRetargetFlags(isMoving, isSpecialChannel);
 
     if (!EnqueueArchiveSentinel(
             pPlayer->ArrayIndex, unitUid, kTagSilentRetarget, tgtUid, flags, kRetargetOutListLimit)) {
@@ -1138,13 +1020,7 @@ bool MpB3Transport::SubmitSilentRetarget(
     ++g_mp.TotalPacketsThisFrame;
     ++g_mp.Stats.TxRetarget;
 
-    if (auto* pe = FindOrInsertPending(unitUid, frame)) {
-        pe->Kind = PendingKind::Retarget;
-        pe->TargetUid = tgtUid;
-        pe->SentFrame = frame;
-        pe->ExpireFrame = frame + ComputeDynamicFlightTtl();
-        pe->Reason = 0;
-    }
+    g_mp.Pending.RecordRetarget(unitUid, tgtUid, frame, ComputeDynamicFlightTtl());
     return true;
 }
 
@@ -1169,8 +1045,8 @@ bool MpB3Transport::SubmitSilentCeaseFire(
     const uint32_t unitUid = static_cast<uint32_t>(pUnit->UniqueID);
 
     // Prevent 1-frame FastCeaseFireGuard from flooding identical CeaseFire packets while in flight
-    if (auto* pe = FindPendingMutable(unitUid)) {
-        if (pe->Kind == PendingKind::CeaseFire && frame < pe->ExpireFrame) {
+    if (const auto* pe = g_mp.Pending.Find(unitUid)) {
+        if (pe->Kind == b3::PendingKind::CeaseFire && frame < pe->ExpireFrame) {
             ++g_mp.Stats.TxDedupSkip;
             return false;
         }
@@ -1183,11 +1059,10 @@ bool MpB3Transport::SubmitSilentCeaseFire(
     }
 
     const uint16_t seq12 = static_cast<uint16_t>((++g_mp.TxSeq) & 0x0FFFu);
-    const uint32_t reasonBits = (static_cast<uint32_t>(reason) & 0x0Fu) << 12;
-    const uint32_t payload2 = kMagicPrefix | reasonBits | static_cast<uint32_t>(seq12);
+    const uint32_t payload2 = b3::EncodeCeaseFirePayload2(static_cast<uint8_t>(reason), seq12);
 
     if (!EnqueueArchiveSentinel(
-            pPlayer->ArrayIndex, unitUid, kTagSilentCeaseFire, payload2, kCeaseCheckByte, kCeaseOutListLimit)) {
+            pPlayer->ArrayIndex, unitUid, kTagSilentCeaseFire, payload2, b3::kCeaseCheckByte, kCeaseOutListLimit)) {
         ++g_mp.Stats.TxBudgetSkip;
         return false;
     }
@@ -1195,13 +1070,7 @@ bool MpB3Transport::SubmitSilentCeaseFire(
     ++g_mp.TotalPacketsThisFrame;
     ++g_mp.Stats.TxCease;
 
-    if (auto* pe = FindOrInsertPending(unitUid, frame)) {
-        pe->Kind = PendingKind::CeaseFire;
-        pe->TargetUid = 0;
-        pe->SentFrame = frame;
-        pe->ExpireFrame = frame + ComputeDynamicFlightTtl();
-        pe->Reason = static_cast<uint8_t>(reason);
-    }
+    g_mp.Pending.RecordCeaseFire(unitUid, static_cast<uint8_t>(reason), frame, ComputeDynamicFlightTtl());
     return true;
 }
 
@@ -1217,15 +1086,12 @@ bool MpB3Transport::BroadcastModeStatus(FireControlMode mode) noexcept {
         return false;
     }
 
-    const uint32_t payload1 =
-        kMagicPrefix |
-        (static_cast<uint32_t>(kProtocolVersion) << 8) |
-        static_cast<uint32_t>(mode);
+    const uint32_t payload1 = b3::EncodeModeStatusPayload1(kProtocolVersion, mode);
     const uint16_t seq = ++g_mp.TxSeq;
-    const uint32_t payload2 = kMagicPrefix | static_cast<uint32_t>(seq);
+    const uint32_t payload2 = b3::EncodeModeStatusPayload2(seq);
 
     const bool ok = EnqueueArchiveSentinel(
-        pPlayer->ArrayIndex, payload1, kTagModeStatus, payload2, kStatusCheckByte, OrderDispatcher::kOutListSafeLimit);
+        pPlayer->ArrayIndex, payload1, kTagModeStatus, payload2, b3::kStatusCheckByte, OrderDispatcher::kOutListSafeLimit);
     if (ok) {
         ++g_mp.Stats.TxStatus;
     }
@@ -1250,127 +1116,15 @@ uint32_t MpB3Transport::GetPendingRetargetTarget(uint32_t unitUid, int currentFr
     if (!Access().Transmit || unitUid == 0u) {
         return 0u;
     }
-    const auto* pe = FindPendingMutable(unitUid);
-    if (!pe || pe->Kind != PendingKind::Retarget || currentFrame >= pe->ExpireFrame) {
-        return 0u;
-    }
-    return pe->TargetUid;
+    return g_mp.Pending.GetPendingRetargetTarget(unitUid, currentFrame);
 }
 
 void MpB3Transport::ClearPendingUnit(uint32_t unitUid) noexcept {
-    if (auto* pe = FindPendingMutable(unitUid)) {
-        pe->Kind = PendingKind::None;
-        pe->TargetUid = 0;
-    }
+    g_mp.Pending.ClearUnit(unitUid);
 }
 
-void MpB3Transport::DrawMultiplayerHud(
-    bool compact,
-    int /*bulletCount*/,
-    int /*humanCmdCount*/,
-    const char* /*lastHumanCmd*/) noexcept {
-    if (Scope() != SessionScope::ExperimentalLan) {
-        return;
-    }
-    DSurface* pSurface = DSurface::Composite;
-    if (!pSurface) {
-        return;
-    }
-
-    const auto& sess = SessionClass::Instance;
-    const bool isReplay = IsReplayPlayback();
-    const bool isObs = isReplay || IsLocalSpectatorOrDefeated();
-    RectangleStruct rect = pSurface->GetRect();
-    Point2D pos1{ 14, 34 };
-    Point2D pos2{ 14, 52 };
-
-    if (!g_mp.Admission.Ready()) {
-        const auto color = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 180, 110));
-        pSurface->DrawText(IsProtocolBlocked() ? L"智能火控 [实验 LAN 不兼容，已停用]" :
-            L"智能火控 [等待实验 LAN 全员确认，含观战端]", &rect, &pos1, color, 0,
-            TextPrintType::UseGradPal | TextPrintType::Background);
-        return;
-    }
-
-    if (isObs) {
-        const COLORREF colObs = static_cast<COLORREF>(Drawing::RGB_To_Int(130, 235, 255));
-        wchar_t line1[224]{};
-        std::swprintf(line1, 224,
-            L"智能火控 [%ls同步·%S | 延迟:%df] | 同步执行 切靶:%u 停火:%u 拦截:%u | [F7]隐HUD",
-            isReplay ? L"录像" : L"观战",
-            GameModeName(sess.GameMode), sess.MaxAhead,
-            g_mp.Stats.RxRetarget, g_mp.Stats.RxCease, g_mp.Stats.RxStaleDrop);
-        pSurface->DrawText(line1, &rect, &pos1, colObs, 0, TextPrintType::UseGradPal | TextPrintType::Background);
-
-        if (!compact) {
-            wchar_t statusBuf[224]{};
-            int pos = std::swprintf(statusBuf, 224, L"选手状态:");
-            bool anyKnown = false;
-            for (int i = 0; i < kMaxTrackedHouses && pos < 190; ++i) {
-                if (g_mp.Admission.Modes[i].Known) {
-                    anyKnown = true;
-                    pos += std::swprintf(statusBuf + pos, 224 - pos, L" P%d[%ls]",
-                        i, ShortModeName(g_mp.Admission.Modes[i].Mode));
-                }
-            }
-            if (!anyKnown) {
-                std::swprintf(statusBuf + pos, 224 - pos, L" 暂无开启记录 (开局默认关闭)");
-            }
-            const COLORREF colObs2 = static_cast<COLORREF>(Drawing::RGB_To_Int(235, 235, 160));
-            pSurface->DrawText(statusBuf, &rect, &pos2, colObs2, 0, TextPrintType::UseGradPal | TextPrintType::Background);
-        }
-        return;
-    }
-
-    const auto mode = FireControlState::GetMode();
-    if (mode != FireControlMode::Off && !CanSubmitOrders()) {
-        const auto color = static_cast<COLORREF>(Drawing::RGB_To_Int(255, 180, 110));
-        pSurface->DrawText(L"智能火控 [等待模式同步，暂停发令]", &rect, &pos1, color, 0,
-            TextPrintType::UseGradPal | TextPrintType::Background);
-        return;
-    }
-    const auto& st2 = FireControlState::GetStats();
-
-    COLORREF colLine1 = static_cast<COLORREF>(Drawing::RGB_To_Int(195, 195, 195));
-    if (mode == FireControlMode::SelectedOnly) {
-        colLine1 = static_cast<COLORREF>(Drawing::RGB_To_Int(110, 235, 255));
-    } else if (mode == FireControlMode::AllUnits) {
-        colLine1 = static_cast<COLORREF>(Drawing::RGB_To_Int(120, 255, 150));
-    }
-    const COLORREF colLine2 = static_cast<COLORREF>(Drawing::RGB_To_Int(235, 235, 160));
-
-    if (compact) {
-        wchar_t line1[200]{};
-        if (mode == FireControlMode::Off) {
-            std::swprintf(line1, 200,
-                L"智能火控 [联机B3·关闭 | 延迟:%df] | [F8]开启/切模式 [F7]隐HUD",
-                sess.MaxAhead);
-        } else {
-            std::swprintf(line1, 200,
-                L"智能火控 [联机B3·%ls | 延迟:%df] | 托管:%d 切靶:%u | [F8]模式 [F7]隐HUD",
-                ShortModeName(mode), sess.MaxAhead, st2.LastCycleManaged, st2.TotalSilentRetargets);
-        }
-        pSurface->DrawText(line1, &rect, &pos1, colLine1, 0, TextPrintType::UseGradPal | TextPrintType::Background);
-        return;
-    }
-
-    wchar_t line1[224]{};
-    wchar_t line2[224]{};
-    std::swprintf(line1, 224,
-        L"智能火控 [联机B3·%ls | %S 延迟:%df] | 纳管:%d(移射:%d 让权:%d) | 切靶:%u 熔断:%u | %.0fus",
-        FireControlState::GetModeDisplayName(mode),
-        GameModeName(sess.GameMode), sess.MaxAhead,
-        st2.LastCycleManaged, st2.LastCycleMovingFire, st2.LastCycleSkippedManual,
-        st2.TotalSilentRetargets, st2.TotalCeaseFireBreaks, st2.LastCycleUs);
-
-    std::swprintf(line2, 224,
-        L"发包(切:%u 停:%u 去重:%u 限流:%u) 收包(切:%u 停:%u 拦截:%u) 队列:%d | [Shift+F7]极简 [Shift+F12]同步检测",
-        g_mp.Stats.TxRetarget, g_mp.Stats.TxCease, g_mp.Stats.TxDedupSkip, g_mp.Stats.TxBudgetSkip,
-        g_mp.Stats.RxRetarget, g_mp.Stats.RxCease, g_mp.Stats.RxStaleDrop,
-        EventClass::OutList.Count);
-
-    pSurface->DrawText(line1, &rect, &pos1, colLine1, 0, TextPrintType::UseGradPal | TextPrintType::Background);
-    pSurface->DrawText(line2, &rect, &pos2, colLine2, 0, TextPrintType::UseGradPal | TextPrintType::Background);
+const LanAdmission& MpB3Transport::GetAdmission() noexcept {
+    return g_mp.Admission;
 }
 
 const MpB3Stats& MpB3Transport::GetStats() noexcept {

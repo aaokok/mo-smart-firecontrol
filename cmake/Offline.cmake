@@ -13,9 +13,13 @@ if(SFC_BUILD_SIM)
         src/solver/special_channels.cpp
         sim/offline_ares_stub.cpp
         sim/rules_loader.cpp
-        sim/sim_unit_tests.cpp
+        sim/arena/arena_combat.cpp
+        sim/arena/arena_movement.cpp
+        sim/arena/arena_runner.cpp
+        sim/tests/synthetic_unit_tests.cpp
+        sim/tests/real_rules_unit_tests.cpp
+        sim/tests/wave_mechanics_tests.cpp
         sim/sim_arena.cpp
-        sim/sim_real_arena.cpp
         sim/snapshot_replay.cpp
         sim/main.cpp
     )

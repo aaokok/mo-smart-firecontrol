@@ -74,7 +74,5 @@ git clone --depth 1 https://github.com/CnCNet/yrpp-spawner.git
   - `Can_Capture` / `Can_Warp_Target`（纯只读无 RNG；仅 `Overload_Damage` 和 `Free_Random` 用 RNG）
 
 ### D. 本项目配套技术文档（`docs/`）
-- [docs/02-architecture-design.md](../02-architecture-design.md)：整体插件架构与双轨设计
-- [docs/03-algorithm-design.md](../03-algorithm-design.md)：V2 四通道贪心求解算法规范
-- [docs/05-mo-hidden-mechanics-catalog.md](../05-mo-hidden-mechanics-catalog.md)：MO 3.3.6 隐藏机制大全（反转火力、无敌壳、冰冻、心控、Ares 护甲）
-- [docs/06-source-verification-notes.md](../06-source-verification-notes.md)：Ares 3.0 (`0x5FC37EF6`) 侵入槽偏移与 ABI 安全实测记录
+- [docs/01-architecture-and-solver.md](../01-architecture-and-solver.md)：现行总体架构、V2 四通道求解器与双轨设计基线
+- [docs/02-mo-mechanics-and-hooks.md](../02-mo-mechanics-and-hooks.md)：MO 3.3.6 隐藏机制大全、Ares 3.0 (`0x5FC37EF6`) 侵入槽偏移与 9 Hook 核验记录

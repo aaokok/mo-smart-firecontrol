@@ -115,6 +115,7 @@ public:
     // Draw Multiplayer / Observer HUD (called from Hook D @ 0x004F4583).
     static void DrawMultiplayerHud(bool compact, int bulletCount, int humanCmdCount, const char* lastHumanCmd) noexcept;
 
+    static const LanAdmission& GetAdmission() noexcept;
     static const MpB3Stats& GetStats() noexcept;
 };
 

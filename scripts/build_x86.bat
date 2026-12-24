@@ -59,7 +59,7 @@ if not exist "%DLL_AUTO%" (
 
 echo.
 echo [VERIFY] Running four-way hook collision check on Debug Edition...
-python "%ROOT%\tools\check_ares_hooks.py" --verify-dll "%DLL_DEBUG%"
+python "%ROOT%\tools\checks\check_ares_hooks.py" --verify-dll "%DLL_DEBUG%"
 if errorlevel 1 (
     echo [ERROR] Post-build Debug DLL verification FAILED!
     exit /b 1
@@ -67,7 +67,7 @@ if errorlevel 1 (
 
 echo.
 echo [VERIFY] Running four-way hook collision check on Auto Clean Edition...
-python "%ROOT%\tools\check_ares_hooks.py" --verify-dll "%DLL_AUTO%"
+python "%ROOT%\tools\checks\check_ares_hooks.py" --verify-dll "%DLL_AUTO%"
 if errorlevel 1 (
     echo [ERROR] Post-build Auto DLL verification FAILED!
     exit /b 1

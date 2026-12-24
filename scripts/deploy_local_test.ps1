@@ -17,7 +17,7 @@ $TargetDll     = Join-Path $GameDir "SmartFireControl.dll"
 $StrayAutoDll  = Join-Path $GameDir "SmartFireControl_Auto.dll"
 $GameLog       = Join-Path $GameDir "SmartFireControl.log"
 $SyringeLog    = Join-Path $GameDir "syringe.log"
-$TestMapSrc    = Join-Path $Root "tools\Game Map\test2_mp.map"
+$TestMapSrc    = Join-Path $Root "tools\maps\test2_mp.map"
 $TestMapDst    = Join-Path $GameDir "Maps\Custom\test2_mp.map"
 $CollectedLogDir = Join-Path $Root "build\logs"
 
@@ -31,7 +31,7 @@ switch ($Action) {
         }
 
         Write-Host "[VERIFY] Running pre-deploy four-way collision check ($Edition edition)..."
-        & python (Join-Path $Root "tools\check_ares_hooks.py") --game-dir $GameDir --verify-dll $BuiltDll
+        & python (Join-Path $Root "tools\checks\check_ares_hooks.py") --game-dir $GameDir --verify-dll $BuiltDll
         if ($LASTEXITCODE -ne 0) {
             throw "Pre-deploy DLL verification failed. Aborting install."
         }

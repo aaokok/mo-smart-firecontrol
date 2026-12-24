@@ -26,6 +26,7 @@ set(SFC_DLL_SOURCES
     src/bridge/logger.cpp
     src/bridge/ares_interop.cpp
     src/bridge/mp_b3_transport.cpp
+    src/bridge/mp_b3_hud.cpp
     src/control/fire_control_state.cpp
     src/control/order_dispatcher.cpp
     src/solver/damage_matrix_cache.cpp
@@ -38,6 +39,7 @@ set(SFC_DLL_SOURCES
     src/solver/special_channels.cpp
     src/solver/fire_control_solver.cpp
     src/hooks/probe_hooks.cpp
+    src/hooks/probe_snapshot_dump.cpp
 )
 
 # Both editions share a compatibility fingerprint. Reconfigure on source

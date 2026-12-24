@@ -22,8 +22,8 @@
 | **单机/联机统一发令漏斗** | [src/control/order_dispatcher.h](../../src/control/order_dispatcher.h) / [src/control/order_dispatcher.cpp](../../src/control/order_dispatcher.cpp) | 单机走 0 延迟直写（`Execute*Direct`），联机自动转走 `MpB3Transport`，从架构上杜绝本地误改帧同步状态 |
 | **Hook 挂载与生命周期** | [src/hooks/probe_hooks.cpp](../../src/hooks/probe_hooks.cpp) | 9 个零冲突 `.syhks00` Hook（含 `Hook E @ 0x004C6CB0`）、实验 LAN 全员兼容确认、手动点击延迟补偿（`+MaxAhead`）与在途表清理 |
 | **求解器与 1 帧熔断护盾** | [src/solver/fire_control_solver.cpp](../../src/solver/fire_control_solver.cpp) / [src/solver/shooter_builder.cpp](../../src/solver/shooter_builder.cpp) / [src/solver/cease_fire_guard.cpp](../../src/solver/cease_fire_guard.cpp) | 联机虚拟目标前瞻（`GetPendingRetargetTarget` 防延迟窗口内过量集火）、分原因停火熔断（防反转治疗/无敌壳/心灵过载/友军误伤） |
-| **四方 Hook 冲突检验脚本** | [tools/check_ares_hooks.py](../../tools/check_ares_hooks.py) | 自动校验 `SmartFireControl.dll` 的 `.syhks00` 与 `Ares.dll` / `Ares.dll.inj` / `cncnet5.dll` / `cncnet5mo.dll` / `gamemd.exe` 零字节重叠 |
-| **联机对称全图测试图** | [tools/Game Map/test2_mp.map](../../tools/Game%20Map/test2_mp.map) | 移除单机 `TAction 16`，使用 5 阵营基地车 `SpySat=yes` 实现联机双端 100% 对称开全图 |
+| **四方 Hook 冲突检验脚本** | [tools/checks/check_ares_hooks.py](../../tools/checks/check_ares_hooks.py) | 自动校验 `SmartFireControl.dll` 的 `.syhks00` 与 `Ares.dll` / `Ares.dll.inj` / `cncnet5.dll` / `cncnet5mo.dll` / `gamemd.exe` 零字节重叠 |
+| **联机对称全图测试图** | [tools/maps/test2_mp.map](../../tools/maps/test2_mp.map) | 移除单机 `TAction 16`，使用 5 阵营基地车 `SpySat=yes` 实现联机双端 100% 对称开全图 |
 
 ---
 

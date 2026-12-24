@@ -23,10 +23,10 @@ AI=4D34BF39
      - 现象：即便一次探针键都没按、自动火控关闭，双方一交火立刻不同步。
      - 证据：`SYNC0.TXT` 显示 `House[0]: Visionary=1, House[1]: Visionary=0`。
      - 根因：单人地图触发器 `TAction 16`（`Reveal All Map`）只对本机 `PlayerPtr` 调用 `Map.Map_Cell`，导致主机与客机视野状态不对称。
-     - 修复：联机全图测试地图必须删除 `Action 16`，改用原版联机对称方案——给全部 5 阵营主基地（`GACNST`/`NACNST`/`YACNST`/`YACXST`/`FACNST`）配置 `SpySat=yes` + `FreeRadar=yes`（见 [tools/Game Map/test2_mp.map](../../tools/Game%20Map/test2_mp.map)）。
+     - 修复：联机全图测试地图必须删除 `Action 16`，改用原版联机对称方案——给全部 5 阵营主基地（`GACNST`/`NACNST`/`YACNST`/`YACXST`/`FACNST`）配置 `SpySat=yes` + `FreeRadar=yes`（见 [tools/maps/test2_mp.map](../../tools/maps/test2_mp.map)）。
 3. **看 `Random` 种子与 `Units` 段**：
    - 若 `Random` 种子先分歧 -> 排查是否有代码在仅本机路径误调了带 RNG 的引擎函数（如 `GetROF`、`GreatestThreat`）。
-   - 若某单位的 `Target` 先分歧 -> 检查 [SmartFireControl.log](file:///d:/心灵终结/SmartFireControl.log) 确认双方是否都加载了**同一版本** `SmartFireControl.dll`（核对 `[DLL]` / `[HANDSHAKE]` 与 `Shift+F12` 回包）。
+   - 若某单位的 `Target` 先分歧 -> 检查游戏目录下的 `SmartFireControl.log` 确认双方是否都加载了**同一版本** `SmartFireControl.dll`（核对 `[DLL]` / `[HANDSHAKE]` 与 `Shift+F12` 回包）。
 
 ### 第三步：核对 `SmartFireControl.log` 联机遥测
 打开双方的 `d:\心灵终结\SmartFireControl.log`，重点看 `[MP-B3][NET]` 行：
@@ -49,7 +49,7 @@ AI=4D34BF39
 | 联机自定义全图测试图一交火就不同步 | 地图使用了单人触发 `Action 16 (Reveal All Map)` | 改用 `SpySat=yes` 全阵营基地开全图（参考 `test2_mp.map`） |
 | 实验 LAN 持续等待或显示已停用 | 缺少参与端、人数不一致、观战端公告无法送达或指纹不同 | 对照 [B3 v2 全员确认](01-b3-protocol-and-architecture.md) 检查各端日志、实验配置、同批构建与规则。不要降低人数或混用旧 DLL。 |
 | `GameMode` 在 `Scenario_Start` 时打印 `4` 而非 `3(LAN)` | 引擎在 `Scenario_Start` 时尚未跑完 `Create_Connections` | 联机模式判断与默认 `Off` 初始化必须放在 Hook A 首个逻辑帧，不可依赖 `Scenario_Start` 时的 `GameMode` |
-| `tools/check_ares_hooks.py` 漏检 `cncnet5.dll` 补丁 | `cncnet5.dll` `.patch` 节第 60 项为 0 长度占位 | 脚本已修复跳过 0 长度项，确保全部 67 条补丁全量校验 |
+| `tools/checks/check_ares_hooks.py` 漏检 `cncnet5.dll` 补丁 | `cncnet5.dll` `.patch` 节第 60 项为 0 长度占位 | 脚本已修复跳过 0 长度项，确保全部 67 条补丁全量校验 |
 
 ---
 
