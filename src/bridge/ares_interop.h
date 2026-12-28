@@ -91,7 +91,7 @@ public:
     static double ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t armorIdx) noexcept;
 
     // Unified query: prefers AresRawVector direct read, falls back gracefully if unavailable
-    static bool QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept;
+    static bool QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out, bool* fallback = nullptr) noexcept;
 
     // Read closed-source Ares 3.0 TechnoExt fields via TechnoClass + 0x154
     static AresTechnoExtInfo ReadTechnoExt(const TechnoClass* pTechno) noexcept;

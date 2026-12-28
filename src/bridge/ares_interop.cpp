@@ -137,13 +137,15 @@ double AresInterop::ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t arm
     return static_cast<double>(total) / static_cast<double>(probeDmg);
 }
 
-bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
+bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out, bool* fallback) noexcept {
+    if (fallback) *fallback = false;
     if (!pWH) {
         return false;
     }
     if (ReadVersesDirect(pWH, armorIdx, out)) {
         return true;
     }
+    if (fallback) *fallback = true;
     const double v = ReadVersesFallback(pWH, armorIdx);
     if (!std::isfinite(v)) {
         return false;

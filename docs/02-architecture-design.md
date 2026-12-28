@@ -112,10 +112,10 @@ flowchart TD
   - `MinRangeLeptons` / `MaxRangeLeptons`（原生 `Lepton` 整型）与 `IsSelfRootOnFire`（如走鹃 `[ROADR]` 开火自定身标记）。
 
 ### 4.2 零截断伤害倍率与 `PassiveAcquire` 缓存（`DamageMatrixCache`）
-- **存储结构**：固定大小**开放寻址静态哈希表**（`16,384` 槽位 × `12 B` ≈ **`192 KB`**，常驻 CPU L2 Cache，零堆分配），键为 `(WarheadTypeIdx, ArmorTypeIdx)`，值存 `EffectiveVerses`、`CanPassiveAcquire`、`CanForceFire`、`IsImmune`。
+- **存储结构**　固定开放寻址静态哈希表有 16,384 个 16 字节槽位，共 256 KiB。键为弹头指针和护甲索引，值保留双精度倍率、索敌标志、有效位和兜底标志。逐发结算另见[单发伤害](21-hit-damage.md)。
 - **填充策略（修复 `GetTotalDamage(10000)` 被 `MaxDamage` 截断坑）**：
   1. **首选路径（Ares 3.0 时间戳校验通过时）**：启动时校验已加载 `Ares.dll` PE 时间戳为 `0x5FC37EF6`（或 `0x61DAA114`）。缓存 Miss 时经侵入式填充槽 **`WarheadTypeClass + 0x1CC` → `AresWarheadTypeExt*` → `+0x24`** 读取 `VersesData`（使用 **POD 三指针结构体** `{ const VersesData* first, last, end; }` 而非 `std::vector`，彻底杜绝 Debug/Release `_ITERATOR_DEBUG_LEVEL` ABI 错位），经指针非空与下标边界检查后一次同时取得高精度 `double Verses` 及 `ForceFire` / `Retaliate` / `PassiveAcquire` 三布尔位（耗时 ~5 ns，零截断、兼容负伤治疗弹头）。
-  2. **兜底路径（时间戳不匹配或指针异常时）**：调用纯只读的 Ares Hooked `MapClass::GetTotalDamage(probeDmg, pWH, armor, 0)`（其中 `probeDmg = min(100, RulesClass::Instance->MaxDamage / 4)` 且恒为正数，避开 `MaxDamage` 截断与负伤害短路），并结合 `CanAutoTargetObject`（仅限人类阵营安全调用）推断 `CanPassiveAcquire`。
+  2. **兜底路径（时间戳不匹配或指针异常时）**：调用纯只读的 Ares Hooked `MapClass::GetTotalDamage(probeDmg, pWH, armor, 0)`（其中 `probeDmg = min(100, RulesClass::Instance->MaxDamage / 4)` 且恒为正数，避开 `MaxDamage` 截断与负伤害短路），以反推倍率大于 0.025 估算 `CanPassiveAcquire`。
 
 ### 4.3 原生武器与开火可行性解析（100% 纯函数收口）
 - 统一在 **Step 2** 对每个活跃射手预解析一次当前生效武器：复用 100% 纯只读的 Ares Hooked **`TechnoClass::SelectWeapon` (`0x6F3330`)**（自动覆盖 `NoAmmoWeapon`、`Gunner` 多功能车、`OpenTopped`、自定义护甲 `Verses`、老兵武器）与 **`TechnoClass::GetFireError` (`0x6FC0B0`)**（自动覆盖 `DisableWeapons`、弹药消耗、`ForceFire`、`PsionicsImmune`、`CaptureManager::CanCapture`）。
@@ -137,7 +137,7 @@ flowchart TD
 
 | 指标 | 目标上限 / 预算 | 保障措施 |
 | :--- | :--- | :--- |
-| 单次求解耗时（`100v100` 高压团战） | 稳态预计 **`0.11 ~ 0.19 ms`**<br>（目标 `< 0.3 ms`，硬红线 `0.5 ms`） | `4 KB` L1 静态链表网格 + `192 KB` L2 静态哈希表 + `O(B)` 轻量弹丸累加（`< 10 μs`）+ Step 3 零引擎函数调用 + AOE Top-3 精算 |
+| 单次求解耗时（`100v100` 高压团战） | 稳态预计 **`0.11 ~ 0.19 ms`**<br>（目标 `< 0.3 ms`，硬红线 `0.5 ms`） | `4 KB` L1 静态链表网格 + `256 KiB` 静态哈希表 + 弹丸及其周边目标计账 + Step 3 零引擎函数调用 + AOE Top-5 精算，见[实测开销](22-volley-forecast.md) |
 | 常驻内存占用 | **`~256 KB`**（战斗帧**零 `malloc/new`**） | 全部快照、网格与缓存采用编译期静态预分配数组 |
 | 运行频率 | 每 `4` 逻辑帧（30 FPS 下 `7.5 Hz`） | 降频调度；极限 `> 150` 己方单位自动分 2 片轮转，单次仍 `< 0.25 ms` |
 | 指令队列与寻路保护 | 轨 1 零延迟静默写靶；轨 2 `<= 20` 条/帧 且 `OutList.Count < 110` | 差分发送 + `RangeMarginLeptons` 防边缘追击 + 移动开火 (`OpportunityFire && !DeployToFire`) 零刹停 + 保护 Planning Mode 与 `Ctrl+点击` 强攻 |

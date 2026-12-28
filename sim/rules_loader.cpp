@@ -58,7 +58,12 @@ double ParsePercentVal(const std::string& v, double defaultVal) noexcept {
     double val = std::strtod(v.c_str(), &endp);
     if (endp == v.c_str()) return defaultVal;
     if (*endp == '%') {
-        val *= 0.01;
+        // Ares' live percentage table rounds the ratio towards zero.
+        // Preserve the side of integer boundaries (e.g. ApocalypseWH 80%).
+        double ratio = val / 100.0;
+        if (std::fma(ratio, 100.0, -val) * val > 0.0)
+            ratio = std::nextafter(ratio, 0.0);
+        return ratio;
     }
     return val;
 }
@@ -109,6 +114,7 @@ struct ArmorDef {
 };
 
 struct WarheadParsed {
+    hit::Warhead Impact{};
     std::string Name;
     uint32_t    Id = 0u;
     double      CellSpread = 0.0;
@@ -117,6 +123,7 @@ struct WarheadParsed {
     bool        AffectsEnemies = true;
     bool        MindControl = false;
     bool        Temporal = false;
+    double      HealthFactor = 0.0;
     int32_t     EmpDuration = 0;
     int32_t     EmpCap = -1;
     int32_t     DisableWeaponsDuration = 0;
@@ -128,7 +135,7 @@ struct WarheadParsed {
     double      AttachEffectRofMult = 1.0;
 
     struct VEntry {
-        float Verses = 1.0f;
+        double Verses = 1.0;
         bool  PA = true;
         bool  FF = true;
         bool  Ret = true;
@@ -175,11 +182,19 @@ struct RulesMoDb::Impl {
         }
 
         if (const IniSection* sec = FindSection(whName)) {
+            wp.Impact.Flags = sec->GetBool("penetratesbunker", false) ? hit::Penetrating : hit::Ordinary;
+            if (sec->GetBool("radiation", false)) wp.Impact.Flags |= hit::Radiation;
+            if (sec->GetBool("poison", false)) wp.Impact.Flags |= hit::Poison;
+            if (sec->GetBool("psychicdamage", false)) wp.Impact.Flags |= hit::Psychic;
+            if (const auto* prone = sec->Get("pronedamage"))
+                wp.Impact.ProneDamage = ParsePercentVal(*prone, 0.5);
+            else wp.Impact.ProneDamage = 0.5;
             wp.CellSpread                = sec->GetDouble("cellspread", 0.0);
             wp.PercentAtMax              = static_cast<float>(sec->GetDouble("percentatmax", 1.0));
             wp.AffectsAllies             = sec->GetBool("affectsallies", true);
             wp.AffectsEnemies            = sec->GetBool("affectsenemies", true);
             wp.MindControl               = sec->GetBool("mindcontrol", false);
+            wp.HealthFactor = std::clamp(sec->GetDouble("temporal.healthfactor", 0.0), 0.0, 1.0);
             wp.Temporal                  = sec->GetBool("temporal", false);
             wp.EmpDuration               = sec->GetInt("emp.duration", 0);
             wp.EmpCap                    = sec->GetInt("emp.cap", -1);
@@ -200,7 +215,7 @@ struct RulesMoDb::Impl {
                     std::string tok = comma ? TrimStr(p, comma) : TrimStr(p, p + std::strlen(p));
                     const double val = ParsePercentVal(tok, 1.0);
                     auto& e = wp.VersesVec[idx];
-                    e.Verses = static_cast<float>(val);
+                    e.Verses = val;
                     e.FF     = (std::fabs(val) > 0.0001);
                     e.Ret    = (std::fabs(val) > 0.0101);
                     e.PA     = (std::fabs(val) > 0.0201);
@@ -213,7 +228,7 @@ struct RulesMoDb::Impl {
             // 2. Collect explicit Versus.<armor>[.PassiveAcquire/.ForceFire/.Retaliate] overrides
             struct OverrideFlags {
                 bool HasVal = false;
-                float Val = 0.0f;
+                double Val = 0.0;
                 bool HasPA = false, PA = false;
                 bool HasFF = false, FF = false;
                 bool HasRet = false, Ret = false;
@@ -234,7 +249,7 @@ struct RulesMoDb::Impl {
                 const int aIdx = ait->second;
                 if (dot == std::string::npos) {
                     ov[aIdx].HasVal = true;
-                    ov[aIdx].Val = static_cast<float>(ParsePercentVal(kv.second, 0.0));
+                    ov[aIdx].Val = ParsePercentVal(kv.second, 0.0);
                 } else {
                     const std::string sub = rest.substr(dot + 1);
                     if (sub == "passiveacquire") {
@@ -400,8 +415,9 @@ struct RulesMoDb::Impl {
         }
         if (out.Burst > 1) {
             for (int b = 0; b < out.Burst - 1; ++b) {
-                const int idx = (b < 4) ? b : 3;
-                interShotSum += out.BurstDelays[idx];
+                const int delay = b < 4 ? out.BurstDelays[b] : 4;
+                interShotSum += delay;
+                out.SpacedBurst |= delay >= 15;
             }
         }
         out.EffROF = std::max(1.0, static_cast<double>(out.ROF + interShotSum));
@@ -413,13 +429,14 @@ struct RulesMoDb::Impl {
         if (IsDummyWarheadName(wp.Name) && !out.IsSuicide) {
             return false;
         }
-        out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(wp.CellSpread * 256.0));
-        const auto carrierRadius = out.SplashRadiusLeptons;
+        out.SplashRadiusLeptons = static_cast<int32_t>(wp.CellSpread * 256.0);
+        out.Impact = wp.Impact;
         out.PercentAtMax = wp.PercentAtMax;
         out.AffectsAllies = wp.AffectsAllies;
         out.AffectsEnemies = wp.AffectsEnemies;
         out.IsMindControl = wp.MindControl;
         out.IsTemporal = wp.Temporal;
+        out.TemporalHealthFactor = wp.HealthFactor;
 
         // Projectile flags (matching YR & shooter_builder.cpp:124-130)
         const std::string projName = wSec->GetStr("projectile");
@@ -467,7 +484,17 @@ struct RulesMoDb::Impl {
                                 out.WarheadId = abWhId;
                                 out.Damage = abDmg * static_cast<double>(cluster);
                                 out.VolleyDamage = out.Damage * static_cast<double>(out.Burst);
-                                out.SplashRadiusLeptons = static_cast<int32_t>(std::lround(abWp.CellSpread * 256.0));
+                                out.SplashRadiusLeptons = static_cast<int32_t>(abWp.CellSpread * 256.0);
+                                out.Impact = abWp.Impact;
+                                out.SubRounds = cluster;
+                                out.Promoted = true;
+                                if (pSec->GetBool("splits", false) && pSec->GetBool("aroundtarget", true)) {
+                                    const auto* childProj = FindSection(abSec->GetStr("projectile"));
+                                    out.Split.Count = std::max(1, pSec->GetInt("cluster", 1));
+                                    if (const auto* keep = pSec->Get("retargetaccuracy"))
+                                        out.Split.Keep = std::clamp(ParsePercentVal(*keep, 0), 0.0, 1.0);
+                                    out.Split.CanAA = childProj && childProj->GetBool("aa", false);
+                                }
                                 out.PercentAtMax = abWp.PercentAtMax;
                                 out.AffectsAllies = abWp.AffectsAllies;
                                 out.AffectsEnemies = abWp.AffectsEnemies;
@@ -478,14 +505,13 @@ struct RulesMoDb::Impl {
                                 // Other carriers keep the pre-existing proxy and cannot recurse.
                                 const double range = wSec->GetDouble("projectilerange", 0);
                                 const int count = pSec->GetInt("cluster", 1);
-                                if (pSec->GetBool("splits", false) && pSec->GetBool("aroundtarget", false)
-                                    && count > 1 && count <= 64 && range > 0 && range <= 512 && carrierRadius > 0) {
+                                if (out.Split.Count > 1 && count <= 64 && range > 0 && range <= 512) {
                                     auto child = std::make_shared<RealWeaponDef>();
                                     if (ParseWeapon(abName, nullptr, false, *child, false) && child->FlightSpeed > 0) {
                                         out.Fragment = child;
                                         out.Cluster = count;
                                         out.SplitRange = static_cast<int>(std::lround(range * 256));
-                                        out.SplitRadius = carrierRadius;
+                                        out.SplitRadius = 5 * 256;
                                     }
                                 }
                             }
@@ -717,6 +743,7 @@ bool RulesMoDb::LoadFromIni(const char* iniPath) noexcept {
     m_minDamage = cd ? std::max(0, cd->GetInt("mindamage", 1)) : 1;
     m_maxDamage = cd ? std::max(1, cd->GetInt("maxdamage", 1000)) : 1000;
     m_minDamage = std::min(m_minDamage, m_maxDamage);
+    m_rangeParams.MaxDamage = m_maxDamage;
 
     // 4. Populate offline Ares stub with full 734 x 249 matrix
     ApplyToOfflineStub();
@@ -811,16 +838,30 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.HasTurret = sec->GetBool("turret", true);
     u.JumpjetSpeed = sec->GetDouble("jumpjetspeed", rawSpeed);
     u.IsInfantry = ToLowerStr(sec->GetStr("category")) == "soldier";
-    if (const auto* list = m_impl->FindSection("InfantryTypes")) {
-        u.InfantryType = std::any_of(list->Ordered.begin(), list->Ordered.end(),
+    u.TypeKey = static_cast<uint32_t>(m_impl->UnitCache.size()) + 1;
+    if (sec->GetBool("immune", false)) u.DefenseFlags |= hit::Immune;
+    if (sec->GetBool("immunetoradiation", false)) u.DefenseFlags |= hit::Radiation;
+    if (sec->GetBool("immunetopoison", false)) u.DefenseFlags |= hit::Poison;
+    if (sec->GetBool("immunetopsionicweapons", false)) u.DefenseFlags |= hit::Psychic;
+    u.TypeImmune = sec->GetBool("typeimmune", false);
+    auto listed = [&](const char* section) {
+        const auto* list = m_impl->FindSection(section);
+        return list && std::any_of(list->Ordered.begin(), list->Ordered.end(),
             [&](const auto& entry) { return ToLowerStr(entry.second) == key; });
-    }
-    if (u.InfantryType) {
-        if (const auto* countries = m_impl->FindSection("Countries")) {
-            if (const auto* country = m_impl->FindSection(countries->GetStr("0"))) {
-                const double armor = country->GetDouble("armorinfantrymult", 1.0);
-                if (std::isfinite(armor) && armor > 0) u.WaveArmor = armor;
-            }
+    };
+    u.InfantryType = listed("InfantryTypes");
+    u.IsAircraft = listed("AircraftTypes");
+    const bool building = listed("BuildingTypes");
+    if (building && !sec->GetBool("canc4", true)) u.DefenseFlags |= hit::NonC4Building;
+    const char* armorKey = u.InfantryType ? "armorinfantrymult" :
+        listed("VehicleTypes") ? "armorunitsmult" : listed("AircraftTypes") ? "armoraircraftmult" :
+        building ? (ToLowerStr(sec->GetStr("buildcat")) == "combat"
+            ? "armordefensesmult" : "armorbuildingsmult") : nullptr;
+    if (const auto* countries = m_impl->FindSection("Countries"); countries && armorKey) {
+        if (const auto* country = m_impl->FindSection(countries->GetStr("0"))) {
+            const double armor = country->GetDouble(armorKey, 1.0);
+            if (std::isfinite(armor) && armor > 0) u.WaveArmor = static_cast<float>(armor);
+            else u.DefenseFlags |= hit::FallbackArmor;
         }
     }
     u.LeadershipRating = sec->GetInt("leadershiprating", 0);
@@ -940,7 +981,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
             u.SlotChannel[wi] = ChannelBits::Direct;
         }
         double dps = (w.VolleyDamage * 30.0) / w.EffROF;
-        if (w.SplashRadiusLeptons >= solver_cfg::kAoeMinRadiusLeptons) dps *= 1.35;
+        if (w.SplashRadiusLeptons >= solver_cfg::kThreatAoeRadiusLeptons) dps *= 1.35;
         if (w.RadLevel > 0) dps += static_cast<double>(w.RadLevel) * 0.25;
         if (dps > maxDps) maxDps = dps;
     }
@@ -1032,8 +1073,16 @@ ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotId
     rw.SplashRadiusSq = static_cast<int64_t>(w.SplashRadiusLeptons) * static_cast<int64_t>(w.SplashRadiusLeptons);
     rw.RadLevel = w.RadLevel;
     rw.PercentAtMax = w.PercentAtMax;
+    rw.Impact = w.Impact;
     rw.BaseVolleyDmg = w.VolleyDamage;
+    if (w.Damage > 0 && !w.IsTemporal && !w.IsMindControl && !w.IsControlOnly)
+    {
+        rw.Split = w.Split;
+        rw.Rounds = RemainingShots(w.Burst, 0, w.SpacedBurst);
+        rw.BaseVolleyDmg = rw.Rounds * (w.Damage / w.SubRounds);
+    }
     rw.EffROF = (w.EffROF >= 1.0) ? w.EffROF : 15.0;
+    if (w.SpacedBurst && w.Burst > 1) rw.EffROF /= w.Burst;
     rw.SlotIdx = slotIdx;
     rw.ControlMask = w.ControlMask;
     rw.CanAG = w.CanAG;
@@ -1041,7 +1090,7 @@ ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotId
     rw.OmniFire = w.OmniFire;
     rw.AffectsAllies = w.AffectsAllies;
     rw.HasRadiation = (w.RadLevel > 0);
-    rw.IsAoe = (w.SplashRadiusLeptons >= solver_cfg::kAoeMinRadiusLeptons) || (w.RadLevel > 0);
+    rw.IsAoe = w.SplashRadiusLeptons > 0 || w.RadLevel > 0 || rw.Split.Count > 0;
     rw.IsLocomotor = false;
     rw.IsArcing = w.IsArcing;
     rw.IsInaccurate = w.IsInaccurate;
@@ -1050,6 +1099,8 @@ ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotId
     rw.SubjectToObstacles = w.SubjectToObstacles;
     rw.IsMindControl = w.IsMindControl;
     rw.IsTemporal = w.IsTemporal;
+    rw.TemporalHealthFactor = w.TemporalHealthFactor;
+    if (rw.IsTemporal) rw.BaseVolleyDmg = w.Damage;
     rw.IsControlOnly = w.IsControlOnly;
     return rw;
 }

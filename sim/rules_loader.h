@@ -11,6 +11,11 @@
 namespace sfc::sim {
 
 struct RealWeaponDef {
+    hit::Warhead Impact{};
+    int         SubRounds = 1; // divisor for the legacy static threat/unsplit proxy
+    SplitPattern Split{};
+    bool SpacedBurst = false;
+    bool Promoted = false;
     std::string Id;
     std::string WarheadName;
     uint32_t    WarheadId = 0u;
@@ -65,6 +70,7 @@ struct RealWeaponDef {
     bool        SubjectToObstacles = false;
     bool        IsMindControl = false;
     bool        IsTemporal = false;
+    double      TemporalHealthFactor = 0.0;
     bool        IsControlOnly = false;
     bool        IsSuicide = false;
 };
@@ -75,6 +81,9 @@ struct GroundWeaponStage {
 };
 
 struct RealUnitDef {
+    uint32_t TypeKey = 0;
+    uint16_t DefenseFlags = 0;
+    bool TypeImmune = false;
     std::string Id;
     std::string Name;
     std::string ArmorName;
@@ -106,6 +115,7 @@ struct RealUnitDef {
     bool        HasTurret = true;
     bool        IsTurretlessSlowTurn = false;
     bool        IsBuilding = false;
+    bool        IsAircraft = false;
     bool        IsInAir = false;
     bool        IsSuicide = false;
     bool        IsMindControllable = true;

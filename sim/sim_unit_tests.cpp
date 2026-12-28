@@ -7,6 +7,7 @@
 #include "control/fire_control_state.h"
 #include "bridge/session_policy.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/impact_forecast.h"
 #include "solver/solver_context.h"
 #include "solver/solver_pipeline.h"
 #include "solver/special_channels.h"
@@ -809,6 +810,107 @@ bool TestWarpReservation() noexcept {
     return !target.PendingWarp && target.IsBeingWarped;
 }
 
+bool TestBurstAndSplash() noexcept {
+    if (RemainingShots(3, 0, false) != 3 || RemainingShots(3, 1, false) != 2 ||
+        RemainingShots(3, 2, false) != 1 || RemainingShots(3, 0, true) != 1 ||
+        RemainingShots(3, 3, false) != 1 || RemainingShots(3, -1, false) != 1) return false;
+    if (InitialWarp(5400, 344, 1) != 3440 || InitialWarp(5400, 344, 0.5) != 4420 ||
+        InitialWarp(5400, 344, 0) != 5400) return false;
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    auto& nearUnit = ctx.Enemies[AddEnemy(kUnitPanther, 102, 1576, 1001)];
+    auto& gun = ctx.Friends[AddFriend(kUnitPanther, 201, 1000, 1000)].Weapons[0];
+    gun.SplashRadiusLeptons = 76; // 0.3 cells
+    gun.Rounds = 1;
+    gun.BaseVolleyDmg = 100;
+    gun.PercentAtMax = 0.5f;
+    if (BlastDistance(center, nearUnit, 76, false) != 76 ||
+        BlastDistance(center, nearUnit, 76, true) != -1) return false;
+    nearUnit.Coord.Z = 20;
+    if (BlastDistance(center, nearUnit, 76, false) != -1) return false;
+    nearUnit.Coord.Z = 0;
+    const auto cv = DamageMatrixCache::Query(gun.Warhead, nearUnit.ArmorIdx);
+    const auto expected = VolleyRawDamage(gun, nearUnit.Defense, cv.Verses, ctx.RangeParams.MaxDamage, 76);
+    CreditNeighbors(ctx, gun, 0, 1.0, true);
+    if (expected <= 0 || nearUnit.IncomingRawDmg != expected || center.IncomingRawDmg != 0) return false;
+    nearUnit.Defense.Flags |= hit::Immune;
+    CreditNeighbors(ctx, gun, 0, 1.0, true);
+    if (nearUnit.IncomingRawDmg != expected) return false;
+    nearUnit.IsInAir = true;
+    if (BlastDistance(center, nearUnit, 76, false) != -1) return false;
+    center.IsInAir = true;
+    if (BlastDistance(center, nearUnit, 76, false) != 76) return false;
+    nearUnit.IsAircraft = true;
+    return BlastDistance(center, nearUnit, 76, false) == 38;
+}
+
+bool TestSplitForecast() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    ResolvedWeapon gun{};
+    gun.Split = {12, 0, false};
+    if (ImpactForecast(ctx, gun, center).CenterShots() != 1.0) return false;
+    gun.Split = {2, 0.65, false};
+    if (std::abs(ImpactForecast(ctx, gun, center).CenterShots() - 1.65) > 1e-9) return false;
+    gun.Split = {12, 0, false};
+    for (int i = 1; i < 24; ++i) AddEnemy(kUnitPanther, 101u+i, 1500+10*i, 1000);
+    AddEnemy(kUnitPanther, 200, 1500+1280, 1000);
+    ctx.Enemies[AddEnemy(kUnitPanther, 201, 1500, 1000)].IsInAir = true;
+    const ImpactForecast plan(ctx, gun, center);
+    return plan.CenterShots() == 0.5 && plan.PerCandidate == 0.5;
+}
+
+bool TestPerShotDamage() noexcept {
+    hit::Firepower fp{};
+    fp.Combat = static_cast<double>(1.4f);
+    if (hit::Launch(25, fp) != 34 || hit::Launch(80, fp) != 111 || hit::Launch(16, fp) != 22)
+        return false;
+    fp.Base = 0.75;
+    fp.Bunker = 1.4f;
+    fp.OpenTopped = 1.1f;
+    if (hit::Launch(15, fp) != 23) return false; // 11 -> 15 -> 21 -> 23
+    hit::Target t{};
+    t.SetArmor(1.3f, 1.0, 1.4f);
+    hit::Warhead wh{};
+    wh.ProneDamage = 0.5;
+    t.Flags |= hit::Prone;
+    if (hit::Armored(17, t, wh) != 4 || hit::Loss(1, t, wh, 0.2, 100) != 0) return false;
+    t.Flags |= hit::NonC4Building;
+    if (hit::Loss(1, t, wh, 0.2, 100) != 1) return false;
+    t = {};
+    t.SetArmor(1.3f, 1.0);
+    if (hit::Loss(16, t, wh, 0.8, 10000) != 9 ||
+        hit::Loss(54, t, wh, 1.0, 10000) != 41 ||
+        hit::Loss(16, t, wh, 0.8, 10000, 75, 100, 0.25f) != 4 ||
+        hit::Detonation(54, 128) != 27 || hit::Detonation(54, 256) != 54) return false;
+    ResolvedWeapon w{};
+    w.Rounds = 2;
+    w.BaseVolleyDmg = 32;
+    if (VolleyRawDamage(w, t, 0.8, 10000) != 18 * t.Scale() ||
+        VolleyRawDamage(w, t, 1.0, 7) != 14 * t.Scale()) return false;
+    t.SetArmor(0, 0.75);
+    return (t.Flags & hit::FallbackArmor) && t.Scale() == 0.75;
+}
+
+bool TestDamageImmunity() noexcept {
+    hit::Target t{};
+    hit::Warhead w{};
+    for (auto flag : {hit::Radiation, hit::Poison, hit::Psychic, hit::Ordinary, hit::Penetrating}) {
+        t.Flags = flag;
+        w.Flags = flag;
+        if (hit::Loss(100, t, w, 1.0, 1000)) return false;
+        w.Flags = flag == hit::Ordinary ? hit::Penetrating : hit::Ordinary;
+        if (hit::Loss(100, t, w, 1.0, 1000) != 100) return false;
+    }
+    t.Flags = hit::Immune;
+    if (hit::Loss(100, t, w, 1.0, 1000)) return false;
+    t.Flags = 0;
+    t.ImmuneSourceType = 42;
+    return hit::Blocked(t, w, 42) && !hit::Blocked(t, w, 0) && !hit::Blocked(t, w, 43);
+}
+
 } // namespace
 
 UnitTestSummary RunOfflineUnitTests() noexcept {
@@ -835,7 +937,11 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T16_SyncedOrderAdmission",           TestSyncedOrderAdmission },
         { "T17_ReadySoonSortUsesExactRearm",    TestReadySoonSortUsesExactRearm },
         { "T18_HardLockAndChannelPriority",     TestSortPreservesHardLockAndChannelPriority },
-        { "T19_Tier0AllocationBoundary",       TestTier0AllocationBoundary }
+        { "T19_Tier0AllocationBoundary",       TestTier0AllocationBoundary },
+        { "T20_PerShotDamage",                TestPerShotDamage },
+        { "T21_DamageImmunity",               TestDamageImmunity },
+        { "T22_BurstAndSplash",                TestBurstAndSplash },
+        { "T23_SplitForecast",                 TestSplitForecast }
     };
 
     UnitTestSummary sum{};
@@ -878,6 +984,7 @@ int AddRealEnemy(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, double
     e.Coord = CoordStruct{ x, y, 0 };
     e.UniqueId = static_cast<uint32_t>(3000 + idx);
     e.ArmorIdx = d->ArmorIdx;
+    e.Defense.Flags = d->DefenseFlags;
     e.EffectiveArmorMult = 1.0;
     e.RealRawHp = std::max(1.0, d->MaxHp * hpFrac);
     e.EstRawHp = e.RealRawHp;
@@ -905,6 +1012,8 @@ int AddRealAlly(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, double 
     a.Ptr = reinterpret_cast<TechnoClass*>(static_cast<uintptr_t>(0x40000 + idx * 16));
     a.Coord = CoordStruct{ x, y, 0 };
     a.ArmorIdx = d->ArmorIdx;
+    a.Defense.Flags = d->DefenseFlags;
+    if (d->TypeImmune) a.Defense.ImmuneSourceType = d->TypeKey;
     a.MaxRawHp = d->MaxHp;
     a.RealRawHp = std::max(1.0, d->MaxHp * hpFrac);
     a.TargetValue = d->Cost * 0.01 + d->StaticThreatDps * 0.35;
@@ -939,6 +1048,7 @@ int AddRealFriend(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, int16
     f.WeaponCount = d->WeaponCount;
     for (uint8_t wi = 0; wi < d->WeaponCount; ++wi) {
         f.Weapons[wi] = BuildResolvedWeaponFromReal(d->Weapons[wi], static_cast<int8_t>(wi));
+        f.Weapons[wi].SourceType = d->TypeKey;
         if (f.Weapons[wi].EffMaxRange > f.MaxQueryRadius) {
             f.MaxQueryRadius = f.Weapons[wi].EffMaxRange;
         }
@@ -1409,6 +1519,12 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
          dBaneN->Weapons[0].WarheadName == "GodsbaneFragWH" && dBaneN->Weapons[0].VolleyDamage >= 150.0 &&
          !dBaneN->Weapons[0].IsInaccurate && !dBaneN->Weapons[0].FlakScatter && !dBaneN->Weapons[0].CanAA && dBaneN->Weapons[0].CanAG);
 
+    if (!partA) return false;
+    const auto seit = BuildResolvedWeaponFromReal(dSeit->Weapons[1], 1);
+    const auto bane = BuildResolvedWeaponFromReal(dBaneN->Weapons[0], 0);
+    if (seit.Split.Count != 12 || seit.Split.Keep != 0 || seit.BaseVolleyDmg != 80 ||
+        bane.Split.Count != 2 || bane.Split.Keep != 0.65) return false;
+
     // Part B: Empty-ammo SEITAAD (Ammo=0 -> NoAmmoWeapon=1, Channel Direct, slot=1)
     ResetRealTestCtx(db);
     const int eE2   = AddRealEnemy(db, "E2",   1600, 1000, 1.0, 0.0);
@@ -1479,6 +1595,33 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
     return partA && partB && partC;
 }
 
+bool TestReal_DamageBoundaries(RulesMoDb& db) noexcept {
+    ResetRealTestCtx(db);
+    const auto* e2 = db.ResolveUnit("E2");
+    const auto* shock = db.ResolveUnit("SHOCK");
+    if (!e2 || !shock || e2->Weapons[0].Impact.ProneDamage != 0.5) return false;
+    auto* apoc = MakeWarheadHandle(db.FindWarheadId("ApocalypseWH"));
+    for (const auto* unit : {e2, shock}) {
+        const auto cv = DamageMatrixCache::Query(apoc, unit->ArmorIdx);
+        hit::Target t{};
+        t.SetArmor(unit->WaveArmor, 1.0);
+        if (!cv.Valid || cv.Fallback || hit::Loss(130, t, {}, cv.Verses, db.MaxDamage()) !=
+            (unit == e2 ? 79 : 59)) return false;
+    }
+    if (AddRealEnemy(db, "CAOS", 1100, 0) < 0 || AddRealFriend(db, "REAP", 0, 0) < 0) return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    const auto& f = g_testCtx.Friends[0];
+    auto& e = g_testCtx.Enemies[0];
+    const auto cv = DamageMatrixCache::Query(f.Weapons[0].Warhead, e.ArmorIdx);
+    if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0 || !(e.Defense.Flags & hit::Radiation))
+        return false;
+    double score = 0, dmg = 0;
+    int8_t slot = -1;
+    if (ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, dmg, slot)) return false;
+    e.Defense.Flags = 0;
+    return ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, dmg, slot) && dmg > 0;
+}
+
 } // namespace
 
 UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
@@ -1496,7 +1639,8 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T7_FinishAliveArmedTowerBeforeTier2", TestReal_FinishAliveArmedTowerBeforeTier2Power },
         { "R_T8_CoolingDeductionPreventsPingPong", TestReal_CoolingDeductionPreventsPingPong },
         { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower },
-        { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting }
+        { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting },
+        { "R_T11_DamageBoundaries", TestReal_DamageBoundaries }
     };
 
     UnitTestSummary sum{};

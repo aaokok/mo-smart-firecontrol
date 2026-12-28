@@ -7,7 +7,8 @@ class WarheadTypeClass;
 namespace sfc {
 
 struct CachedVerses {
-    float Verses = 0.0f;
+    double Verses = 0.0;
+    bool Fallback = false;
     bool PassiveAcquire = false;
     bool ForceFire = false;
     bool Retaliate = false;
@@ -20,7 +21,7 @@ struct DamageCacheStats {
     uint32_t Entries = 0;
 };
 
-// Fixed 192 KB L2-resident open-addressing cache (16,384 * 12 bytes, zero heap allocation).
+// Fixed 256 KB open-addressing cache (16,384 * 16 bytes, zero heap allocation).
 // Maps (WarheadTypeClass*, ArmorIdx) -> (Verses, PassiveAcquire/ForceFire/Retaliate flags).
 class DamageMatrixCache {
 public:
@@ -35,15 +36,7 @@ public:
     static const DamageCacheStats& GetStats() noexcept;
 
 private:
-    struct Entry {
-        uint32_t WhPtr;     // 32-bit x86 WarheadTypeClass* address (0 = empty)
-        uint16_t ArmorIdx;  // 0..65535 (MO 3.3.6 has 249 armor entries)
-        uint8_t  Flags;     // Bit0=PA, Bit1=FF, Bit2=Ret, Bit7=Valid
-        uint8_t  Pad;
-        float    Verses;
-    };
-    static_assert(sizeof(Entry) == 12, "DamageMatrixCache::Entry must be 12 bytes (192 KB total)");
-
+    static constexpr uint8_t kFlagFallback       = 1u << 3;
     static constexpr uint8_t kFlagPassiveAcquire = 1u << 0;
     static constexpr uint8_t kFlagForceFire      = 1u << 1;
     static constexpr uint8_t kFlagRetaliate      = 1u << 2;

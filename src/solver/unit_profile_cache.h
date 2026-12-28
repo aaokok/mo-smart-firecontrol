@@ -9,6 +9,8 @@ class WeaponTypeClass;
 
 namespace sfc {
 
+constexpr float kDedicatedControlMaxDmg = 15.0f;
+
 namespace ChannelBits {
 constexpr uint8_t None        = 0u;
 constexpr uint8_t Direct      = 1u << 0;
@@ -28,7 +30,7 @@ constexpr uint8_t MindControl   = 1u << 4;
 
 struct WeaponPayloadInfo {
     WeaponTypeClass* EvalWeapon = nullptr; // Usually pWpn; promoted to AirburstWeapon when carrier Damage <= 15 & sub-weapon deals real combat damage
-    int32_t SubMunitionMult = 1;           // Conservative single-target hit multiplier (1 for direct; capped for Cluster/Splits airburst)
+    int32_t ThreatMult = 1; // static threat classification only, never a targeting budget
     uint8_t ControlMask = ControlBits::None;
     bool IsPromotedAirburst = false;
 };

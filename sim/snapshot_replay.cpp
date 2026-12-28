@@ -220,13 +220,13 @@ struct JsonParser {
 // Validate references as JSON numbers before GetInt/llround and any narrowing.
 // In particular, neither 65535 nor a fractional value is a valid -1 sentinel.
 const char* ValidateSnapshot(const JsonVal& root) {
-    if (!root.IntegerIn("version", 1, 2) || !root.IntegerIn("frame", 0, INT32_MAX) ||
+    if (!root.IntegerIn("version", 1, 4) || !root.IntegerIn("frame", 0, INT32_MAX) ||
         !root.IntegerIn("max_orders", 0, solver_cfg::kMaxFriends)) return "header";
-    const bool v2 = root.GetInt("version") == 2;
+    const bool v2 = root.GetInt("version") >= 2;
     if (v2 && (!root.IntegerIn("dry_run", 1, 1) || !root.IntegerIn("truncated", 0, 0) ||
                !root.IntegerIn("stagger_seed", 0, UINT32_MAX) ||
                !root.IntegerIn("live_mode", -1, 2) || !root.IntegerIn("solve_mode", -1, 2)))
-        return "incomplete v2 dry run";
+        return "incomplete dry run";
 
     auto array = [](const JsonVal& obj, const char* key, size_t limit) -> const JsonVal* {
         const auto* v = obj.Field(key);
@@ -259,6 +259,13 @@ const char* ValidateSnapshot(const JsonVal& root) {
     for (int i = 0; i < nw; ++i) {
         if (!warheads->Arr[i].IntegerIn("id", i + 1, i + 1)) return "warhead id";
     }
+    const bool perShot = root.GetInt("version") >= 3;
+    if (perShot && !params->IntegerIn("max_damage", 1, INT32_MAX)) return "maximum damage";
+    auto validDefense = [&root](const JsonVal& v) {
+        if (root.GetInt("version") >= 4 && !v.IntegerIn("aircraft", 0, 1)) return false;
+        return v.GetDouble("armor_base") > 0 && v.GetDouble("stronger") > 0 &&
+               v.IntegerIn("immunity", 0, UINT16_MAX) && v.IntegerIn("type_immune", 0, UINT32_MAX);
+    };
     if (!params->IntegerIn("rad_wh_id", 0, nw)) return "radiation warhead";
     for (const auto& v : verses->Arr) {
         if (!v.IntegerIn("wh", 1, nw) || !v.IntegerIn("arm", 0, kOfflineMaxArmors - 1))
@@ -267,6 +274,7 @@ const char* ValidateSnapshot(const JsonVal& root) {
     std::unordered_set<uint32_t> uids;
     for (int i = 0; i < ne; ++i) {
         const auto& e = enemies->Arr[i];
+        if (perShot && !validDefense(e)) return "enemy defense";
         if (!e.IntegerIn("idx", i, i) || !e.IntegerIn("uid", 1, UINT32_MAX) ||
             !uids.insert(e.GetU32("uid")).second || !e.IntegerIn("arm", 0, kOfflineMaxArmors - 1) ||
             !e.IntegerIn("master", -1, ne - 1) || !e.IntegerIn("carrier", -1, ne - 1))
@@ -274,6 +282,7 @@ const char* ValidateSnapshot(const JsonVal& root) {
     }
     for (int i = 0; i < na; ++i) {
         const auto& a = allies->Arr[i];
+        if (perShot && !validDefense(a)) return "ally defense";
         if (!a.IntegerIn("idx", i, i) || !a.IntegerIn("arm", 0, kOfflineMaxArmors - 1))
             return "ally identity or armor";
     }
@@ -292,6 +301,15 @@ const char* ValidateSnapshot(const JsonVal& root) {
         if (!weapons || weapons->Arr.empty()) return "weapon count";
         weaponCounts[i] = static_cast<int>(weapons->Arr.size());
         for (const auto& w : weapons->Arr) {
+            if (root.GetInt("version") >= 4 && (!w.IntegerIn("burst_index", 0, INT32_MAX) ||
+                !w.IntegerIn("cluster", 0, INT32_MAX) || !w.IntegerIn("child_aa", 0, 1) ||
+                !w.IntegerIn("profile_fallback", 0, 1) || !w.Field("keep") || w.Field("keep")->Kind != JsonVal::Number ||
+                !w.Field("health_factor") || w.Field("health_factor")->Kind != JsonVal::Number ||
+                w.GetDouble("health_factor") < 0 || w.GetDouble("health_factor") > 1 ||
+                w.GetDouble("keep") < 0 || w.GetDouble("keep") > 1)) return "volley forecast";
+            if (perShot && (!w.IntegerIn("rounds", 0, INT32_MAX) ||
+                !w.IntegerIn("hit_flags", 0, UINT16_MAX) || !w.IntegerIn("source_type", 0, UINT32_MAX) ||
+                !w.Field("prone") || w.Field("prone")->Kind != JsonVal::Number)) return "weapon impact";
             if (!w.IntegerIn("wh", 1, nw) || !w.IntegerIn("slot", 0, INT8_MAX))
                 return "weapon reference";
         }
@@ -473,8 +491,16 @@ ReplaySummary ReplayDecisionSnapshot(
         if (!quiet) std::printf("[REPLAY][ERROR] Invalid snapshot: %s\n", reason);
         return sum;
     }
+    auto defense = [](const JsonVal& v) {
+        hit::Target t{};
+        t.Armor = v.GetDouble("armor_base", 1.0);
+        t.Stronger = v.GetDouble("stronger", 1.0);
+        t.Flags = static_cast<uint16_t>(v.GetInt("immunity"));
+        t.ImmuneSourceType = v.GetU32("type_immune");
+        return t;
+    };
     const int ver = root.GetInt("version");
-    const uint32_t staggerSeed = ver == 2 ? root.GetU32("stagger_seed") : UINT32_MAX;
+    const uint32_t staggerSeed = ver >= 2 ? root.GetU32("stagger_seed") : UINT32_MAX;
 
     const int frame = root.GetInt("frame", 0);
     const int maxOrders = root.GetInt("max_orders", 64);
@@ -482,6 +508,7 @@ ReplaySummary ReplayDecisionSnapshot(
     const std::string rulesLabel = root.GetStr("rules_label", "?");
 
     g_replayCtx.ResetAll();
+    g_replayCtx.RangeParams.LegacyForecast = ver < 4;
     g_replayCtx.MaxBuildingRangeBonus = root.GetInt("max_bldg_range_bonus", 0);
     g_replayCtx.LowestGroundZ = root.GetInt("lowest_ground_z", 0);
 
@@ -498,6 +525,7 @@ ReplaySummary ReplayDecisionSnapshot(
         dst.BallisticScatterLeptons = rp->GetInt("b_scat", 256);
         const uint32_t radWhId = rp->GetU32("rad_wh_id", 0u);
         dst.RadSiteWarhead = (radWhId > 0u) ? MakeWarheadHandle(radWhId) : nullptr;
+        dst.MaxDamage = rp->GetInt("max_damage", 1000);
         dst.RadLevelFactor = rp->GetDouble("rad_factor", 0.2);
         if (const JsonVal* ed = rp->Field("elev_direct"); ed && ed->Kind == JsonVal::Array) {
             for (int i = 0; i < solver_cfg::kElevLutSize && i < static_cast<int>(ed->Arr.size()); ++i) {
@@ -540,8 +568,11 @@ ReplaySummary ReplayDecisionSnapshot(
                 }
                 ++sum.RulesCalibChecked;
                 const CachedVerses iniCv = DamageMatrixCache::Query(MakeWarheadHandle(iniWhId), armIdx);
-                const float liveV = static_cast<float>(vv.GetDouble("v", 0.0));
+                const double liveV = vv.GetDouble("v", 0.0);
                 const bool livePA = vv.GetBoolInt("pa", false);
+                // Preserve the historical calibration tolerance but expose
+                // differences that can change an individual integer hit.
+                if (iniCv.Valid && iniCv.Verses == liveV) ++sum.ExactVerses;
                 if (iniCv.Valid && std::fabs(iniCv.Verses - liveV) < 0.015f && iniCv.PassiveAcquire == livePA) {
                     ++sum.RulesCalibMatched;
                 } else if (!quiet && printedMismatches < 8) {
@@ -560,6 +591,7 @@ ReplaySummary ReplayDecisionSnapshot(
     DamageMatrixCache::Reset();
     if (const JsonVal* vArr = root.Field("verses"); vArr && vArr->Kind == JsonVal::Array) {
         for (const auto& vv : vArr->Arr) {
+            if (vv.GetBoolInt("fallback", false)) ++sum.FallbackVerses;
             SetOfflineVerses(
                 vv.GetU32("wh", 0u),
                 vv.GetU32("arm", 0u),
@@ -583,6 +615,7 @@ ReplaySummary ReplayDecisionSnapshot(
             e.Coord = CoordStruct{ ev.GetInt("x"), ev.GetInt("y"), ev.GetInt("z") };
             e.ArmorIdx = ev.GetU32("arm", 0u);
             e.CellLevel = static_cast<int8_t>(ev.GetInt("lvl", 0));
+            e.Defense = defense(ev);
             e.EffectiveArmorMult = ev.GetDouble("arm_m", 1.0);
             e.RealRawHp = ev.GetDouble("hp", 1.0);
             e.IncomingRawDmg = ev.GetDouble("inc", 0.0);
@@ -594,6 +627,7 @@ ReplaySummary ReplayDecisionSnapshot(
             e.MasterIdx = static_cast<int16_t>(ev.GetInt("master", -1));
             e.CarrierIdx = static_cast<int16_t>(ev.GetInt("carrier", -1));
             e.ControlStatusMask = static_cast<uint8_t>(ev.GetU32("ctrl", 0u));
+            e.IsAircraft = ev.GetBoolInt("aircraft", false);
             e.IsInAir = ev.GetBoolInt("air", false);
             e.IsOnWater = ev.GetBoolInt("water", false);
             e.IsBuilding = ev.GetBoolInt("bldg", false);
@@ -623,9 +657,11 @@ ReplaySummary ReplayDecisionSnapshot(
             a.Ptr = reinterpret_cast<TechnoClass*>(static_cast<uintptr_t>(0x20000u + static_cast<uint32_t>(idx) * 16u));
             a.Coord = CoordStruct{ av.GetInt("x"), av.GetInt("y"), av.GetInt("z") };
             a.ArmorIdx = av.GetU32("arm", 0u);
+            a.Defense = defense(av);
             a.RealRawHp = av.GetDouble("hp", 1.0);
             a.MaxRawHp = av.GetDouble("max_hp", 1.0);
             a.TargetValue = av.GetDouble("val", 10.0);
+            a.IsAircraft = av.GetBoolInt("aircraft", false);
             a.IsInAir = av.GetBoolInt("air", false);
             a.IsArmedPlayerUnit = av.GetBoolInt("armed", false);
             g_replayCtx.AllyGrid.Insert(static_cast<int16_t>(idx), a.Coord.X, a.Coord.Y);
@@ -703,6 +739,16 @@ ReplaySummary ReplayDecisionSnapshot(
                     w.SplashRadiusSq = static_cast<int64_t>(w.SplashRadiusLeptons) * w.SplashRadiusLeptons;
                     w.RadLevel = wv.GetInt("rad", 0);
                     w.PercentAtMax = static_cast<float>(wv.GetDouble("pmax", 1.0));
+                    if (ver >= 4) {
+                        w.TemporalHealthFactor = wv.GetDouble("health_factor");
+                        w.BurstIndex = wv.GetInt("burst_index");
+                        w.Split = {wv.GetInt("cluster"), wv.GetDouble("keep"),
+                                   wv.GetBoolInt("child_aa"), wv.GetBoolInt("profile_fallback")};
+                    }
+                    w.Rounds = wv.GetInt("rounds");
+                    w.SourceType = wv.GetU32("source_type");
+                    w.Impact.Flags = static_cast<uint16_t>(wv.GetInt("hit_flags", hit::Ordinary));
+                    w.Impact.ProneDamage = wv.GetDouble("prone", 1.0);
                     w.BaseVolleyDmg = wv.GetDouble("dmg", 0.0);
                     w.EffROF = wv.GetDouble("rof", 30.0);
                     w.SlotIdx = static_cast<int8_t>(wv.GetInt("slot", 0));
@@ -801,6 +847,9 @@ ReplaySummary ReplayDecisionSnapshot(
         if (sum.RulesCalibChecked > 0 || sum.RulesCalibMissing > 0) {
             std::printf("   Rules Calibration (Live Ares vs rulesmo.ini): %d/%d matched | Missing=%d\n",
                         sum.RulesCalibMatched, sum.RulesCalibChecked, sum.RulesCalibMissing);
+            if (ver >= 3)
+                std::printf("   Exact Verses=%d/%d | Live fallback=%d\n",
+                            sum.ExactVerses, sum.RulesCalibChecked, sum.FallbackVerses);
         }
         std::printf("   Decision Parity : %d/%d exact matches | Diffs=%d | UnprobedFallbacks=%d\n",
                     sum.ExactMatches, sum.Friends, sum.DiffCount, sum.UnprobedFallbacks);

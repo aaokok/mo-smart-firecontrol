@@ -12,9 +12,9 @@ struct CacheStorage {
     uint16_t ArmorIdx;
     uint8_t  Flags;
     uint8_t  Pad;
-    float    Verses;
+    double   Verses;
 };
-static_assert(sizeof(CacheStorage) == 12, "CacheStorage must be 12 bytes");
+static_assert(sizeof(CacheStorage) == 16, "CacheStorage must be 16 bytes");
 
 alignas(64) CacheStorage g_table[DamageMatrixCache::kCapacity]{};
 DamageCacheStats g_stats{};
@@ -53,6 +53,7 @@ CachedVerses DamageMatrixCache::Query(const WarheadTypeClass* pWH, uint32_t armo
         if (e.WhPtr == whPtr && e.ArmorIdx == arm16) {
             ++g_stats.Hits;
             result.Verses         = e.Verses;
+            result.Fallback       = (e.Flags & kFlagFallback) != 0;
             result.PassiveAcquire = (e.Flags & kFlagPassiveAcquire) != 0;
             result.ForceFire      = (e.Flags & kFlagForceFire) != 0;
             result.Retaliate      = (e.Flags & kFlagRetaliate) != 0;
@@ -68,12 +69,13 @@ CachedVerses DamageMatrixCache::Query(const WarheadTypeClass* pWH, uint32_t armo
     ++g_stats.Misses;
 
     AresVersesData vd{};
-    const bool ok = AresInterop::QueryVerses(pWH, armorIdx, vd);
+    const bool ok = AresInterop::QueryVerses(pWH, armorIdx, vd, &result.Fallback);
 
     uint8_t flags = 0u;
-    float verses = 0.0f;
+    double verses = 0.0;
     if (ok) {
-        verses = static_cast<float>(vd.Verses);
+        verses = vd.Verses;
+        if (result.Fallback) flags |= kFlagFallback;
         flags |= kFlagValid;
         if (vd.PassiveAcquire) flags |= kFlagPassiveAcquire;
         if (vd.ForceFire)      flags |= kFlagForceFire;

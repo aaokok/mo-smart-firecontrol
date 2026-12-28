@@ -64,6 +64,7 @@ endif()
 # ============================================================================
 option(SFC_BUILD_BENCH "Build sandbox headless benchmark harness DLLs (SfcBenchHarness + dsound stub)" OFF)
 option(SFC_BENCH_DAMAGE "Include optional MO 3.3.6 projectile and damage probes in the sandbox harness" OFF)
+option(SFC_BENCH_HIT_AUDIT "Cross-check predicted damage at the existing sandbox probes" OFF)
 
 if(SFC_BUILD_BENCH)
     add_library(SfcBenchHarness SHARED
@@ -73,6 +74,10 @@ if(SFC_BUILD_BENCH)
     if(SFC_BENCH_DAMAGE)
         target_sources(SfcBenchHarness PRIVATE src/bench/bench_damage.cpp)
         target_compile_definitions(SfcBenchHarness PRIVATE SFC_BENCH_DAMAGE=1)
+        if(SFC_BENCH_HIT_AUDIT)
+            target_sources(SfcBenchHarness PRIVATE src/bridge/ares_interop.cpp src/bridge/logger.cpp)
+            target_compile_definitions(SfcBenchHarness PRIVATE SFC_BENCH_HIT_AUDIT=1)
+        endif()
     endif()
 
     target_include_directories(SfcBenchHarness PRIVATE

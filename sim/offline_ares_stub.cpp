@@ -8,7 +8,7 @@ namespace sfc {
 namespace {
 
 struct OfflineVersesCell {
-    float   Verses = 0.0f;
+    double  Verses = 0.0;
     uint8_t Flags  = 0u; // bit0=PA, bit1=FF, bit2=Ret, bit7=Defined
 };
 
@@ -17,7 +17,7 @@ constexpr uint8_t kCellFF      = 1u << 1;
 constexpr uint8_t kCellRet     = 1u << 2;
 constexpr uint8_t kCellDefined = 1u << 7;
 
-// 1024 x 256 x 8 bytes = 2 MB static BSS (supports full MO 3.3.6 734 x 249 Ares Verses matrix, zero heap alloc)
+// 1024 x 256 x 16 bytes = 4 MB static BSS (supports full MO 3.3.6 734 x 249 Ares Verses matrix, zero heap alloc)
 OfflineVersesCell g_verses[sim::kOfflineMaxWarheads][sim::kOfflineMaxArmors]{};
 AresStatus g_offlineStatus{ false, false, nullptr, 0u, "OfflineSimStub" };
 
@@ -40,7 +40,7 @@ void SetOfflineVerses(
         return;
     }
     OfflineVersesCell& c = g_verses[whId][armorIdx];
-    c.Verses = static_cast<float>(verses);
+    c.Verses = verses;
     uint8_t flags = kCellDefined;
     if (passiveAcquire) flags |= kCellPA;
     if (forceFire)      flags |= kCellFF;
@@ -92,7 +92,8 @@ double AresInterop::ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t arm
     return QueryVerses(pWH, armorIdx, vd) ? vd.Verses : 0.0;
 }
 
-bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
+bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out, bool* fallback) noexcept {
+    if (fallback) *fallback = false;
     out = AresVersesData{};
     const uint32_t whId = sim::ExtractWarheadId(pWH);
     if (whId == 0u || whId >= sim::kOfflineMaxWarheads || armorIdx >= sim::kOfflineMaxArmors) {

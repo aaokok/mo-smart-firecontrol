@@ -160,7 +160,7 @@ inline ResolvedWeapon BuildResolvedWeapon(const SimWeaponArchetype& w, int8_t sl
     rw.OmniFire = false;
     rw.AffectsAllies = w.AffectsAllies;
     rw.HasRadiation = false;
-    rw.IsAoe = (w.SplashRadius >= solver_cfg::kAoeMinRadiusLeptons);
+    rw.IsAoe = (w.SplashRadius > 0);
     rw.IsLocomotor = false;
     rw.IsArcing = w.IsArcing;
     rw.SubjectToElevation = true;

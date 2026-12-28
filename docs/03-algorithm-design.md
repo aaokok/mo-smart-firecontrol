@@ -40,7 +40,7 @@
          ├─ 位掩码硬门控过滤（双边界射程 / 空地潜艇层 / 铁幕与 99x 冻结壳 / 隐形 / 0% 免疫 / Ares PassiveAcquire）
          ├─ 跳过 Tier >= 1 且 AllocHP <= 0 的 AlreadyLethal 目标（全员均必死时走兜底回退分支）
          ├─ 按武器所属 4 大通道打分（常规直伤 / EMP与破甲减益 / 心控 / 时空）
-         ├─ Two-Stage AOE 精算：仅对直伤分 Top-3 候选展开统一量纲的溅射加分与友军误伤扣分
+         ├─ Two-Stage AOE 精算：仅对直伤分 Top-5 候选展开统一量纲的溅射加分与友军误伤扣分
          ├─ 应用迟滞门槛与炮塔转向成本，防止抽搐切靶
          └─ 选定 e* 后立即扣减 AllocHP[e*] -= ShotDmg（或置位 PendingControlMask）
 
@@ -54,11 +54,14 @@
 ## 二、核心数学模型：兰彻斯特法则 + 真实在飞账本虚拟血量
 
 ### 2.1 原始等效血量空间与分档 `AllocHP`（已切换至 `BulletClass::Array` 真实账本）
-> **空间约定（防重复计算 `ArmorMult`）**：在 Ares 3.0 中实际扣血为 $\text{RawDmg} / \text{EffectiveArmorMult}_e$（其中 $\text{EffectiveArmorMult}_e = \text{HouseArmor}_e \times \text{ArmorMult}_e \times \text{VetArmor}_e$）。本算法将敌方血量统一变换至**“未减伤原始伤害空间”**（即真实血量乘以 $\text{EffectiveArmorMult}_e$），因此 `ShotDmg` 与在飞弹丸伤害 `IncomingRawDmg` 均不再除以护甲乘数，`TargetValue` 也不再重复叠加破甲加权，所有扣减与溢出比值都在同一量纲下闭合。
+> **等效血量的单位**　令 $A$ 为国家分类护甲乘个体护甲，$S$ 为拥有 STRONGER 时的 VeteranArmor（否则为 1）。以 $A S$ 同时缩放当前 HP 和逐发离散扣血值，保留原有分配与排序所用的量纲。实战通过 `GetArmorMultiplier(type)` 区分步兵、载具、飞机、建筑和防御建筑。步兵包括火箭飞行兵。该路径不再乘通用难度护甲。真实规则离线波次在启用国家倍率时读取国家 0 的同类配置。
+>
+> [单发计算](../src/solver/hit_damage.h)只处理普通正伤害。发射值先截断武器伤害与所属方、个体火力的乘积。仅在拥有 FIREPOWER 能力时再乘 VeteranCombat 并截断。驻军、碉堡、敞篷条件依次独立截断。记 $L(d,e,r)$ 为面板伤害 $d$ 在距离 $r$ 对目标 $e$ 的截血前请求值。卧倒先乘 ProneDamage 并截断保底 1，接着按 $A$、$S$ 分两次除法分别截断，最后保底 1。免疫则返回 0。距离衰减后先截断，再乘双精度 Verses 并截断，受 MaxDamage 限制。普通目标此时可以为零。不可 C4 建筑另有保底。详细范围与实测见[逐发伤害校验](21-hit-damage.md)。
 
 1. **真实总等效血量与在飞伤害累计**（Step 0 扫描 `BulletClass::Array`）：
    $$\text{RealRawHP}[e] = e\text{->Health} \times \text{EffectiveArmorMult}_e$$
-   $$\text{IncomingRawDmg}[e] = \sum_{b \in \text{Bullets}(b\text{->Target}=e,\ b\text{->Health}>0)} \min\!\left(b\text{->Health} \times \text{CachedVerses}(b\text{->WH}, \text{Armor}_e),\ \text{MaxDamage} \times \text{EffectiveArmorMult}_e\right)$$
+   $$\text{IncomingRawDmg}[e] = A_e S_e \sum_{b \to e} L\big((b.\mathrm{Health}\times b.\mathrm{DamageMultiplier})\gg 8,e,0\big)\, p_b$$
+   其中 $p_b$ 是既有的散布与移动折扣。在途弹不再计射手火力。这里仍假定正中主目标，未预测落点、邻近目标和未来的护甲状态。
    $$\text{EstRawHP}[e] = \max\!\left(0,\ \text{RealRawHP}[e] - \text{IncomingRawDmg}[e]\right)$$
    *注：`BulletClass::Health (+0x6C)` 在开火生成时已由引擎乘入射手 `FirepowerMultiplier`、阵营倍率与老兵火力加成，无需重复乘算；瞬发激光/机枪/无弹道伤害在开火同帧即已从 `e->Health` 扣除，也不会被重复计入 `BulletClass::Array`。**严禁过滤 `b->Owner == nullptr` 的在飞弹丸**——发射者阵亡后的孤儿炮弹仍会精准结算伤害（已在 `test.map` 实测 `TARCHIA -> SHADOW` 零误差验证）。*
 2. **分档基线等效血量 `BaseRawHP[e]`**：
@@ -77,13 +80,13 @@ $$\text{TargetValue}[e] = \left(\text{Cost}_e \times w_{\text{cost}} + \text{Liv
 ### 2.3 常规直伤通道评分公式
 对于射手 $u$ 与通过硬门控的候选敌人 $e$（使用 Step 2 预解析的武器，蓄力单位取 `PayloadWeapon`）：
 
-$$\text{ShotDmg}(u \to e) = \text{BaseDmg} \times \text{Burst} \times \text{CachedVerses}(\text{WH}, \text{Armor}_e) \times \text{EffFirepowerMult}_u$$
-$$\text{EffDPS}(u \to e) = \frac{\text{ShotDmg}(u \to e)}{\max(\text{EffectiveROF}_u,\ 1)}$$
+$$\text{ShotDmg}(u \to e) = A_e S_e \times \text{Rounds} \times L(\text{Launch}(u),e,0) \times p_{u,e}$$
+$$\text{EffDPS}(u \to e) = \frac{30 \times \text{ShotDmg}(u \to e)}{\max(\text{EffectiveROF}_u,\ 1)}$$
 $$\text{BaseScore}(u \to e) = \frac{\text{EffDPS}(u \to e) \times \text{TargetValue}[e]}{\max\!\left(\text{AllocHP}[e],\ \text{ShotDmg}(u \to e)\right)} \times \text{EffFactor}(u, e) \times \text{TurnFactor}(u, e)$$
 $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 
 其中：
-- $\text{EffFirepowerMult}_u = \text{FirepowerMult}_u \times \text{HouseFirepower}_u \times \text{VetCombat}_u$；
+- `Rounds` 按 `Burst - CurrentBurstIndex` 计算短连发的剩余发数，长间隔连发仍只看下一发。$p_{u,e}$ 包括散布折扣。分裂母弹还要乘以瞄准原目标的预期子弹数，其他子弹另计，见[分配实测](22-volley-forecast.md)。`EffFirepowerMult` 用于展示倍率，实际发射值逐阶段计算。
 - $\text{EffectiveROF}_u = \text{Weapon->ROF} \times \text{House->ROFBias} \times \text{VetROF}_u \times \text{AttachEffectROFMult}_u$（**纯只读计算，严禁调用原版 `GetROF`**）。
 
 各项细则：
@@ -92,10 +95,10 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
    - **Tier 0（绝杀级）**：**关闭溢出惩罚**（强制 `EffFactor = 1.0`），允许高单发重炮“浪费”伤害换取瞬间蒸发。
 2. **炮塔转向成本 `TurnFactor(u, e)`**：
    - 无炮塔（需车体转向）或慢炮塔单位根据 `PrimaryFacing` 夹角给予 `0.75 ~ 1.0` 折减；`OmniFire=yes`（MO 中 177 种单位）无转向惩罚。
-3. **统一量纲的 Two-Stage AOE 溅射分 `SplashScore(u, e)`**（仅对 `CellSpread > 0` 的弹头，且仅在 `BaseScore` 排名前 `3` 的候选上展开，杜绝 $O(N \cdot K \cdot S)$ 爆炸）：
-   - 查目标所在及邻近网格桶内距离 $\le \text{CellSpread}$ 的周边单位 $j$，按与主目标**完全一致的“价值 / 秒”量纲**累加：
+3. **统一量纲的 Two-Stage AOE 溅射分 `SplashScore(u, e)`**（正溅射半径或已识别的分裂载荷。每组精算前 5 名，另检查当前目标）：
+   - 以目标位置为中心，在邻近网格中按三维距离取整后计算伤害。分裂弹在 5 格内另计子弹指向各候选的概率。在途弹用当前坐标重新计算，跳过已记账的中心目标。对尚未发射的溅射继续用原有的 0.85 折扣。
      - 溅射到其他敌军 $j$：`+ EffDPS_splash(u -> j) * TargetValue[j] / max(AllocHP[j], ShotDmg_splash)`，选中后同步扣减周边敌军的 `AllocHP[j]`；
-     - 溅射到我方友军 $f$（且弹头可伤友军）：`- FriendlyFirePenaltyScale * EffDPS_splash(u -> f) * TargetValue[f] / max(RealRawHP[f], ShotDmg_splash)`（默认惩罚倍率 `2.0`），防止核爆/重炮/辐射炸死自家前排。
+     - 溅射到我方友军 $f$（且弹头可伤友军）：`- FriendlyFirePenaltyScale * EffDPS_splash(u -> f) * TargetValue[f] / max(RealRawHP[f], ShotDmg_splash)`（默认惩罚倍率 `1.35`），防止核爆/重炮/辐射炸死自家前排。
 
 ---
 
@@ -115,10 +118,10 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 
 | 通道 | 自动识别条件 | 专属评分与防撞车逻辑 |
 | :--- | :--- | :--- |
-| **1. 常规直伤 / 溅射** | 默认（`PayloadDmg > 0`） | 兰彻斯特 + 真实在飞账本 `AllocHP` 防溢出 + Top-3 统一量纲 AOE 精算 |
+| **1. 常规直伤 / 溅射** | 默认（`PayloadDmg > 0`） | 兰彻斯特 + 真实在飞账本 `AllocHP` 防溢出 + Top-5 统一量纲 AOE 精算 |
 | **2. EMP / 破甲 / 缴械控制** | `EMP.Duration > 0`、`DisableWeapons.Duration > 0`、强负面 `AttachEffect`（如 `ArmorMult < 0.85` 破甲或 `FirepowerMult <= 0` 缴械），含全段 `Damage=0` 的冰冻直升机 `[CRYO]` | 边际收益递减：优先打**满血/高价值/高 `LiveThreat` 且对应 `PendingControlMask` 位未置位**的目标；已被控且剩余时间充足或已叠满破甲时大幅降分，自动分散控制多目标 |
 | **3. 心灵控制** | `MindControl=yes` | 复用 Ares `CaptureManager::CanCapture` / `ImmuneToPsionics=yes` 过滤；**反转血量偏好**——优先控**满血高造价/高 `LiveThreat`**目标，置位 `PendingControlMask::MC` 防撞车 |
-| **4. 时空抹除** | `Temporal=yes` | 经 Ares `TemporalClass::CanWarpTarget` 过滤免疫目标；按 `TargetValue / RemainingWarpTime` 评分，鼓励多台超时空单位**集火叠加**加速抹除 |
+| **4. 时空抹除** | `Temporal=yes` | 未命中前按 `Temporal.HealthFactor` 折算剩余进度，有光束时直接读 `WarpRemaining`。单束速度用武器基础伤害，`Verses` 只用于选敌资格。保留原协同集火加分 |
 
 ### 4.2 心控人质溯源重定向（防止“误杀自家被控单位”）
 利用引擎原生指针 `e->MindControlledBy (+0x2C0)` 与 `CaptureManager` 的 `OriginalOwner`，在 Step 1（$O(M)$）集中消化：
@@ -140,7 +143,7 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 
 ### 4.4 遭遇战隐藏机制 7 条硬性防护规则（详见 [05-mo-hidden-mechanics-catalog.md](05-mo-hidden-mechanics-catalog.md) 与 [06-source-verification-notes.md](06-source-verification-notes.md)）
 
-1. **零截断遵守 Ares `PassiveAcquire` 与 `1%/2%` 魔法值门禁**：通过 `DamageMatrixCache`（首选直读 Ares 3.0 `WarheadTypeClass + 0x1CC -> +0x24` `VersesData`，兜底 `GetTotalDamage(min(100, MaxDamage/4), ...)`）同时精确判定 `EffectiveVerses` 与 `CanPassiveAcquire`；非玩家强制攻击模式下仅对 `CanPassiveAcquire == true` 自动索敌（保护 `[RIOT]`、`[GACPIL]`、`[MORALES]`、`[BLZZ]`、`[THOR]`、`[BANE]`、`[STING]`、`[HARV]`、`[FAMMIN]`、`[VIRUS]` 等原版行为）。
+1. **零截断遵守 Ares `PassiveAcquire` 与 `1%/2%` 魔法值门禁**：通过 `DamageMatrixCache`（首选直读 Ares 3.0 `WarheadTypeClass + 0x1CC -> +0x24` `VersesData`，兜底 `GetTotalDamage(min(100, MaxDamage/4), ...)`）读取 `EffectiveVerses` 与 `CanPassiveAcquire`，兜底推算时在快照标记 `fallback`；非玩家强制攻击模式下仅对 `CanPassiveAcquire == true` 自动索敌（保护 `[RIOT]`、`[GACPIL]`、`[MORALES]`、`[BLZZ]`、`[THOR]`、`[BANE]`、`[STING]`、`[HARV]`、`[FAMMIN]`、`[VIRUS]` 等原版行为）。
 2. **蓄力/叠层单位载荷映射 + 强目标锁（`PayloadWeapon` + `Gattling Lock`）**：
    - `IsGattling=yes && RateDown >= 100` 的单位（`[CRYO]`、`[PROME]`、`[FAAVAL]`、`[TARCHIA]`、`[MTNK]`），建档须扫描 **`0 .. 2*WeaponStages - 1`** 全槽位（实测 `PROME` 载荷在 `W[2]`、`TARCHIA` 载荷在 `W[4]`），评分/排序使用峰值 `PayloadWeapon`（防 0 伤/1 伤 1 阶段算崩）；蓄力/装填期 `GetFireError == REARM (3)` 属正常态不可过滤；
    - 一旦 `GattlingValue > 0` 且当前目标存活、未无敌且仍在射程内，**直接锁死当前目标**，杜绝蓄力清零。
@@ -196,7 +199,7 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 | `HysteresisTier1` / `HysteresisTier2` | `1.25` / `1.40` | 常规/抑制级切靶得分迟滞倍数 |
 | `RetargetCooldownFrames` | `12` | 单单位常规切靶最小间隔（Tier 0 或原目标失效时豁免） |
 | `BuildingThreatDiscount` | `0.35` | 无武装普通建筑相对于战斗单位的价值折扣系数 |
-| `FriendlyFirePenaltyScale` | `2.0` | AOE 溅射误伤友军的惩罚倍数 |
+| `FriendlyFirePenaltyScale` | `1.35` | AOE 溅射误伤友军的惩罚倍数 |
 
 ---
 
@@ -235,7 +238,7 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 
 ### 7.3 必须守住的 4 条隐性红线
 1. **Step 3 内层循环（$O(N \cdot K)$）绝对零引擎/Ares 跨界调用**：坚持 Step 2 预解析 + `DamageMatrixCache` 懒缓存，防止 250v250 跨 Hook 开销飙破 `0.9 ms`。
-2. **AOE 溅射采用 Two-Stage Top-3 精算**：杜绝 `CellSpread` 引发 $O(N \cdot K \cdot S)$ 三重循环。
+2. **AOE 溅射采用 Two-Stage Top-5 精算**：杜绝 `CellSpread` 引发 $O(N \cdot K \cdot S)$ 三重循环。
 3. **防止下发指令反过来拖慢寻路或塞爆 `OutList`**：严格依赖 `RangeMarginLeptons` + `MaxOrdersPerFrame <= 20` + `OutList.Count < 110` + 移动/`AttackMove` 豁免。
 4. **严格零 RNG 副作用**：严禁在任何求解阶段调用 `GetROF`、`GreatestThreat` 或无保护的 AI 阵营 `CanAutoTargetObject`，守住录像与局域网确定性。
 
