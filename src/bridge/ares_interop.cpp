@@ -217,6 +217,10 @@ AresWarheadExtInfo AresInterop::ReadWarheadExt(const WarheadTypeClass* pWH) noex
     const auto* extBytes = reinterpret_cast<const uint8_t*>(pExt);
     info.Valid = true;
     if (g_status.PeTimestamp == kAres30Timestamp) {
+        if (pWH->Temporal) {
+            std::memcpy(&info.TemporalHealthFactor, extBytes + 0x38, sizeof(double));
+            info.HasTemporalFactor = std::isfinite(info.TemporalHealthFactor);
+        }
         auto& effect = info.Damage;
         effect.Owner = extBytes[0x4A] ? int(extBytes[0x49] != 0) : -1;
         std::memcpy(&effect.AirThreshold, extBytes + 0x80, sizeof(int));

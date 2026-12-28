@@ -10,10 +10,13 @@
 namespace sfc {
 
 inline double ReadTemporalHealthFactor(const WarheadTypeClass* wh) noexcept {
+    const auto ext = AresInterop::ReadWarheadExt(wh);
+    if (ext.HasTemporalFactor) return ext.TemporalHealthFactor;
     const double stock = (!_stricmp(wh->ID, "ChronoBeam") || !_stricmp(wh->ID, "ChronoWarpWH") ||
                           !_stricmp(wh->ID, "ChronoBlasterWH")) ? 1.0 : 0.0;
     auto* ini = CCINIClass::INI_Rules;
-    return ini ? std::clamp(ini->ReadDouble(wh->ID, "Temporal.HealthFactor", stock), 0.0, 1.0) : stock;
+    const double factor = ini ? ini->ReadDouble(wh->ID, "Temporal.HealthFactor", stock) : stock;
+    return std::isfinite(factor) ? factor : stock;
 }
 
 // docs/evidence/ares-splits.md SPL07-15. Read live, map-adjusted values on

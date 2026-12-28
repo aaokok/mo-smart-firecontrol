@@ -1,5 +1,6 @@
 #pragma once
 
+#include "solver/engine_math.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -141,11 +142,13 @@ inline int Versus(int base, double verses) noexcept {
 // ObjectClass::Take_Damage and Ares' double-precision Verses hook.
 inline int Loss(int damage, const Target& t, const Warhead& wh, double verses,
                 int maxDamage, int distance = 0, int spread = 0, float percent = 1.0f,
-                uint32_t sourceType = 0, int originHeight = UnknownHeight) noexcept {
+                uint32_t sourceType = 0, int originHeight = UnknownHeight, bool oldMath = false) noexcept {
     if (damage <= 0 || Blocked(t, wh, sourceType)) return 0;
     if (t.Airborne && !wh.Ext.CanReachAir(originHeight == UnknownHeight ? t.Height : originHeight)) return 0;
     int d = wh.Ext.IsRelative ? RelativeBase(t, wh.Ext) : Armored(damage, t, wh);
-    if (spread > 0 && percent != 1.0f) {
+    if (!oldMath) {
+        d = engine_math::Falloff(d, distance, spread, percent);
+    } else if (spread > 0 && percent != 1.0f) {
         const float base = static_cast<float>(d);
         const float edge = base * percent;
         d = Integer((base - edge) * (spread - distance) / spread + edge);

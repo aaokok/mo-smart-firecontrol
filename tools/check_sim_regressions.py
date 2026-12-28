@@ -103,6 +103,10 @@ def main():
                                         aff_owner=-1, aff_enemy=1, air_threshold=0, relative=0,
                                         rel_b=0, rel_a=0, rel_i=-50, rel_v=0, rel_t=0)
         replay(effects)
+        exact = copy.deepcopy(effects)
+        exact["version"] = 6
+        exact["friends"][0]["weapons"][0]["health_factor"] = 1.25
+        replay(exact)
         for field, value in (("aff_owner", 2), ("rel_i", 0.5), ("source_house", 32)):
             data = copy.deepcopy(effects)
             data["friends"][0]["weapons"][0][field] = value

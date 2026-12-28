@@ -11,7 +11,7 @@
 namespace sfc {
 
 // ============================================================================
-// Decision Snapshot Recorder & JSON v5 Serializer (Zero Exceptions, Zero YRpp)
+// Decision Snapshot Recorder & JSON v6 Serializer (Zero Exceptions, Zero YRpp)
 // Shared between SmartFireControl.dll (F9 hotkey dry-run export, ZERO new hooks)
 // and sfc_sim.exe (offline replay & round-trip self-verification).
 // ============================================================================
@@ -321,7 +321,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     const uint32_t radWhId = buf.FindWarheadId(rp.RadSiteWarhead);
 
     std::fprintf(fp, "{\n");
-    std::fprintf(fp, "  \"version\": 5, \"dry_run\": 1, \"truncated\": %d,\n", buf.Truncated ? 1 : 0);
+    std::fprintf(fp, "  \"version\": 6, \"dry_run\": 1, \"truncated\": %d,\n", buf.Truncated ? 1 : 0);
     std::fprintf(fp, "  \"live_mode\": %d, \"solve_mode\": %d, \"stagger_seed\": %u,\n",
                  buf.LiveMode, buf.SolveMode, buf.StaggerSeed);
     std::fprintf(fp, "  \"frame\": %d,\n", buf.Frame);

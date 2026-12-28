@@ -248,8 +248,8 @@ inline int RemainingShots(int burst, int index, bool spaced) noexcept {
 
 // Ares Temporal.HealthFactor interpolates from full strength to current HP.
 // An active beam's WarpRemaining is already adjusted and must be used verbatim.
-inline double InitialWarp(double full, double hp, double factor) noexcept {
-    return std::max(1.0, full + (10.0 * hp - full) * factor);
+inline int InitialWarp(int full, int hp, double factor, int strength = 0) noexcept {
+    return engine_math::WarpStart(full, hp, strength > 0 ? strength : full / 10, factor);
 }
 
 struct SplitPattern {
@@ -261,6 +261,7 @@ struct SplitPattern {
 };
 
 struct ResolvedWeapon {
+    bool OldMath = false; // replay v1-v5 only
     SplitPattern Split{};
     const TechnoClass* Source = nullptr; // identity only, never dereferenced during scoring
     double TemporalHealthFactor = 0.0;
@@ -309,7 +310,7 @@ inline double VolleyRawDamage(const ResolvedWeapon& w, const hit::Target& t,
     const int shot = hit::Integer(w.BaseVolleyDmg / w.Rounds);
     auto loss = [&](const hit::Target& victim) {
         return hit::Loss(shot, victim, w.Impact, verses, maxDamage,
-            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight);
+            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight, w.OldMath);
     };
     if (w.Rounds > 1 && w.Impact.Ext.IsRelative &&
         w.Impact.Ext.Relative[static_cast<unsigned>(t.Kind)] < 0) {

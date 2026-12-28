@@ -14,7 +14,7 @@ inline double DistanceSquared3D(const CoordStruct& a, const CoordStruct& b) noex
 }
 
 template<typename Unit>
-inline int BlastDistance(const EnemySnap& center, const Unit& victim, int spread, bool legacy) noexcept {
+inline int BlastDistance(const EnemySnap& center, const Unit& victim, int spread, bool legacy, bool oldMath = false) noexcept {
     if (spread <= 0 || ((legacy || center.Defense.Height == hit::UnknownHeight) &&
         center.IsInAir != victim.IsInAir)) return -1;
     if (legacy) {
@@ -24,9 +24,8 @@ inline int BlastDistance(const EnemySnap& center, const Unit& victim, int spread
         return d2 > double(spread)*spread ? -1 : static_cast<int>(std::sqrt(d2));
     }
     const double d2 = DistanceSquared3D(center.Coord, victim.Coord);
-    const double edge = double(spread) + 1;
-    if (d2 >= edge * edge) return -1;
-    const int d = static_cast<int>(std::sqrt(d2));
+    const int d = oldMath ? static_cast<int>(std::sqrt(d2)) : engine_math::BlastNorm(d2);
+    if (d > spread) return -1;
     return victim.IsAircraft && victim.IsInAir ? d / 2 : d;
 }
 
@@ -85,6 +84,9 @@ struct ImpactForecast {
 
     ImpactForecast(const SolverContext& ctx, const ResolvedWeapon& w, const EnemySnap& center) noexcept
         : Weapon(w), Center(center), Radius(w.SplashRadiusLeptons), Legacy(ctx.RangeParams.LegacyForecast) {
+        // Table truncation can bring a point just beyond the nominal radius
+        // into the blast. Expand the broad phase only, never the damage radius.
+        if (!w.OldMath && Radius > 0) Radius += 1 + Radius / 16384;
         if (w.Split.Count <= 0) return;
         Radius = std::max(Radius, SplitRadius);
         int candidates = 0;
@@ -144,7 +146,7 @@ inline void CreditNeighbors(SolverContext& ctx, const ResolvedWeapon& w, int cen
         if (j == centerIdx) return;
         EnemySnap& victim = ctx.Enemies[j];
         if (!inFlight && victim.AlreadyLethal) return;
-        const int d = BlastDistance(plan.Center, victim, w.SplashRadiusLeptons, plan.Legacy);
+        const int d = BlastDistance(plan.Center, victim, w.SplashRadiusLeptons, plan.Legacy, w.OldMath);
         if (d < 0 && !w.Split.Count) return;
         const auto cv = DamageMatrixCache::Query(w.Warhead, victim.ArmorIdx);
         if (!cv.Valid || cv.Verses <= 0) return;

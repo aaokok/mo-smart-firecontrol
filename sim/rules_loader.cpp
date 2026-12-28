@@ -205,7 +205,11 @@ struct RulesMoDb::Impl {
                     ext.Relative[index++] = sec->GetInt(key, 0);
             }
             wp.MindControl               = sec->GetBool("mindcontrol", false);
-            wp.HealthFactor = std::clamp(sec->GetDouble("temporal.healthfactor", 0.0), 0.0, 1.0);
+            if (const auto* text = sec->Get("temporal.healthfactor")) {
+                const double factor = std::strtod(text->c_str(), nullptr);
+                if (std::isfinite(factor))
+                    wp.HealthFactor = text->find('%') == std::string::npos ? factor : engine_math::Percent(factor);
+            }
             wp.Temporal                  = sec->GetBool("temporal", false);
             wp.EmpDuration               = sec->GetInt("emp.duration", 0);
             wp.EmpCap                    = sec->GetInt("emp.cap", -1);

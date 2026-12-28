@@ -62,6 +62,8 @@ struct AresProjectileInfo {
 };
 
 struct AresWarheadExtInfo {
+    double TemporalHealthFactor = 0; // verified Ares 3.0 +0x38
+    bool HasTemporalFactor = false;
     hit::Effects Damage{};
     bool Valid = false;
     int EmpDuration = 0;                     // +0x00C

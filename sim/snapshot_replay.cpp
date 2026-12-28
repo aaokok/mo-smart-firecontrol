@@ -220,7 +220,7 @@ struct JsonParser {
 // Validate references as JSON numbers before GetInt/llround and any narrowing.
 // In particular, neither 65535 nor a fractional value is a valid -1 sentinel.
 const char* ValidateSnapshot(const JsonVal& root) {
-    if (!root.IntegerIn("version", 1, 5) || !root.IntegerIn("frame", 0, INT32_MAX) ||
+    if (!root.IntegerIn("version", 1, 6) || !root.IntegerIn("frame", 0, INT32_MAX) ||
         !root.IntegerIn("max_orders", 0, solver_cfg::kMaxFriends)) return "header";
     const bool v2 = root.GetInt("version") >= 2;
     if (v2 && (!root.IntegerIn("dry_run", 1, 1) || !root.IntegerIn("truncated", 0, 0) ||
@@ -316,7 +316,8 @@ const char* ValidateSnapshot(const JsonVal& root) {
                 !w.IntegerIn("cluster", 0, INT32_MAX) || !w.IntegerIn("child_aa", 0, 1) ||
                 !w.IntegerIn("profile_fallback", 0, 1) || !w.Field("keep") || w.Field("keep")->Kind != JsonVal::Number ||
                 !w.Field("health_factor") || w.Field("health_factor")->Kind != JsonVal::Number ||
-                w.GetDouble("health_factor") < 0 || w.GetDouble("health_factor") > 1 ||
+                !std::isfinite(w.GetDouble("health_factor")) ||
+                (root.GetInt("version") < 6 && (w.GetDouble("health_factor") < 0 || w.GetDouble("health_factor") > 1)) ||
                 w.GetDouble("keep") < 0 || w.GetDouble("keep") > 1)) return "volley forecast";
             if (perShot && (!w.IntegerIn("rounds", 0, INT32_MAX) ||
                 !w.IntegerIn("hit_flags", 0, UINT16_MAX) || !w.IntegerIn("source_type", 0, UINT32_MAX) ||
@@ -758,6 +759,7 @@ ReplaySummary ReplayDecisionSnapshot(
                     w.SplashRadiusSq = static_cast<int64_t>(w.SplashRadiusLeptons) * w.SplashRadiusLeptons;
                     w.RadLevel = wv.GetInt("rad", 0);
                     w.PercentAtMax = static_cast<float>(wv.GetDouble("pmax", 1.0));
+                    w.OldMath = ver < 6;
                     if (ver >= 4) {
                         w.TemporalHealthFactor = wv.GetDouble("health_factor");
                         w.BurstIndex = wv.GetInt("burst_index");

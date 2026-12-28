@@ -72,7 +72,9 @@ struct RealSimUnit {
     double             FirepowerMult = 1.0;
     double             SpeedMult = 1.0;
     int                BeamTarget = -1;
-    int                BeamStep = 0;
+    int                BeamHead = -1; // incoming primary
+    int                BeamNext = -1; // next outgoing helper on the same target
+    int8_t             BeamSlot = -1;
     int                WarpRemaining = 0;
     bool               BeingWarped = false;
     bool               Alive = false;
@@ -447,18 +449,18 @@ void DetonateRealPayload(
                 }
                 continue;
             }
-            const double planar = Dist2D(cx, cy, other.X, other.Y);
+            const double dx = cx - other.X, dy = cy - other.Y;
             const int dz = knownZ ? originZ - (other.CellLevel * 104 + other.Def->AirHeight) : 0;
-            const double d = dz ? std::sqrt(planar * planar + double(dz) * dz) : planar;
-            if (static_cast<int>(d) > splashR) continue;
+            const int d = engine_math::BlastNorm(dx * dx + dy * dy + double(dz) * dz);
+            if (d > splashR) continue;
             const double falloff = w.FlightModel ?
                 wave::DamageAt(d, wp.SplashRadiusLeptons, wp.PercentAtMax) :
                 std::max(0.05, 1.0 - falloffSpan * (d * invR));
 
-            if (wp.SplashRadiusLeptons > 0 && static_cast<int>(d) <= wp.SplashRadiusLeptons) {
+            if (wp.SplashRadiusLeptons > 0 && d <= wp.SplashRadiusLeptons) {
                 if (!skipSelf && (isAlly ? wp.Impact.Ext.Allows(true, true, wp.AffectsAllies) : wp.AffectsEnemies)) {
                     ApplyRealDamage(w, attackerTeam, i, wp.WarheadId, dmg, &wp, shooterIdx,
-                        static_cast<int>(d) / ((other.Def->IsInAir && other.Def->IsAircraft) ? 2 : 1), height);
+                        d / ((other.Def->IsInAir && other.Def->IsAircraft) ? 2 : 1), height);
                 }
             }
             if (wp.RadLevel > 0 && radWhId > 0u && !w.Units[i].Def->IsInAir && !skipSelf) {
@@ -693,13 +695,19 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
         s.BurstIndex = 0;
         s.Rearm = std::max(1, wp.ROF);
         consumeAmmo();
-        if (t.Def->IsWarpable && !s.BeingWarped && wp.Damage > 0) {
-            if (!t.BeingWarped) {
-                t.WarpRemaining = hit::Integer(InitialWarp(t.MaxHp * 10, t.Hp, wp.TemporalHealthFactor));
-                t.BeingWarped = true;
-            }
+        if (t.Def->IsWarpable && !s.BeingWarped && wp.Damage > 0 && s.BeamTarget < 0) {
             s.BeamTarget = targetIdx;
-            s.BeamStep = hit::Integer(wp.Damage);
+            s.BeamSlot = wpnIdx;
+            if (t.BeamHead < 0) {
+                t.WarpRemaining = InitialWarp(hit::Integer(t.MaxHp * 10), hit::Integer(t.Hp), wp.TemporalHealthFactor);
+                t.BeamHead = shooterIdx;
+                t.BeingWarped = true;
+            } else {
+                // G 71B0D1..71B0E4 inserts immediately after the primary.
+                auto& head = w.Units[t.BeamHead];
+                s.BeamNext = head.BeamNext;
+                head.BeamNext = shooterIdx;
+            }
         }
         return;
     }
@@ -762,30 +770,32 @@ void FireRealWeapon(RealArenaWorld& w, int shooterIdx, int targetIdx, int8_t wpn
     }
 }
 
-// TemporalClass::AI processes the target once, with up to 51 helpers.
-// Keep the ongoing lock between solver cycles. Releasing all beams cancels progress.
+// A 1004F3B0: sum the first 51 active beams in chain order, including
+// the primary. Keep overflow helpers linked so they can replace lost beams.
 void AdvanceBeams(RealArenaWorld& w) noexcept {
-    int steps[kRealMaxUnits]{};
-    int counts[kRealMaxUnits]{};
-    for (int i = 0; i < w.UnitCount; ++i) {
-        auto& s = w.Units[i];
-        if (s.BeamTarget < 0) continue;
-        const auto& t = w.Units[s.BeamTarget];
-        if (!s.Alive || !t.Alive || s.Team == t.Team || s.BeingWarped ||
-            s.EmpFrames > 0 || s.DisableWeaponFrames > 0) {
-            s.BeamTarget = -1;
-            continue;
-        }
-        s.TargetIdx = s.BeamTarget;
-        if (++counts[s.BeamTarget] <= 52) steps[s.BeamTarget] += s.BeamStep;
-    }
     for (int i = 0; i < w.UnitCount; ++i) {
         auto& t = w.Units[i];
-        if (!t.Alive || !t.BeingWarped) continue;
-        if (counts[i] == 0) {
+        if (t.BeamHead < 0) continue;
+        int count = 0, step = 0;
+        int* link = &t.BeamHead;
+        while (*link >= 0) {
+            auto& s = w.Units[*link];
+            if (!s.Alive || !t.Alive || s.Team == t.Team || s.BeingWarped ||
+                s.EmpFrames > 0 || s.DisableWeaponFrames > 0) {
+                *link = s.BeamNext;
+                s.BeamNext = s.BeamTarget = -1;
+                s.BeamSlot = -1;
+                continue;
+            }
+            s.TargetIdx = i;
+            if (++count <= engine_math::BeamLimit)
+                step += hit::Integer(ActiveWeapon(w, s, t, s.BeamSlot).Damage);
+            link = &s.BeamNext;
+        }
+        if (count == 0) {
             t.BeingWarped = false;
             t.WarpRemaining = hit::Integer(t.MaxHp * 10);
-        } else if ((t.WarpRemaining -= steps[i]) <= 0) {
+        } else if ((t.WarpRemaining -= step) <= 0) {
             KillRealUnit(w, i);
         }
     }
@@ -2224,15 +2234,30 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     victim.Hp = 400;
     FireRealWeapon(w, 0, 2, 0);
     FireRealWeapon(w, 1, 2, 0);
-    if (!victim.BeingWarped || victim.WarpRemaining != 4000) return false;
+    if (!victim.BeingWarped || victim.WarpRemaining != 3999) return false;
     AdvanceBeams(w);
-    if (victim.WarpRemaining != 4000 - 2 * beam.Damage) return false;
+    if (victim.WarpRemaining != 3999 - 2 * beam.Damage) return false;
     KillRealUnit(w, 0);
     AdvanceBeams(w);
-    if (victim.WarpRemaining != 4000 - 3 * beam.Damage) return false;
+    if (victim.WarpRemaining != 3999 - 3 * beam.Damage) return false;
     KillRealUnit(w, 1);
     AdvanceBeams(w);
-    return !victim.BeingWarped && victim.WarpRemaining == 10 * victim.MaxHp;
+    if (victim.BeingWarped || victim.WarpRemaining != 10 * victim.MaxHp) return false;
+
+    ResetArena(db, 101u, 0);
+    if (w.AddUnit(1, "MAMM", 512, 256) < 0) return false;
+    for (int n = 1; n <= 52; ++n) {
+        if (w.AddUnit(0, "CLEG", 256, 256 + n) != n) return false;
+        FireRealWeapon(w, n, 0, 0);
+    }
+    auto& saturated = w.Units[0];
+    const int startProgress = saturated.WarpRemaining;
+    if (saturated.BeamHead != 1 || w.Units[1].BeamNext != 52) return false;
+    AdvanceBeams(w);
+    if (saturated.WarpRemaining != startProgress - 51 * beam.Damage) return false;
+    KillRealUnit(w, 1);
+    AdvanceBeams(w);
+    return saturated.BeamHead == 52 && saturated.WarpRemaining == startProgress - 102 * beam.Damage;
 }
 
 bool RunBenchWave(RulesMoDb& db, const char* opening, const char* trace,

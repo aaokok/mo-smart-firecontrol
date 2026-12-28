@@ -255,9 +255,17 @@ bool ScoreTemporalChannelForWeapon(
     }
 
     const bool legacy = ctx.RangeParams.LegacyForecast;
-    const double warpRemain = legacy ? std::max(10.0, static_cast<double>(e.WarpRemaining)) :
-        (e.IsBeingWarped ? std::max(1, e.WarpRemaining) :
-         InitialWarp(e.WarpRemaining, e.RealRawHp / e.EffectiveArmorMult, rw.TemporalHealthFactor));
+    double warpRemain = std::max(legacy ? 10 : 1, e.WarpRemaining);
+    if (!legacy && !e.IsBeingWarped) {
+        const double hp = e.RealRawHp / e.EffectiveArmorMult;
+        if (rw.OldMath) {
+            warpRemain = std::max(1.0, e.WarpRemaining +
+                (10.0 * hp - e.WarpRemaining) * rw.TemporalHealthFactor);
+        } else {
+            warpRemain = InitialWarp(e.WarpRemaining, e.Defense.Strength > 0 ? e.Defense.HP :
+                hit::Integer(hp + 0.5), rw.TemporalHealthFactor, e.Defense.Strength);
+        }
+    }
     // TemporalClass::Get_Warp_Per_Step adds weapon Attack. Verses gates acquisition only.
     const double warpRate = legacy ? std::max(1.0, rw.BaseVolleyDmg) * cv.Verses : rw.BaseVolleyDmg;
     if (warpRate <= 0.0) return false;

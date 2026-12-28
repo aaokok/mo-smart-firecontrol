@@ -115,7 +115,7 @@ double EvaluateAoeTotalScore(
                     if (j.IsHostage && j.Tier >= 2) {
                         continue;
                     }
-                    const int dist = BlastDistance(centerE, j, rw.SplashRadiusLeptons, plan.Legacy);
+                    const int dist = BlastDistance(centerE, j, rw.SplashRadiusLeptons, plan.Legacy, rw.OldMath);
                     if (dist < 0 && !rw.Split.Count) continue;
                     const CachedVerses cv = DamageMatrixCache::Query(pWH, j.ArmorIdx);
                     if (!cv.Valid || cv.Verses <= 0.001f) {
@@ -163,7 +163,7 @@ double EvaluateAoeTotalScore(
             for (int bx = bx0; bx <= bx1; ++bx) {
                 for (int16_t aIdx = ctx.AllyGrid.BucketHead(bx, by); aIdx >= 0; aIdx = ctx.AllyGrid.NextItem(aIdx)) {
                     const AllySnap& a = ctx.Allies[aIdx];
-                    const int dist = BlastDistance(centerE, a, rw.SplashRadiusLeptons, plan.Legacy);
+                    const int dist = BlastDistance(centerE, a, rw.SplashRadiusLeptons, plan.Legacy, rw.OldMath);
                     if (dist < 0 && !rw.Split.Count) continue;
                     const double falloff = dist < 0 ? 0.0 : 1.0 - falloffSpan * (dist * invR);
 
