@@ -193,6 +193,17 @@ struct RulesMoDb::Impl {
             wp.PercentAtMax              = static_cast<float>(sec->GetDouble("percentatmax", 1.0));
             wp.AffectsAllies             = sec->GetBool("affectsallies", true);
             wp.AffectsEnemies            = sec->GetBool("affectsenemies", true);
+            auto& ext = wp.Impact.Ext;
+            ext.Enemies = wp.AffectsEnemies;
+            ext.Owner = sec->Get("affectsowner") ? int(sec->GetBool("affectsowner", false)) : -1;
+            ext.AirThreshold = sec->GetInt("damageairthreshold", 0);
+            ext.IsRelative = sec->GetBool("relativedamage", false);
+            if (ext.IsRelative) {
+                int index = 0;
+                for (const char* key : {"relativedamage.buildings", "relativedamage.aircraft",
+                    "relativedamage.infantry", "relativedamage.vehicles", "relativedamage.terrain"})
+                    ext.Relative[index++] = sec->GetInt(key, 0);
+            }
             wp.MindControl               = sec->GetBool("mindcontrol", false);
             wp.HealthFactor = std::clamp(sec->GetDouble("temporal.healthfactor", 0.0), 0.0, 1.0);
             wp.Temporal                  = sec->GetBool("temporal", false);
@@ -423,10 +434,13 @@ struct RulesMoDb::Impl {
         out.EffROF = std::max(1.0, static_cast<double>(out.ROF + interShotSum));
 
         const WarheadParsed& wp = Warheads[out.WarheadId - 1u];
-        if (wSec->GetBool("neveruse", false) || (!wp.AffectsEnemies && out.Damage >= 0.0)) {
+        const IniSection* pSec = FindSection(wSec->GetStr("projectile"));
+        const bool split = allowSplit && pSec && pSec->GetBool("splits", false) &&
+            pSec->GetBool("aroundtarget", true) && pSec->GetInt("cluster", 1) > 0;
+        if (wSec->GetBool("neveruse", false) || (allowSplit && !split && !wp.AffectsEnemies && out.Damage >= 0.0)) {
             return false;
         }
-        if (IsDummyWarheadName(wp.Name) && !out.IsSuicide) {
+        if (!split && IsDummyWarheadName(wp.Name) && !out.IsSuicide) {
             return false;
         }
         out.SplashRadiusLeptons = static_cast<int32_t>(wp.CellSpread * 256.0);
@@ -439,9 +453,7 @@ struct RulesMoDb::Impl {
         out.TemporalHealthFactor = wp.HealthFactor;
 
         // Projectile flags (matching YR & shooter_builder.cpp:124-130)
-        const std::string projName = wSec->GetStr("projectile");
         bool isInviso = false;
-        const IniSection* pSec = FindSection(projName);
         if (pSec) {
             const bool aa = pSec->GetBool("aa", false);
             const bool ag = pSec->GetBool("ag", true);
@@ -462,23 +474,22 @@ struct RulesMoDb::Impl {
             out.CanAG = !isLandNotOk;
         }
 
-        // Mirror UnitProfileCache::ResolveWeaponPayload: promote micro-damage Airburst/Splits carriers
-        // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag).
-        // Matches Antares BulletTypeExt::HasSplitBehavior() = Airburst || Splits.
-        if (allowSplit && pSec && (pSec->GetBool("airburst", false) || pSec->GetBool("splits", false)) &&
-            out.Damage >= 0.0 && out.Damage <= 15.0 && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
+        // Mirror ResolveWeaponPayload: only ordinary Airburst uses damage heuristics.
+        if (allowSplit && pSec && (split || (pSec->GetBool("airburst", false) && !pSec->GetBool("splits", false))) &&
+            out.Damage >= 0.0 && (split || out.Damage <= 15.0) && !out.IsMindControl && !out.IsTemporal && !out.IsSuicide) {
             const std::string abName = pSec->GetStr("airburstweapon");
             if (!abName.empty() && ToLowerStr(abName) != ToLowerStr(wpnName)) {
                 if (const IniSection* abSec = FindSection(abName)) {
                     const double abDmg = abSec->GetDouble("damage", 0.0);
                     const std::string abWhName = abSec->GetStr("warhead");
-                    const bool abOk = (abDmg > 15.0) && !abSec->GetBool("suicide", false) &&
+                    const bool abOk = (abDmg > (split ? 0.0 : 15.0)) && !abSec->GetBool("suicide", false) &&
                                       !abSec->GetBool("areafire", false) && !IsDummyWarheadName(abWhName);
                     if (abOk) {
                         const uint32_t abWhId = GetOrParseWarhead(abWhName);
                         if (abWhId > 0u) {
                             const WarheadParsed& abWp = Warheads[abWhId - 1u];
-                            if (abWp.AffectsEnemies) {
+                            if (split || abWp.AffectsEnemies) {
+                                if (split) out.Carrier = std::make_shared<RealWeaponDef>(out);
                                 const int cluster = std::clamp(pSec->GetInt("cluster", 1), 1, 2);
                                 out.WarheadName = abWp.Name;
                                 out.WarheadId = abWhId;
@@ -488,11 +499,12 @@ struct RulesMoDb::Impl {
                                 out.Impact = abWp.Impact;
                                 out.SubRounds = cluster;
                                 out.Promoted = true;
-                                if (pSec->GetBool("splits", false) && pSec->GetBool("aroundtarget", true)) {
+                                if (split) {
                                     const auto* childProj = FindSection(abSec->GetStr("projectile"));
                                     out.Split.Count = std::max(1, pSec->GetInt("cluster", 1));
                                     if (const auto* keep = pSec->Get("retargetaccuracy"))
                                         out.Split.Keep = std::clamp(ParsePercentVal(*keep, 0), 0.0, 1.0);
+                                    out.Split.RetargetSelf = pSec->GetBool("retargetself", true);
                                     out.Split.CanAA = childProj && childProj->GetBool("aa", false);
                                 }
                                 out.PercentAtMax = abWp.PercentAtMax;
@@ -505,7 +517,7 @@ struct RulesMoDb::Impl {
                                 // Other carriers keep the pre-existing proxy and cannot recurse.
                                 const double range = wSec->GetDouble("projectilerange", 0);
                                 const int count = pSec->GetInt("cluster", 1);
-                                if (out.Split.Count > 1 && count <= 64 && range > 0 && range <= 512) {
+                                if (out.Split.Count > 0 && count <= 64 && range > 0 && range <= 512) {
                                     auto child = std::make_shared<RealWeaponDef>();
                                     if (ParseWeapon(abName, nullptr, false, *child, false) && child->FlightSpeed > 0) {
                                         out.Fragment = child;
@@ -873,6 +885,15 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
     u.IsBuilding = (sec->Get("adjacent") != nullptr) || (rawSpeed <= 0.0 && sec->Get("power") != nullptr);
     u.IsInAir = sec->GetBool("jumpjet", false) || sec->GetBool("balloonhover", false) ||
                 (ToLowerStr(sec->GetStr("category")) == "airpower");
+    u.DamageKind = building ? hit::Category::Building :
+        u.InfantryType ? hit::Category::Infantry :
+        u.IsAircraft || sec->GetBool("consideredaircraft", false) ? hit::Category::Aircraft :
+        sec->GetBool("organic", false) ? hit::Category::Infantry : hit::Category::Vehicle;
+    if (u.IsInAir) {
+        const auto* defaults = m_impl->FindSection(u.IsAircraft ? "General" : "JumpjetControls");
+        const int altitude = defaults ? defaults->GetInt(u.IsAircraft ? "flightlevel" : "height", hit::UnknownHeight) : hit::UnknownHeight;
+        u.AirHeight = sec->GetInt(u.IsAircraft ? "flightlevel" : "jumpjetheight", altitude);
+    }
     u.IsMindControllable = !sec->GetBool("immunetopsionics", false) && !u.IsBuilding;
     u.IsWarpable = sec->GetBool("warpable", true);
     u.DamageSelf = sec->GetBool("damageself", false);

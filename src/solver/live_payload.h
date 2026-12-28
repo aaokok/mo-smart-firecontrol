@@ -1,6 +1,7 @@
 #pragma once
 
 #include "solver/solver_context.h"
+#include "bridge/ares_interop.h"
 #include <BulletTypeClass.h>
 #include <WeaponTypeClass.h>
 #include <CCINIClass.h>
@@ -15,22 +16,27 @@ inline double ReadTemporalHealthFactor(const WarheadTypeClass* wh) noexcept {
     return ini ? std::clamp(ini->ReadDouble(wh->ID, "Temporal.HealthFactor", stock), 0.0, 1.0) : stock;
 }
 
-// Ares 3.0 extensions are not fields of YRpp BulletTypeClass. Prefer the
-// active rules INI when available. A released INI must not lead to guessing
-// an extension offset. The stock MO 3.3.6 fallback is explicit in snapshots.
+// docs/evidence/ares-splits.md SPL07-15. Read live, map-adjusted values on
+// the verified binary. Only other builds need INI or stock fallbacks.
 inline SplitPattern ReadSplitPattern(const BulletTypeClass* p) noexcept {
-    if (!p || !p->AirburstWeapon || p->Cluster <= 1) return {};
+    if (!p || !p->AirburstWeapon || p->Cluster <= 0) return {};
     auto* child = p->AirburstWeapon->Projectile;
     const bool aa = child && child->AA;
+    const auto ext = AresInterop::ReadProjectile(p);
+    if (ext.Valid) {
+        if (!ext.Splits || !ext.AroundTarget) return {};
+        return {p->Cluster, std::clamp(ext.Accuracy, 0.0, 1.0), aa, false, ext.RetargetSelf};
+    }
     char flag[32]{};
     if (auto* ini = CCINIClass::INI_Rules; ini && ini->ReadString(p->ID, "Splits", "", flag) > 0) {
         if (!ini->ReadBool(p->ID, "Splits", false)) return {};
         if (!ini->ReadBool(p->ID, "AroundTarget", true)) return {};
         const double keep = ini->ReadDouble(p->ID, "RetargetAccuracy", 0.0);
-        return {p->Cluster, std::clamp(keep, 0.0, 1.0), aa, false};
+        return {p->Cluster, std::clamp(keep, 0.0, 1.0), aa, true, ini->ReadBool(p->ID, "RetargetSelf", true)};
     }
     if (!_stricmp(p->ID, "SeitaadMissileP") || !_stricmp(p->ID, "HarbingerFakeP"))
         return {p->Cluster, 0.0, aa, true};
+    if (!_stricmp(p->ID, "UraganPunchesP")) return {p->Cluster, 0.8, aa, true};
     if (!_stricmp(p->ID, "GodsbaneP")) return {p->Cluster, 0.65, aa, true};
     if (!_stricmp(p->ID, "FoxMissileP") || !_stricmp(p->ID, "FoxMissilePE"))
         return {p->Cluster, 0.5, aa, true};

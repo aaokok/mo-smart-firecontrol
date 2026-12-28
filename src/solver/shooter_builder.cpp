@@ -156,14 +156,14 @@ void FillResolvedWeapon(
     const AresTechnoExtInfo& aresExt,
     const RulesClass* pRules) noexcept {
     rw = ResolvedWeapon{};
-    if (!pRangeWpn || !pEvalWpn || !pEvalWpn->Warhead || pEvalWpn->Damage <= 0 || pEvalWpn->Suicide) {
+    if (!pRangeWpn || !pEvalWpn || !pEvalWpn->Warhead || pEvalWpn->Damage < 0 || pEvalWpn->Suicide) {
         return;
     }
     if (pEvalWpn->Warhead->MindControl || pEvalWpn->Warhead->Temporal) {
         return;
     }
 
-    // For non-ChargeGattling carrier weapons (pRangeWpn == pEvalWpn), promote micro-damage Airburst carriers
+    // For non-ChargeGattling carrier weapons (pRangeWpn == pEvalWpn), resolve Splits and legacy Airburst carriers
     // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag) while keeping
     // the carrier's range, projectile flags, ROF, and burst cadence.
     WeaponTypeClass* pActualEval = pEvalWpn;
@@ -179,6 +179,7 @@ void FillResolvedWeapon(
         }
     }
 
+    if (pActualEval->Damage <= 0) return;
     FillWeaponProjectileAndRange(rw, pRangeWpn, pActualEval, slotIdx, isLandNotOk, isPromotedAirburst);
     if (!rw.EvalWeapon) {
         return;
@@ -195,7 +196,9 @@ void FillResolvedWeapon(
     rw.EffROF = timing.IsSpacedBurst ? totalCycle / timing.Burst : totalCycle;
 
     WarheadTypeClass* pWH = pActualEval->Warhead;
-    rw.Impact = ReadHitWarhead(pWH);
+    rw.Impact = ReadHitWarhead(pWH, pUnit->Owner);
+    rw.Source = pUnit;
+    rw.AffectsAllies = pWH->AffectsAllies;
     rw.SourceType = pType ? pType->UniqueID : 0;
     rw.IsLocomotor = pWH->IsLocomotor;
     const int32_t spreadLeptons = static_cast<int32_t>(pWH->CellSpread * 256.0f);

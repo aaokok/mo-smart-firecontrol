@@ -37,6 +37,7 @@ struct RealWeaponDef {
     bool        Guided = false;
     // Optional one-level split. Damage/Warhead above remain the solver's
     // compact payload estimate, not the physical damage of the carrier.
+    std::shared_ptr<const RealWeaponDef> Carrier; // physical parent at the release point
     std::shared_ptr<const RealWeaponDef> Fragment;
     std::shared_ptr<const RealWeaponDef> Shrapnel; // single instantaneous secondary hit
     int32_t     Cluster = 0;
@@ -83,6 +84,8 @@ struct GroundWeaponStage {
 struct RealUnitDef {
     uint32_t TypeKey = 0;
     uint16_t DefenseFlags = 0;
+    hit::Category DamageKind = hit::Category::Vehicle;
+    int AirHeight = 0;
     bool TypeImmune = false;
     std::string Id;
     std::string Name;

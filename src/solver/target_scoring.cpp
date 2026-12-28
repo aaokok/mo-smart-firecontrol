@@ -153,7 +153,7 @@ double EvaluateAoeTotalScore(
     }
 
     double ffLoss = 0.0;
-    if ((rw.AffectsAllies || rw.RadLevel > 0) && ctx.AllyCount > 0) {
+    if ((rw.AffectsAllies || rw.Impact.Ext.Owner == 1 || rw.RadLevel > 0) && ctx.AllyCount > 0) {
         WarheadTypeClass* pRadWH = (rw.RadLevel > 0) ? ctx.RangeParams.RadSiteWarhead : nullptr;
         const double radFactor = ctx.RangeParams.RadLevelFactor;
 
@@ -169,7 +169,7 @@ double EvaluateAoeTotalScore(
 
                     const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && !f.DamageSelf);
                     double ffDmg = 0.0;
-                    if (rw.AffectsAllies && !skipDirectSelfBlast) {
+                    if (!skipDirectSelfBlast && rw.Impact.Affects(a.Defense, rw.AffectsAllies, true)) {
                         const CachedVerses cv = DamageMatrixCache::Query(pWH, a.ArmorIdx);
                         if (cv.Valid && cv.Verses > 0.001f) {
                             ffDmg += plan.Neighbor(a, dist, cv.Verses, ctx.RangeParams.MaxDamage);
@@ -498,6 +498,7 @@ bool ScoreFriendVsEnemyInternal(
         return false;
     }
 
+    if (!rw.Impact.Affects(e.Defense, rw.AffectsAllies)) return false;
     double shotDmg = VolleyRawDamage(rw, e.Defense, cv.Verses, ctx.RangeParams.MaxDamage);
     if (rw.Split.Count) shotDmg *= ImpactForecast(ctx, rw, e).CenterShots();
     if (rw.IsInaccurate) {

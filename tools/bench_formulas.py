@@ -119,13 +119,37 @@ def scenarios():
     yield "beam_guard", 314159, extra(guard, ini), 5, False
 
 
-def run(sb, harness, prefix, selected):
+# Finish with a live decision while the first URAGAN carrier is still in flight.
+FOCUS = {
+    "air_base": 170,
+    "air_high": 170,
+    "relative_current": 170,
+    "relative_maximum": 170,
+    "uragan": 220,
+}
+
+
+def owner_cases():
+    armor = fixture("armor", "A", ({"ABRM": 3}, {"ABRM": 3}))
+    for tag, allies, owner in (("allow", "no", "yes"), ("deny", "yes", "no")):
+        ini = (
+            "[ABRM]\nStrength=30000\n[145mm]\nAmmo=0\nDamage=20\n[AbramsCannonWH]\n"
+            f"CellSpread=10\nPercentAtMax=1\nAffectsAllies={allies}\nAffectsOwner={owner}"
+        )
+        yield "owner10_" + tag, 314159, extra(armor, ini), 5, True
+
+
+def run(sb, harness, prefix, selected, focus=False, auto=AUTO, owners=False):
     for name, sha in ENGINE.items():
         if digest(sb / name) != sha:
             raise ValueError(f"Unsupported engine file: {name}")
     for sub in ("Maps", "Maps/Custom"):
         check_entry(sb / sub, directory=True)
-    for label, seed, data, interval, enabled in scenarios():
+    for label, seed, data, interval, enabled in (
+        owner_cases() if owners else scenarios()
+    ):
+        if focus and label not in FOCUS:
+            continue
         if selected and label not in selected:
             continue
         case = prefix + "_" + label
@@ -150,7 +174,7 @@ def run(sb, harness, prefix, selected):
             str(seed),
             "--strict-frames",
             "--max-frames",
-            "1500",
+            str(FOCUS[label] if focus else 1500),
             "--sample-interval",
             str(interval),
             "--timeout",
@@ -159,8 +183,8 @@ def run(sb, harness, prefix, selected):
             str(harness),
             "--trace-damage",
         ]
-        if enabled:
-            args += ["--with-sfc", "--sfc-dll", str(AUTO)]
+        if enabled or focus:
+            args += ["--with-sfc", "--sfc-dll", str(auto)]
         log = ROOT / "build/formula" / (case + ".txt")
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("xb") as stream:
@@ -180,8 +204,24 @@ if __name__ == "__main__":
     parser.add_argument("--sandbox", required=True, type=Path)
     parser.add_argument("--harness", default=HARNESS, type=Path)
     parser.add_argument("--prefix", default=PREFIX)
-    parser.add_argument("--only", choices=[s[0] for s in scenarios()], nargs="+")
+    parser.add_argument("--auto", default=AUTO, type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only", choices=[s[0] for s in scenarios()], nargs="+")
+    mode.add_argument(
+        "--focus", action="store_true", help="capture five in-combat Auto snapshots"
+    )
+    mode.add_argument(
+        "--owners", action="store_true", help="test explicit same-house overrides"
+    )
     args = parser.parse_args()
     if not args.prefix.isalnum() or not args.prefix.isascii():
         parser.error("Use an alphanumeric prefix")
-    run(require_sandbox(args.sandbox), args.harness.resolve(), args.prefix, args.only)
+    run(
+        require_sandbox(args.sandbox),
+        args.harness.resolve(),
+        args.prefix,
+        args.only,
+        args.focus,
+        args.auto.resolve(),
+        args.owners,
+    )

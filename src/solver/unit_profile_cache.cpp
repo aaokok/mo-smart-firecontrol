@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/live_payload.h"
 
 #include <AircraftTypeClass.h>
 #include <BulletTypeClass.h>
@@ -124,19 +125,19 @@ WeaponPayloadInfo ResolveWeaponPayloadImpl(const WeaponTypeClass* pWpn, UnitProf
     info.ThreatMult = 1;
     info.ControlMask = InspectWeaponChain(pWpn, 0, pProf);
 
-    // Promote carrier->AirburstWeapon when a micro-damage carrier shell (Damage <= 15, e.g. SEITAAD SeitaadMissile,
-    // BANE_N GodsbaneMissile) carries the unit's actual high-damage combat payload inside Projectile->AirburstWeapon.
-    // Note (Antares BulletTypeExt::HasSplitBehavior = Airburst || Splits): in MO 3.3.6 rulesmo.ini, GodsbaneP uses
-    // Ares Splits=yes WITHOUT vanilla Airburst=yes, and 0/94 AirburstWeapon projectiles disable both; therefore do NOT
-    // gate solely on vanilla Projectile->Airburst here.
-    if (pWpn->Damage >= 0 && static_cast<float>(pWpn->Damage) <= kDedicatedControlMaxDmg &&
-        pWpn->Projectile != nullptr && pWpn->Projectile->AirburstWeapon != nullptr) {
+    // SPL01-06: Ares Splits is independent of vanilla Airburst and parent damage.
+    // URAGAN has Damage=25, while GodsbaneP uses Splits without Airburst.
+    if (pWpn->Damage >= 0 && pWpn->Projectile && pWpn->Projectile->AirburstWeapon) {
+        // The micro-damage heuristic belongs only to ordinary Airburst proxies.
+        const bool split = ReadSplitPattern(pWpn->Projectile).Count > 0;
+        if (!split && (!pWpn->Projectile->Airburst || pWpn->Damage > kDedicatedControlMaxDmg ||
+                       AresInterop::ReadProjectile(pWpn->Projectile).Splits)) return info;
         WeaponTypeClass* pSub = pWpn->Projectile->AirburstWeapon;
         if (pSub != pWpn && pSub->Warhead != nullptr &&
             !pSub->Suicide && !pSub->AreaFire && !IsDummyWarheadId(pSub->Warhead->ID) &&
-            static_cast<float>(pSub->Damage) > kDedicatedControlMaxDmg) {
+            pSub->Damage > (split ? 0 : kDedicatedControlMaxDmg)) {
             const AresWarheadExtInfo subExt = AresInterop::ReadWarheadExt(pSub->Warhead);
-            if (!subExt.Valid || subExt.AffectsEnemies) {
+            if (split || !subExt.Valid || subExt.AffectsEnemies) {
                 info.EvalWeapon = pSub;
                 const int rawCluster = (pWpn->Projectile->Cluster > 1) ? pWpn->Projectile->Cluster : 1;
                 // Keep the historical static threat heuristic independent of the allocation forecast.

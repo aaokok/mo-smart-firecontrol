@@ -1,6 +1,8 @@
 #pragma once
 
 #include "solver/hit_damage.h"
+#include "bridge/ares_interop.h"
+#include <MapClass.h>
 
 #include <BuildingClass.h>
 #include <BuildingTypeClass.h>
@@ -27,9 +29,24 @@ inline hit::Firepower ReadFirepower(const TechnoClass* unit, const RulesClass* r
     return fp;
 }
 
-inline hit::Warhead ReadHitWarhead(const WarheadTypeClass* wh) noexcept {
+inline int ReadBlastHeight(const CoordStruct& point) noexcept {
+    auto* map = &MapClass::Instance;
+    auto* cell = map->TryGetCellAt(point);
+    if (!cell) return hit::UnknownHeight;
+    const auto center = CellClass::Cell2Coord(CellClass::Coord2Cell(point));
+    const int height = point.Z - map->GetCellFloorHeight(center);
+    return hit::BlastHeight(height, cell->ContainsBridge(),
+        height >= 416 && AresInterop::DamageAirConsiderBridges());
+}
+
+inline hit::Warhead ReadHitWarhead(const WarheadTypeClass* wh, const HouseClass* source = nullptr) noexcept {
     hit::Warhead result{};
     result.ProneDamage = wh->ProneDamage;
+    result.Ext = AresInterop::ReadWarheadExt(wh).Damage;
+    if (source) {
+        result.SourceHouse = source->ArrayIndex;
+        result.Allies = source->Allies.data;
+    }
     result.Flags = wh->PenetratesBunker ? hit::Penetrating : hit::Ordinary;
     if (wh->Radiation) result.Flags |= hit::Radiation;
     if (wh->Poison) result.Flags |= hit::Poison;
@@ -40,9 +57,18 @@ inline hit::Warhead ReadHitWarhead(const WarheadTypeClass* wh) noexcept {
 // Step 0 only. The native getter selects infantry, vehicles, aircraft,
 // defenses or buildings. Take_Damage does not multiply House::ArmorBias.
 inline hit::Target ReadHitTarget(TechnoClass* unit, TechnoTypeClass* type, AbstractType kind,
-                                 const RulesClass* rules, const HouseClass* shooterHouse) noexcept {
+                                 const RulesClass* rules, const HouseClass* shooterHouse, const CoordStruct* position = nullptr) noexcept {
     hit::Target t{};
     const bool building = kind == AbstractType::Building;
+    t.HP = unit->Health;
+    t.Strength = type->Strength;
+    t.House = unit->Owner ? unit->Owner->ArrayIndex : -1;
+    t.Kind = building ? hit::Category::Building :
+        kind == AbstractType::Aircraft || (kind == AbstractType::Unit && type->ConsideredAircraft) ? hit::Category::Aircraft :
+        kind == AbstractType::Infantry || (kind == AbstractType::Unit && type->Organic) ? hit::Category::Infantry :
+        hit::Category::Vehicle;
+    t.Airborne = unit->IsInAir();
+    t.Height = ReadBlastHeight(position ? *position : unit->GetCoords());
     t.SetArmor(unit->Owner && unit->Owner->Type ? unit->Owner->GetArmorMultiplier(type) : 0,
                unit->ArmorMultiplier,
                rules && unit->HasAbility(Ability::Stronger) ? rules->VeteranArmor : 1.0);

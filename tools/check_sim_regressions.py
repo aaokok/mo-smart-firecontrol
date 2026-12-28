@@ -93,6 +93,24 @@ def main():
             data = copy.deepcopy(volley)
             data["friends"][0]["weapons"][0][key] = value
             replay(data, 1, "Invalid snapshot")
+        effects = copy.deepcopy(volley)
+        effects["version"] = 5
+        for enemy in effects["enemies"]:
+            enemy.update(current_hp=enemy["hp"], strength=450, damage_kind=3,
+                         blast_height=0, air=0, house=1)
+        for friend in effects["friends"]:
+            friend["weapons"][0].update(retarget_self=1, source_house=0, allies_mask=0,
+                                        aff_owner=-1, aff_enemy=1, air_threshold=0, relative=0,
+                                        rel_b=0, rel_a=0, rel_i=-50, rel_v=0, rel_t=0)
+        replay(effects)
+        for field, value in (("aff_owner", 2), ("rel_i", 0.5), ("source_house", 32)):
+            data = copy.deepcopy(effects)
+            data["friends"][0]["weapons"][0][field] = value
+            replay(data, 1, "Invalid snapshot")
+        for field, value in (("damage_kind", 5), ("blast_height", None), ("current_hp", -1)):
+            data = copy.deepcopy(effects)
+            data["enemies"][0][field] = value
+            replay(data, 1, "Invalid snapshot")
         del volley["enemies"][0]["aircraft"]
         replay(volley, 1, "Invalid snapshot")
         # With an immune first target, neither shooter may reserve HP on it.

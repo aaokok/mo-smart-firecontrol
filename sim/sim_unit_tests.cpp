@@ -862,6 +862,71 @@ bool TestSplitForecast() noexcept {
     return plan.CenterShots() == 0.5 && plan.PerCandidate == 0.5;
 }
 
+bool TestRelativeDamage() noexcept {
+    hit::Target t{};
+    t.HP = 135;
+    t.Strength = 160;
+    t.Kind = hit::Category::Infantry;
+    t.SetArmor(1.3, 1);
+    ResolvedWeapon w{};
+    w.Rounds = 2;
+    w.BaseVolleyDmg = 108;
+    auto& ext = w.Impact.Ext;
+    ext.IsRelative = true;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 0) return false;
+    ext.Relative[2] = -50;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 67 ||
+        VolleyRawDamage(w, t, 1, 1000) != (67 + 34) * t.Scale()) return false;
+    t.HP = 35;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 17) return false;
+    ext.Relative[2] = 50;
+    return hit::Loss(1, t, w.Impact, 1, 1000) == 80 &&
+           hit::Loss(54, t, w.Impact, 0.5, 1000, 50, 100, 0.5f) == 30 &&
+           hit::Loss(54, t, w.Impact, 1, 20) == 20;
+}
+
+bool TestAirAndHouseEffects() noexcept {
+    hit::Target t{};
+    t.Airborne = true;
+    t.Height = 500;
+    hit::Warhead wh{};
+    wh.Ext.AirThreshold = 500;
+    if (hit::Loss(54, t, wh, 1, 1000) ||
+        hit::Loss(54, t, wh, 1, 1000, 0, 0, 1, 0, 501) != 54 ||
+        hit::BlastHeight(415, true, true) != 415 || hit::BlastHeight(416, true, true) != 0 ||
+        hit::BlastHeight(416, false, true) != 416 || hit::BlastHeight(416, true, false) != 416)
+        return false;
+    wh.SourceHouse = t.House = 0;
+    wh.Allies = 1u << 1;
+    if (wh.Affects(t, false) || !wh.Affects(t, true)) return false;
+    wh.Ext.Owner = 1;
+    if (!wh.Affects(t, false)) return false;
+    wh.Ext.Owner = 0;
+    if (wh.Affects(t, true)) return false;
+    t.House = 1;
+    if (!wh.Affects(t, true) || wh.Affects(t, false)) return false;
+    t.House = 2;
+    if (!wh.Affects(t, false)) return false;
+    wh.Ext.Enemies = false;
+    return !wh.Affects(t, true);
+}
+
+bool TestSplitLockAndRedraw() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    ResolvedWeapon gun{};
+    gun.Split = {2, 1, false};
+    gun.Impact.Ext.Enemies = false;
+    const ImpactForecast locked(ctx, gun, center);
+    // The aim may lock through the pool filter. Damage must still be denied.
+    if (locked.Eligible(center) || locked.CenterShots() != 2 || locked.Neighbor(center, 0, 1, 1000))
+        return false;
+    return std::abs(ShooterDraws(2, 1, 0) - 0.375) < 1e-9 &&
+           ShooterDraws(2, 2, 0) == 1 && ShooterDraws(2, 2, 1) == 0 &&
+           ShooterDraws(64, 64, 0.99999999) > 0;
+}
+
 bool TestPerShotDamage() noexcept {
     hit::Firepower fp{};
     fp.Combat = static_cast<double>(1.4f);
@@ -941,7 +1006,10 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T20_PerShotDamage",                TestPerShotDamage },
         { "T21_DamageImmunity",               TestDamageImmunity },
         { "T22_BurstAndSplash",                TestBurstAndSplash },
-        { "T23_SplitForecast",                 TestSplitForecast }
+        { "T23_SplitForecast",                 TestSplitForecast },
+        { "T24_RelativeDamage",                 TestRelativeDamage },
+        { "T25_AirAndHouseEffects",             TestAirAndHouseEffects },
+        { "T26_SplitLockAndRedraw",             TestSplitLockAndRedraw }
     };
 
     UnitTestSummary sum{};

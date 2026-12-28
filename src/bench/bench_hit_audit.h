@@ -4,6 +4,7 @@
 // as bench_damage without changing orders, random state, damage or victim HP.
 #include "bridge/ares_interop.h"
 #include "solver/live_damage.h"
+#include "solver/live_payload.h"
 #include <MapClass.h>
 #include <TemporalClass.h>
 #include <WeaponTypeClass.h>
@@ -54,7 +55,7 @@ inline void Start(const char* file) noexcept {
     if (warp) std::fputs("frame,id,type,hp,max_hp,remaining,step,beams,total_step,x87\n", warp);
     sfc::AresInterop::Initialize();
     std::fputs("event,bullet,context,id,unit,wh,rank,raw,expected,observed,armor,stronger,flags,verses,distance,armored,native,house_armor,"
-               "x87,spread,percent,dx,dy,dz,burst,ammo\n", out);
+               "x87,spread,percent,dx,dy,dz,burst,ammo,cluster,keep,child_damage,relative,threshold,blast_height,house_effect\n", out);
 }
 inline bool Finish() noexcept {
     if (!out) return false;
@@ -82,9 +83,11 @@ inline void Launch(unsigned long bullet, TechnoClass* u, BulletTypeClass* projec
     }
     if (!base) return;
     const int expected = sfc::hit::Launch(base, sfc::ReadFirepower(u, RulesClass::Instance));
-    std::fprintf(out, "L,%lu,0,%lu,%s,%s,%d,%d,%d,%d,,,,,,,,,0x%04X,,,,,,%d,%d\n", bullet, u->UniqueID,
+    const auto pattern = sfc::ReadSplitPattern(projectile);
+    const int childDamage = pattern.Count ? projectile->AirburstWeapon->Damage : 0;
+    std::fprintf(out, "L,%lu,0,%lu,%s,%s,%d,%d,%d,%d,,,,,,,,,0x%04X,,,,,,%d,%d,%d,%.17g,%d,,,,\n", bullet, u->UniqueID,
                  u->GetTechnoType()->ID, wh->ID, Rank(u), base, expected, actual,
-                 ControlWord(), u->CurrentBurstIndex, u->Ammo);
+                 ControlWord(), u->CurrentBurstIndex, u->Ammo, pattern.Count, pattern.Keep, childDamage);
 }
 inline void Impact(unsigned long bullet, int context, const Payload& p, TechnoClass* u,
                    WarheadTypeClass* wh, TechnoClass* source, int distance, int actual) noexcept {
@@ -95,17 +98,19 @@ inline void Impact(unsigned long bullet, int context, const Payload& p, TechnoCl
     if (!type || !AresInterop::ReadVersesDirect(wh, static_cast<uint32_t>(type->Armor), data)) return;
     const auto defense = ReadHitTarget(u, type, u->WhatAmI(), RulesClass::Instance, nullptr);
     const auto impact = ReadHitWarhead(wh);
+    const int height = ReadBlastHeight(p.Detonation);
     const int raw = hit::Detonation(p.Health, p.Multiplier);
     const int armored = hit::Armored(raw, defense, impact);
     const int expected = hit::Loss(raw, defense, impact, data.Verses, RulesClass::Instance->MaxDamage,
-        distance, static_cast<int>(wh->CellSpread * 256), wh->PercentAtMax);
+        distance, static_cast<int>(wh->CellSpread * 256), wh->PercentAtMax, 0, height);
     const auto cw = ControlWord();
     const int native = MapClass::GetTotalDamage(armored, wh, type->Armor, distance);
     const auto c = u->GetCoords();
     std::fprintf(out, "H,%lu,%d,%lu,%s,%s,%d,%d,%d,%d,%.17g,%.17g,%u,%.17g,%d,%d,%d,%.17g,"
-                      "0x%04X,%.9g,%.9g,%d,%d,%d,,\n",
+                      "0x%04X,%.9g,%.9g,%d,%d,%d,,,,,,%d,%d,%d,%d\n",
         bullet, context, u->UniqueID, type->ID, wh->ID, Rank(u), raw, expected, actual,
         defense.Armor, defense.Stronger, static_cast<unsigned>(defense.Flags), data.Verses, distance, armored, native, u->Owner->ArmorMultiplier,
-        cw, wh->CellSpread, wh->PercentAtMax, c.X - p.Detonation.X, c.Y - p.Detonation.Y, c.Z - p.Detonation.Z);
+        cw, wh->CellSpread, wh->PercentAtMax, c.X - p.Detonation.X, c.Y - p.Detonation.Y, c.Z - p.Detonation.Z,
+        impact.Ext.Relative[static_cast<unsigned>(defense.Kind)], impact.Ext.AirThreshold, height, impact.Ext.Owner);
 }
 } // namespace bench_hit

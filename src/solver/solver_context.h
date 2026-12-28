@@ -257,10 +257,12 @@ struct SplitPattern {
     double Keep = 0.0;
     bool CanAA = false;
     bool Fallback = false;
+    bool RetargetSelf = true;
 };
 
 struct ResolvedWeapon {
     SplitPattern Split{};
+    const TechnoClass* Source = nullptr; // identity only, never dereferenced during scoring
     double TemporalHealthFactor = 0.0;
     int32_t BurstIndex = 0;
     hit::Warhead Impact{};
@@ -298,15 +300,30 @@ struct ResolvedWeapon {
 };
 
 inline double VolleyRawDamage(const ResolvedWeapon& w, const hit::Target& t,
-                              double verses, int maxDamage, double distance = 0) noexcept {
+                              double verses, int maxDamage, double distance = 0, int originHeight = hit::UnknownHeight) noexcept {
     if (w.Rounds <= 0) {
         const double falloff = w.SplashRadiusLeptons > 0
             ? 1.0 - (1.0 - w.PercentAtMax) * (distance / w.SplashRadiusLeptons) : 1.0;
         return w.BaseVolleyDmg * verses * falloff;
     }
     const int shot = hit::Integer(w.BaseVolleyDmg / w.Rounds);
-    return w.Rounds * hit::Raw(shot, t, w.Impact, verses, maxDamage,
-        static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType);
+    auto loss = [&](const hit::Target& victim) {
+        return hit::Loss(shot, victim, w.Impact, verses, maxDamage,
+            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight);
+    };
+    if (w.Rounds > 1 && w.Impact.Ext.IsRelative &&
+        w.Impact.Ext.Relative[static_cast<unsigned>(t.Kind)] < 0) {
+        auto remaining = t;
+        double total = 0;
+        for (int i = 0; i < w.Rounds && remaining.HP > 0; ++i) {
+            const int amount = loss(remaining);
+            if (amount <= 0) break;
+            total += amount;
+            remaining.HP -= amount;
+        }
+        return total * t.Scale();
+    }
+    return double(w.Rounds) * loss(t) * t.Scale();
 }
 
 struct FriendSnap {

@@ -220,7 +220,7 @@ struct JsonParser {
 // Validate references as JSON numbers before GetInt/llround and any narrowing.
 // In particular, neither 65535 nor a fractional value is a valid -1 sentinel.
 const char* ValidateSnapshot(const JsonVal& root) {
-    if (!root.IntegerIn("version", 1, 4) || !root.IntegerIn("frame", 0, INT32_MAX) ||
+    if (!root.IntegerIn("version", 1, 5) || !root.IntegerIn("frame", 0, INT32_MAX) ||
         !root.IntegerIn("max_orders", 0, solver_cfg::kMaxFriends)) return "header";
     const bool v2 = root.GetInt("version") >= 2;
     if (v2 && (!root.IntegerIn("dry_run", 1, 1) || !root.IntegerIn("truncated", 0, 0) ||
@@ -263,6 +263,10 @@ const char* ValidateSnapshot(const JsonVal& root) {
     if (perShot && !params->IntegerIn("max_damage", 1, INT32_MAX)) return "maximum damage";
     auto validDefense = [&root](const JsonVal& v) {
         if (root.GetInt("version") >= 4 && !v.IntegerIn("aircraft", 0, 1)) return false;
+        if (root.GetInt("version") >= 5 && (!v.IntegerIn("damage_kind", 0, 4) ||
+            !v.IntegerIn("current_hp", 0, INT32_MAX) || !v.IntegerIn("strength", 0, INT32_MAX) ||
+            !v.IntegerIn("blast_height", INT32_MIN, INT32_MAX) || !v.IntegerIn("house", -1, 31) ||
+            !v.IntegerIn("air", 0, 1))) return false;
         return v.GetDouble("armor_base") > 0 && v.GetDouble("stronger") > 0 &&
                v.IntegerIn("immunity", 0, UINT16_MAX) && v.IntegerIn("type_immune", 0, UINT32_MAX);
     };
@@ -301,6 +305,13 @@ const char* ValidateSnapshot(const JsonVal& root) {
         if (!weapons || weapons->Arr.empty()) return "weapon count";
         weaponCounts[i] = static_cast<int>(weapons->Arr.size());
         for (const auto& w : weapons->Arr) {
+            if (root.GetInt("version") >= 5) {
+                for (const char* key : {"air_threshold", "rel_b", "rel_a", "rel_i", "rel_v", "rel_t"})
+                    if (!w.IntegerIn(key, INT32_MIN, INT32_MAX)) return "warhead effects";
+                if (!w.IntegerIn("source_house", -1, 31) || !w.IntegerIn("allies_mask", 0, UINT32_MAX) ||
+                    !w.IntegerIn("retarget_self", 0, 1) || !w.IntegerIn("aff_enemy", 0, 1) ||
+                    !w.IntegerIn("aff_owner", -1, 1) || !w.IntegerIn("relative", 0, 1)) return "warhead flags";
+            }
             if (root.GetInt("version") >= 4 && (!w.IntegerIn("burst_index", 0, INT32_MAX) ||
                 !w.IntegerIn("cluster", 0, INT32_MAX) || !w.IntegerIn("child_aa", 0, 1) ||
                 !w.IntegerIn("profile_fallback", 0, 1) || !w.Field("keep") || w.Field("keep")->Kind != JsonVal::Number ||
@@ -491,8 +502,16 @@ ReplaySummary ReplayDecisionSnapshot(
         if (!quiet) std::printf("[REPLAY][ERROR] Invalid snapshot: %s\n", reason);
         return sum;
     }
-    auto defense = [](const JsonVal& v) {
+    auto defense = [&root](const JsonVal& v) {
         hit::Target t{};
+        if (root.GetInt("version") >= 5) {
+            t.Kind = static_cast<hit::Category>(v.GetInt("damage_kind"));
+            t.HP = v.GetInt("current_hp");
+            t.Strength = v.GetInt("strength");
+            t.Airborne = v.GetBoolInt("air");
+            t.Height = v.GetInt("blast_height");
+            t.House = v.GetInt("house");
+        }
         t.Armor = v.GetDouble("armor_base", 1.0);
         t.Stronger = v.GetDouble("stronger", 1.0);
         t.Flags = static_cast<uint16_t>(v.GetInt("immunity"));
@@ -744,6 +763,20 @@ ReplaySummary ReplayDecisionSnapshot(
                         w.BurstIndex = wv.GetInt("burst_index");
                         w.Split = {wv.GetInt("cluster"), wv.GetDouble("keep"),
                                    wv.GetBoolInt("child_aa"), wv.GetBoolInt("profile_fallback")};
+                    }
+                    if (ver >= 5) {
+                        w.Source = f.Ptr;
+                        w.Split.RetargetSelf = wv.GetBoolInt("retarget_self");
+                        w.Impact.SourceHouse = wv.GetInt("source_house");
+                        w.Impact.Allies = wv.GetU32("allies_mask");
+                        auto& ext = w.Impact.Ext;
+                        ext.Owner = wv.GetInt("aff_owner");
+                        ext.Enemies = wv.GetBoolInt("aff_enemy");
+                        ext.AirThreshold = wv.GetInt("air_threshold");
+                        ext.IsRelative = wv.GetBoolInt("relative");
+                        int n = 0;
+                        for (const char* key : {"rel_b", "rel_a", "rel_i", "rel_v", "rel_t"})
+                            ext.Relative[n++] = wv.GetInt(key);
                     }
                     w.Rounds = wv.GetInt("rounds");
                     w.SourceType = wv.GetU32("source_type");

@@ -145,7 +145,7 @@ void BuildBattlefieldSnapshot(
                 a.IsAircraft        = rtti == AbstractType::Aircraft;
                 a.IsArmedPlayerUnit = (pT->Owner == pPlayer) && isArmed && (pT->FirepowerMultiplier > 0.0);
 
-                a.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer);
+                a.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer, &a.Coord);
                 const double effArm = a.Defense.Scale();
                 a.RealRawHp = static_cast<double>(pT->Health) * effArm;
                 if (a.RealRawHp < 1.0) {
@@ -236,7 +236,7 @@ void BuildBattlefieldSnapshot(
             }
         }
 
-        e.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer);
+        e.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer, &e.Coord);
         e.EffectiveArmorMult = e.Defense.Scale();
         e.RealRawHp = static_cast<double>(pT->Health) * e.EffectiveArmorMult;
         if (e.RealRawHp < 1.0) {
@@ -344,7 +344,7 @@ void BuildBattlefieldSnapshot(
         const auto& bullets = BulletClass::Array;
         for (int i = 0; i < bullets.Count; ++i) {
             BulletClass* pB = bullets.Items[i];
-            if (!pB || !pB->IsAlive || pB->InLimbo || pB->Health <= 0 || !pB->Target || !pB->WH) {
+            if (!pB || !pB->IsAlive || pB->InLimbo || pB->Health < 0 || !pB->Target || !pB->WH) {
                 continue;
             }
             auto* pTgt = abstract_cast<TechnoClass*>(pB->Target);
@@ -363,10 +363,9 @@ void BuildBattlefieldSnapshot(
             // A carrier forecasts its children once. When it is gone, only
             // the actual child bullets are present in BulletClass::Array.
             auto* owner = pB->Owner;
-            if (owner && owner->Owner == pPlayer && pB->Type && pB->Type->AirburstWeapon &&
-                pB->Health <= kDedicatedControlMaxDmg) {
+            if (pB->Type && pB->Type->AirburstWeapon) {
                 const auto* child = pB->Type->AirburstWeapon;
-                if (child->Damage > kDedicatedControlMaxDmg && child->Warhead) {
+                if (child->Damage > 0 && child->Warhead && !child->Warhead->Temporal && !child->Warhead->MindControl) {
                     shot.Split = ReadSplitPattern(pB->Type);
                     if (shot.Split.Count > 0) {
                         wh = child->Warhead;
@@ -374,21 +373,16 @@ void BuildBattlefieldSnapshot(
                     }
                 }
             }
-            if (owner && owner->Owner) {
-                auto* source = owner->Owner;
-                if (source == pTgt->Owner && target.Type->TypeImmune &&
-                    owner->GetTechnoType() == target.Type) continue;
-                if (source->IsAlliedWith(pTgt->Owner)) {
-                    if (!wh->AffectsAllies) continue;
-                } else if (!AresInterop::ReadWarheadExt(wh).AffectsEnemies) {
-                    continue;
-                }
-            }
+            const bool typeImmune = owner && owner->Owner == pTgt->Owner && target.Type->TypeImmune &&
+                                    owner->GetTechnoType() == target.Type;
             shot.Warhead = wh;
-            shot.Impact = ReadHitWarhead(wh);
+            if (shot.BaseVolleyDmg <= 0) continue;
+            shot.Impact = ReadHitWarhead(wh, owner ? owner->Owner : nullptr);
+            shot.Source = owner;
+            if (!owner || !owner->Owner) shot.Impact.Ext.Enemies = true;
             shot.SplashRadiusLeptons = static_cast<int>(wh->CellSpread * 256.0f);
             shot.PercentAtMax = wh->PercentAtMax;
-            shot.AffectsAllies = wh->AffectsAllies;
+            shot.AffectsAllies = !owner || !owner->Owner || wh->AffectsAllies;
             const auto cv = DamageMatrixCache::Query(wh, target.ArmorIdx);
             double factor = 1.0;
             {
@@ -413,7 +407,7 @@ void BuildBattlefieldSnapshot(
                         }
                     }
                 }
-                if (cv.Valid && cv.Verses > 0) {
+                if (!typeImmune && cv.Valid && cv.Verses > 0 && shot.Impact.Affects(target.Defense, shot.AffectsAllies)) {
                     const double aimed = shot.Split.Count ? ImpactForecast(ctx, shot, target).CenterShots() : 1.0;
                     ctx.Enemies[eIdx].IncomingRawDmg += aimed * factor * VolleyRawDamage(
                         shot, target.Defense, cv.Verses, ctx.RangeParams.MaxDamage);

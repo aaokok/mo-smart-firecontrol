@@ -14,7 +14,20 @@ enum Flag : uint16_t {
     Immune = 32, Prone = 64, NonC4Building = 128, FallbackArmor = 256
 };
 
+// Ares 3.0 10051C50. UnitClass dispatches ConsideredAircraft before Organic.
+enum class Category : uint8_t { Building, Aircraft, Infantry, Vehicle, Terrain };
+inline constexpr int UnknownHeight = INT32_MIN;
+inline int BlastHeight(int aboveFloor, bool bridge, bool considerBridges) noexcept {
+    return aboveFloor >= 416 && bridge && considerBridges ? aboveFloor - 416 : aboveFloor;
+}
+
 struct Target {
+    int HP = 0;
+    int Strength = 0;
+    int Height = UnknownHeight; // above the explosion cell floor, including the bridge correction
+    int House = -1;
+    Category Kind = Category::Vehicle;
+    bool Airborne = false;
     double Armor = 1.0;     // House::GetArmorMultiplier(type) * unit ArmorBias
     double Stronger = 1.0;  // a separate integer division
     uint32_t ImmuneSourceType = 0; // TypeImmune, same owner only
@@ -32,9 +45,33 @@ struct Target {
     }
 };
 
+struct Effects {
+    int Relative[5]{}; // signed percentage points by Category, not Verses
+    int AirThreshold = 0;
+    int Owner = -1; // -1 inherits AffectsAllies
+    bool Enemies = true;
+    bool IsRelative = false;
+
+    bool Allows(bool same, bool allied, bool affectsAllies) const noexcept {
+        if (same && Owner != -1) return Owner != 0;
+        return (same || allied) ? affectsAllies : Enemies;
+    }
+
+    bool CanReachAir(int height) const noexcept {
+        return height == UnknownHeight || height > AirThreshold;
+    }
+};
+
 struct Warhead {
     double ProneDamage = 1.0;
     uint16_t Flags = Ordinary;
+    Effects Ext{};
+    int SourceHouse = -1;
+    uint32_t Allies = 0;
+    bool Affects(const Target& t, bool affectsAllies, bool friendly = false) const noexcept {
+        if (SourceHouse < 0 || t.House < 0) return friendly ? affectsAllies : Ext.Enemies;
+        return Ext.Allows(SourceHouse == t.House, (Allies & (1u << (t.House & 31))) != 0, affectsAllies);
+    }
 };
 
 struct Firepower {
@@ -80,6 +117,15 @@ inline int Armored(int d, const Target& t, const Warhead& wh) noexcept {
     return std::max(1, d);
 }
 
+// Ares 10053A80 overrides the input to GetTotalDamage AFTER armor.
+// Negative percentages use current HP. The multiply is a low-dword IMUL.
+inline int RelativeBase(const Target& t, const Effects& effects) noexcept {
+    const int p = effects.Relative[static_cast<unsigned>(t.Kind)];
+    const uint32_t hp = static_cast<uint32_t>(p < 0 ? t.HP : t.Strength);
+    const int32_t n = static_cast<int32_t>(hp * static_cast<uint32_t>(p));
+    return p < 0 ? -(n / 100) : n / 100;
+}
+
 // x87 truncates the product. A nearest-rounded SSE double can round UP
 // to an integer first. Check only exact integer boundaries, excluding
 // simple binary fractions that multiply exactly at game damage magnitudes.
@@ -95,9 +141,10 @@ inline int Versus(int base, double verses) noexcept {
 // ObjectClass::Take_Damage and Ares' double-precision Verses hook.
 inline int Loss(int damage, const Target& t, const Warhead& wh, double verses,
                 int maxDamage, int distance = 0, int spread = 0, float percent = 1.0f,
-                uint32_t sourceType = 0) noexcept {
+                uint32_t sourceType = 0, int originHeight = UnknownHeight) noexcept {
     if (damage <= 0 || Blocked(t, wh, sourceType)) return 0;
-    int d = Armored(damage, t, wh);
+    if (t.Airborne && !wh.Ext.CanReachAir(originHeight == UnknownHeight ? t.Height : originHeight)) return 0;
+    int d = wh.Ext.IsRelative ? RelativeBase(t, wh.Ext) : Armored(damage, t, wh);
     if (spread > 0 && percent != 1.0f) {
         const float base = static_cast<float>(d);
         const float edge = base * percent;
@@ -111,8 +158,8 @@ inline int Loss(int damage, const Target& t, const Warhead& wh, double verses,
 // only AFTER computing the integer loss, once per projectile.
 inline double Raw(int damage, const Target& t, const Warhead& wh, double verses,
                   int maxDamage, int distance = 0, int spread = 0, float percent = 1.0f,
-                  uint32_t sourceType = 0) noexcept {
-    return Loss(damage, t, wh, verses, maxDamage, distance, spread, percent, sourceType) * t.Scale();
+                  uint32_t sourceType = 0, int originHeight = UnknownHeight) noexcept {
+    return Loss(damage, t, wh, verses, maxDamage, distance, spread, percent, sourceType, originHeight) * t.Scale();
 }
 } // namespace hit
 } // namespace sfc

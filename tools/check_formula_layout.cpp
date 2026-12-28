@@ -51,6 +51,8 @@ CHECK(WeaponTypeClass, Burst, 0x9c);
 CHECK(WeaponTypeClass, ROF, 0xb0);
 CHECK(WeaponTypeClass, IsSonic, 0x130);
 CHECK(WeaponTypeClass, OmniFire, 0x12b);
+CHECK(TechnoTypeClass, ConsideredAircraft, 0xd96);
+CHECK(TechnoTypeClass, Organic, 0xd97);
 CHECK(TechnoTypeClass, Ammo, 0x684);
 CHECK(TechnoTypeClass, PipWrap, 0x3e4);
 CHECK(TechnoTypeClass, Reload, 0x698);
