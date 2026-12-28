@@ -2,3 +2,5 @@
 docs/bench/contact_opening.csv text eol=lf
 # The historical matrix verifies the original Windows file byte for byte.
 "tools/Game Map/test.map" text eol=crlf
+# Aegis fixtures hash the original CRLF bytes, including the final empty line.
+"tools/Game Map/test_aegis.map" text eol=crlf whitespace=-blank-at-eof

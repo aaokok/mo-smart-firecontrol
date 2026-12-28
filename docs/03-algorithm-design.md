@@ -56,12 +56,12 @@
 ### 2.1 原始等效血量空间与分档 `AllocHP`（已切换至 `BulletClass::Array` 真实账本）
 > **等效血量的单位**　令 $A$ 为国家分类护甲乘个体护甲，$S$ 为拥有 STRONGER 时的 VeteranArmor（否则为 1）。以 $A S$ 同时缩放当前 HP 和逐发离散扣血值，保留原有分配与排序所用的量纲。实战通过 `GetArmorMultiplier(type)` 区分步兵、载具、飞机、建筑和防御建筑。步兵包括火箭飞行兵。该路径不再乘通用难度护甲。真实规则离线波次在启用国家倍率时读取国家 0 的同类配置。
 >
-> [单发计算](../src/solver/hit_damage.h)只处理普通正伤害。发射值先截断武器伤害与所属方、个体火力的乘积。仅在拥有 FIREPOWER 能力时再乘 VeteranCombat 并截断。驻军、碉堡、敞篷条件依次独立截断。记 $L(d,e,r)$ 为面板伤害 $d$ 在距离 $r$ 对目标 $e$ 的截血前请求值。卧倒先乘 ProneDamage 并截断保底 1，接着按 $A$、$S$ 分两次除法分别截断，最后保底 1。免疫则返回 0。距离衰减后先截断，再乘双精度 Verses 并截断，受 MaxDamage 限制。普通目标此时可以为零。不可 C4 建筑另有保底。详细范围与实测见[逐发伤害校验](21-hit-damage.md)。
+> [单发计算](../src/solver/hit_damage.h)只处理普通正伤害。发射值先截断武器伤害与所属方、个体火力的乘积。仅在拥有 FIREPOWER 能力时再乘 VeteranCombat 并截断。驻军、碉堡、敞篷条件依次独立截断。记 $L(d,e,r)$ 为面板伤害 $d$ 在距离 $r$ 对目标 $e$ 的截血前请求值。卧倒先乘 ProneDamage 并截断保底 1，接着按 $A$、$S$ 分两次除法分别截断，最后保底 1。免疫则返回 0。距离衰减后先截断，再乘双精度 Verses 并截断，受 MaxDamage 限制。普通目标此时可以为零。不可 C4 建筑另有保底。启用相对伤害时，在护甲之后按类别替换基值。负比例取当前 HP，正比例取最大 HP。阵营与空爆高度决定能否受伤。详见[命中条件](24-p0-ares-damage.md)及[衰减精度](25-p1-engine-math.md)。
 
 1. **真实总等效血量与在飞伤害累计**（Step 0 扫描 `BulletClass::Array`）：
    $$\text{RealRawHP}[e] = e\text{->Health} \times \text{EffectiveArmorMult}_e$$
    $$\text{IncomingRawDmg}[e] = A_e S_e \sum_{b \to e} L\big((b.\mathrm{Health}\times b.\mathrm{DamageMultiplier})\gg 8,e,0\big)\, p_b$$
-   其中 $p_b$ 是既有的散布与移动折扣。在途弹不再计射手火力。这里仍假定正中主目标，未预测落点、邻近目标和未来的护甲状态。
+   这里列出普通弹体直击项，$p_b$ 为散布和移动折扣。在途弹不再计射手火力。溅射另按当前三维坐标计入邻近目标，分裂母弹按子弹的预期指向计算，生成后改用实际子弹。未来爆点和护甲变化仍有不确定性。
    $$\text{EstRawHP}[e] = \max\!\left(0,\ \text{RealRawHP}[e] - \text{IncomingRawDmg}[e]\right)$$
    *注：`BulletClass::Health (+0x6C)` 在开火生成时已由引擎乘入射手 `FirepowerMultiplier`、阵营倍率与老兵火力加成，无需重复乘算；瞬发激光/机枪/无弹道伤害在开火同帧即已从 `e->Health` 扣除，也不会被重复计入 `BulletClass::Array`。**严禁过滤 `b->Owner == nullptr` 的在飞弹丸**——发射者阵亡后的孤儿炮弹仍会精准结算伤害（已在 `test.map` 实测 `TARCHIA -> SHADOW` 零误差验证）。*
 2. **分档基线等效血量 `BaseRawHP[e]`**：
@@ -85,7 +85,7 @@ $$\text{EffDPS}(u \to e) = \frac{30 \times \text{ShotDmg}(u \to e)}{\max(\text{E
 $$\text{BaseScore}(u \to e) = \frac{\text{EffDPS}(u \to e) \times \text{TargetValue}[e]}{\max\!\left(\text{AllocHP}[e],\ \text{ShotDmg}(u \to e)\right)} \times \text{EffFactor}(u, e) \times \text{TurnFactor}(u, e)$$
 $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 
-其中：
+上式适用于每发伤害相同的普通武器。按当前 HP 扣血的负比例连发会逐发更新剩余 HP，再累加各发损失。
 - `Rounds` 按 `Burst - CurrentBurstIndex` 计算短连发的剩余发数，长间隔连发仍只看下一发。$p_{u,e}$ 包括散布折扣。分裂母弹还要乘以瞄准原目标的预期子弹数，其他子弹另计，见[分配实测](22-volley-forecast.md)。`EffFirepowerMult` 用于展示倍率，实际发射值逐阶段计算。
 - $\text{EffectiveROF}_u = \text{Weapon->ROF} \times \text{House->ROFBias} \times \text{VetROF}_u \times \text{AttachEffectROFMult}_u$（**纯只读计算，严禁调用原版 `GetROF`**）。
 
@@ -96,7 +96,7 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 2. **炮塔转向成本 `TurnFactor(u, e)`**：
    - 无炮塔（需车体转向）或慢炮塔单位根据 `PrimaryFacing` 夹角给予 `0.75 ~ 1.0` 折减；`OmniFire=yes`（MO 中 177 种单位）无转向惩罚。
 3. **统一量纲的 Two-Stage AOE 溅射分 `SplashScore(u, e)`**（正溅射半径或已识别的分裂载荷。每组精算前 5 名，另检查当前目标）：
-   - 以目标位置为中心，在邻近网格中按三维距离取整后计算伤害。分裂弹在 5 格内另计子弹指向各候选的概率。在途弹用当前坐标重新计算，跳过已记账的中心目标。对尚未发射的溅射继续用原有的 0.85 折扣。
+   - 以目标位置为中心，在邻近网格中按引擎查表开方的等价整数距离判定半径，再对空中的 Aircraft 折半计算衰减。分裂弹在 5 格内另计子弹指向各候选的概率。在途弹用当前坐标重新计算，跳过已记账的中心目标。对尚未发射的溅射继续用原有的 0.85 折扣。
      - 溅射到其他敌军 $j$：`+ EffDPS_splash(u -> j) * TargetValue[j] / max(AllocHP[j], ShotDmg_splash)`，选中后同步扣减周边敌军的 `AllocHP[j]`；
      - 溅射到我方友军 $f$（且弹头可伤友军）：`- FriendlyFirePenaltyScale * EffDPS_splash(u -> f) * TargetValue[f] / max(RealRawHP[f], ShotDmg_splash)`（默认惩罚倍率 `1.35`），防止核爆/重炮/辐射炸死自家前排。
 
@@ -121,7 +121,7 @@ $$\text{Score}(u \to e) = \text{BaseScore}(u \to e) + \text{SplashScore}(u, e)$$
 | **1. 常规直伤 / 溅射** | 默认（`PayloadDmg > 0`） | 兰彻斯特 + 真实在飞账本 `AllocHP` 防溢出 + Top-5 统一量纲 AOE 精算 |
 | **2. EMP / 破甲 / 缴械控制** | `EMP.Duration > 0`、`DisableWeapons.Duration > 0`、强负面 `AttachEffect`（如 `ArmorMult < 0.85` 破甲或 `FirepowerMult <= 0` 缴械），含全段 `Damage=0` 的冰冻直升机 `[CRYO]` | 边际收益递减：优先打**满血/高价值/高 `LiveThreat` 且对应 `PendingControlMask` 位未置位**的目标；已被控且剩余时间充足或已叠满破甲时大幅降分，自动分散控制多目标 |
 | **3. 心灵控制** | `MindControl=yes` | 复用 Ares `CaptureManager::CanCapture` / `ImmuneToPsionics=yes` 过滤；**反转血量偏好**——优先控**满血高造价/高 `LiveThreat`**目标，置位 `PendingControlMask::MC` 防撞车 |
-| **4. 时空抹除** | `Temporal=yes` | 未命中前按 `Temporal.HealthFactor` 折算剩余进度，有光束时直接读 `WarpRemaining`。单束速度用武器基础伤害，`Verses` 只用于选敌资格。保留原协同集火加分 |
+| **4. 时空抹除** | `Temporal=yes` | 首束按 `Temporal.HealthFactor` 和 HP 比例逐步向零舍入，有光束时直接读 `WarpRemaining`。单束速度用武器基础伤害，`Verses` 只用于选敌资格。保留原协同集火加分 |
 
 ### 4.2 心控人质溯源重定向（防止“误杀自家被控单位”）
 利用引擎原生指针 `e->MindControlledBy (+0x2C0)` 与 `CaptureManager` 的 `OriginalOwner`，在 Step 1（$O(M)$）集中消化：

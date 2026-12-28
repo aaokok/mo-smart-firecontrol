@@ -1,5 +1,7 @@
 # 连发、冷却和弹药
 
+> 文中的实现差异保留第二阶段取证时的状态。当前处理见 [P0 载荷与命中](../24-p0-ares-damage.md)和 [P1 引擎算术](../25-p1-engine-math.md)。
+
 适用于 [本次固定版本](index.json) 的普通车辆武器。[指令范围](cadence.csv) 以首选 VA 表示，G 为 gamemd.exe，首选基址 0x00400000，A 为 Ares.dll，首选基址 0x10000000。下文地址均为十六进制。字段按 [YRpp 的 x86 布局](../../tools/check_formula_layout.cpp) 核对，补丁入口由 Ares.dll.inj 与 PE 导出表关联。编号 rate01–26 可用 [复核工具](../../tools/verify_formula_evidence.py) 查看。
 
 ## 开火顺序

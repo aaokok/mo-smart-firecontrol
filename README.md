@@ -4,7 +4,9 @@
 
 > **[v0.6.0 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.0)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用 v0.5.3 和 v0.6.0。
 
-> **开发与验证**　参阅[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)与[两轮留出实测](docs/17-offline-combat-validation.md)。运行 `python -B tools/check_bench_sim.py --results-only` 即可复核五轮离线对照表，无需游戏。测试采集 DLL 和静音桩只供独立沙盒使用，发行包不含这些组件。
+> **开发分支**　实机火控和离线模拟器共用伤害公式。本分支包含 [Ares 分裂弹与相对伤害修复](docs/24-p0-ares-damage.md)和[爆距、衰减及时空修复](docs/25-p1-engine-math.md)。上面的 v0.6.0 下载包不含这些改动。
+>
+> **开发与验证**　参阅[无头实测和离线模拟操作指南](docs/10-headless-engine-bench.md)。运行 `python -B tools/check_bench_sim.py --results-only` 可复核历史离线对照表，无需游戏。测试采集 DLL 和静音桩只供独立沙盒使用。
 
 > **合规与使用边界声明**
 > 本项目仅用于 **单人遭遇战、战役、离线沙盒及双方知情同意的局域网技术实验**。严禁在 CnCNet 公开联机大厅或对战环境中加载或使用。实验结束后请通过 `scripts/deploy_local_test.ps1 -Action uninstall` 或直接删除游戏根目录下的 `SmartFireControl.dll` 恢复原版状态。
@@ -46,6 +48,10 @@
 | [15-offline-flight-routing.md](docs/15-offline-flight-routing.md) | 实测弹体飞行、地面绕行和伤害结算，比较四种离线模型 |
 | [16-offline-damage-events.md](docs/16-offline-damage-events.md) | 引擎逐次扣血、装填和分裂弹消融、步兵存活偏差 |
 | [17-offline-combat-validation.md](docs/17-offline-combat-validation.md) | 步兵护甲、射击间隔、循环武器、连锁和反击，14 个新种子共 56 局 |
+| [18 离线防空](docs/18-aegis-rocketeer.md) · [19 实机防空](docs/19-aegis-engine.md) | 9 艘神盾对 33 名火箭飞行兵的配对对照 |
+| [20 护甲审计](docs/20-armor-audit.md) · [21 逐发伤害](docs/21-hit-damage.md) · [22 连发和预留](docs/22-volley-forecast.md) | 分类护甲、晋升免疫、剩余连发和以少打多的分阶段验证 |
+| [23 引擎证据库](docs/23-engine-formulas.md) | YR 与 Ares 3.0 的版本指纹、指令范围和公式来源 |
+| [24 载荷与命中](docs/24-p0-ares-damage.md) · [25 引擎算术](docs/25-p1-engine-math.md) | 当前实现、无头对照、复核命令和已知的建筑占格偏差 |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 地址表、`SYNC0.TXT` 不同步排障手册、上游开源项目与引擎源码坐标索引 |
 | `references/`（本地可选目录，未入库） | 外部只读逆向参考仓库目录（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`，由 `.gitignore` 忽略，构建无需拉取；上游索引见 [03-upstream-projects-and-code-map.md](docs/mp-b3-reference/03-upstream-projects-and-code-map.md)） |
 
