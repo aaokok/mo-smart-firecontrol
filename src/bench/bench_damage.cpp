@@ -118,7 +118,9 @@ DEFINE_HOOK(0x004690B0, Bench_D2_Detonate, 0x6) {
         auto* b = R->ECX<BulletClass*>();
         explosions[depth++] = {b->UniqueID, ++serial, R->ESP()};
 #ifdef SFC_BENCH_HIT_AUDIT
-        explosions[depth - 1].Payload = {b->WH, b->Owner, b->Health, b->DamageMultiplier};
+        const auto* point = R->Stack<const CoordStruct*>(4);
+        explosions[depth - 1].Payload = {b->WH, b->Owner, b->Health, b->DamageMultiplier,
+                                        point ? *point : CoordStruct{}};
 #endif
         Record('D', b->UniqueID, b->Type, b->Owner, b->Target, b->WH, 0, 0, 0, b->Health, 0);
     }

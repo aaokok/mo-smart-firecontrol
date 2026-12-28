@@ -15,7 +15,15 @@ struct Payload {
     TechnoClass* Owner;
     int Health;
     int Multiplier;
+    CoordStruct Detonation;
 };
+
+// Observe the engine's rounding and precision without resetting its FPU.
+inline unsigned ControlWord() noexcept {
+    unsigned short fpuControl;
+    __asm { fnstcw fpuControl }
+    return fpuControl;
+}
 
 inline FILE* out = nullptr;
 inline FILE* warp = nullptr;
@@ -31,9 +39,9 @@ inline void ObserveWarp(int frame) noexcept {
             ++count;
             sum += b->WarpPerStep;
         }
-        std::fprintf(warp, "%d,%lu,%s,%d,%d,%d,%d,%d,%d\n", frame, u->UniqueID,
+        std::fprintf(warp, "%d,%lu,%s,%d,%d,%d,%d,%d,%d,0x%04X\n", frame, u->UniqueID,
             u->GetTechnoType()->ID, u->Health, u->GetTechnoType()->Strength,
-            beam->WarpRemaining, beam->WarpPerStep, count, sum);
+            beam->WarpRemaining, beam->WarpPerStep, count, sum, ControlWord());
     }
 }
 inline void Start(const char* file) noexcept {
@@ -43,9 +51,10 @@ inline void Start(const char* file) noexcept {
     if (!out) return;
     if (std::snprintf(path, sizeof(path), "%s.warp.csv", file) < MAX_PATH)
         warp = std::fopen(path, "w");
-    if (warp) std::fputs("frame,id,type,hp,max_hp,remaining,step,beams,total_step\n", warp);
+    if (warp) std::fputs("frame,id,type,hp,max_hp,remaining,step,beams,total_step,x87\n", warp);
     sfc::AresInterop::Initialize();
-    std::fputs("event,bullet,context,id,unit,wh,rank,raw,expected,observed,armor,stronger,flags,verses,distance,armored,native,house_armor\n", out);
+    std::fputs("event,bullet,context,id,unit,wh,rank,raw,expected,observed,armor,stronger,flags,verses,distance,armored,native,house_armor,"
+               "x87,spread,percent,dx,dy,dz,burst,ammo\n", out);
 }
 inline bool Finish() noexcept {
     if (!out) return false;
@@ -73,8 +82,9 @@ inline void Launch(unsigned long bullet, TechnoClass* u, BulletTypeClass* projec
     }
     if (!base) return;
     const int expected = sfc::hit::Launch(base, sfc::ReadFirepower(u, RulesClass::Instance));
-    std::fprintf(out, "L,%lu,0,%lu,%s,%s,%d,%d,%d,%d,,,,,,,,\n", bullet, u->UniqueID,
-                 u->GetTechnoType()->ID, wh->ID, Rank(u), base, expected, actual);
+    std::fprintf(out, "L,%lu,0,%lu,%s,%s,%d,%d,%d,%d,,,,,,,,,0x%04X,,,,,,%d,%d\n", bullet, u->UniqueID,
+                 u->GetTechnoType()->ID, wh->ID, Rank(u), base, expected, actual,
+                 ControlWord(), u->CurrentBurstIndex, u->Ammo);
 }
 inline void Impact(unsigned long bullet, int context, const Payload& p, TechnoClass* u,
                    WarheadTypeClass* wh, TechnoClass* source, int distance, int actual) noexcept {
@@ -89,9 +99,13 @@ inline void Impact(unsigned long bullet, int context, const Payload& p, TechnoCl
     const int armored = hit::Armored(raw, defense, impact);
     const int expected = hit::Loss(raw, defense, impact, data.Verses, RulesClass::Instance->MaxDamage,
         distance, static_cast<int>(wh->CellSpread * 256), wh->PercentAtMax);
+    const auto cw = ControlWord();
     const int native = MapClass::GetTotalDamage(armored, wh, type->Armor, distance);
-    std::fprintf(out, "H,%lu,%d,%lu,%s,%s,%d,%d,%d,%d,%.17g,%.17g,%u,%.17g,%d,%d,%d,%.17g\n",
+    const auto c = u->GetCoords();
+    std::fprintf(out, "H,%lu,%d,%lu,%s,%s,%d,%d,%d,%d,%.17g,%.17g,%u,%.17g,%d,%d,%d,%.17g,"
+                      "0x%04X,%.9g,%.9g,%d,%d,%d,,\n",
         bullet, context, u->UniqueID, type->ID, wh->ID, Rank(u), raw, expected, actual,
-        defense.Armor, defense.Stronger, static_cast<unsigned>(defense.Flags), data.Verses, distance, armored, native, u->Owner->ArmorMultiplier);
+        defense.Armor, defense.Stronger, static_cast<unsigned>(defense.Flags), data.Verses, distance, armored, native, u->Owner->ArmorMultiplier,
+        cw, wh->CellSpread, wh->PercentAtMax, c.X - p.Detonation.X, c.Y - p.Detonation.Y, c.Z - p.Detonation.Z);
 }
 } // namespace bench_hit

@@ -1,0 +1,5 @@
+case,launches,pairs,index_miss,ammo_miss,reload_miss,rearm_miss,refill,refill_miss,timer_0,timer_1,timer_2
+burst_fixed,792,792,0,0,0,0,0,0,7=264,11=264,40=89 41=96 42=79
+burst_random,830,830,0,0,0,0,0,0,3=105 4=85 5=87,11=277,40=92 41=86 42=98
+burst_free,792,792,0,0,0,0,0,0,7=264,11=264,40=89 41=96 42=79
+burst_reload,360,360,0,0,0,0,108,0,7=120,11=120,40=41 41=39 42=40

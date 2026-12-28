@@ -1,0 +1,84 @@
+id,module,start_va,end_va,claim
+dmg-cw-init,gamemd.exe,0x6BBFB7,0x6BBFCE,以 0x300 为掩码和值设置浮点环境并保存
+dmg-cw-map,gamemd.exe,0x7CC052,0x7CC07F,舍入选择 0x300 对应 x87 RC 0xC00
+dmg-cw-set,gamemd.exe,0x7CBF14,0x7CBF5F,合并掩码并 FLDCW
+dmg-cw-convert,gamemd.exe,0x7C5EE4,0x7C5F3D,记录并按需恢复 x87 控制字后 FISTP
+dmg-ext-slot,Ares.dll,0x10052E60,0x10052EBA,弹头构造挂接 0x1CC 扩展
+dmg-ext-defaults,Ares.dll,0x100518ED,0x10051979,Verses 步长与默认值以及部署倍率和对空阈值默认值
+dmg-ext-default-relative,Ares.dll,0x100519D0,0x100519F4,RelativeDamage 开关与分类型初值
+dmg-ext-default-limit,Ares.dll,0x10051A7E,0x10051A85,MaxAffect 初值为负一
+dmg-ext-keys,Ares.dll,0x10051FF9,0x10052032,Damage.Deployed 与 AffectsEnemies 及 AffectsOwner 的配置目标
+dmg-ext-air-keys,Ares.dll,0x10052116,0x1005214F,CellSpread.MaxAffect 与 DamageAirThreshold 字段
+dmg-ext-bridge-key,Ares.dll,0x1002AD7D,0x1002AD97,General 的 DamageAirConsiderBridges 字段
+dmg-fire-gate,Ares.dll,0x1004A370,0x1004A3C8,允许进入普通发射倍率链或将发射值清零
+dmg-fire-base,gamemd.exe,0x6FE32F,0x6FE354,所属方乘单位火力再乘基础整数伤害
+dmg-fire-combat,gamemd.exe,0x6FE354,0x6FE3E3,按等级与 FIREPOWER 能力再乘 VeteranCombat
+dmg-fire-extra,gamemd.exe,0x6FE3E3,0x6FE460,驻军碉堡敞篷乘数分别转整数
+dmg-fire-create,Ares.dll,0x1001ADE0,0x1001AE4D,把寄存器 EDI 中发射值传给 Ares 创建例程
+dmg-detonate,gamemd.exe,0x469A56,0x469A88,乘积低 32 位算术右移八位后传给 DamageArea
+dmg-radius,gamemd.exe,0x4892DD,0x4892F8,CellSpread 乘 256 后转整数
+dmg-air-ground,gamemd.exe,0x489377,0x4893C3,以所在格中心求地面高度并比较爆点
+dmg-air-gate,Ares.dll,0x100533A0,0x100533FA,桥面修正 416 后严格大于阈值才枚举空中对象
+dmg-air-enum,gamemd.exe,0x4893C3,0x489416,用整格半径启动空中候选枚举并检查状态
+dmg-air-test,gamemd.exe,0x489416,0x48947F,取对象三维位置并在距离折半前剔除超过半径者
+dmg-air-distance,gamemd.exe,0x4894B4,0x4894FF,再次求距写到候选记录
+dmg-norm,gamemd.exe,0x41C380,0x41C3B1,三维平方和转查表开方后转整数
+dmg-sqrt,gamemd.exe,0x4CAC40,0x4CACAE,指数奇偶及尾数高 13 位选择近似开方表
+dmg-cells,gamemd.exe,0x489592,0x4895D7,地面枚举前 CellSpread 加 0.99 后转整数
+dmg-cell-init,Ares.dll,0x100531F0,0x10053249,地面格枚举上限为 256
+dmg-cell-offset,Ares.dll,0x10053250,0x1005326D,返回当前格相对偏移
+dmg-cell-next,Ares.dll,0x10053270,0x100532CB,递增本次地面格序号并处理换圈
+dmg-cell-layer,gamemd.exe,0x4896BF,0x489710,按桥面层选择对象链并过滤发射者
+dmg-building-first,gamemd.exe,0x48976B,0x4897AF,首格建筑按爆点高度差判断
+dmg-building-offset,gamemd.exe,0x48981E,0x489847,首格建筑取零或开方后减高度门槛
+dmg-building-other,gamemd.exe,0x489847,0x4898A7,其他格建筑从格坐标取三轴差
+dmg-ground-distance,gamemd.exe,0x4898A7,0x48992A,地面非建筑从目标坐标取三轴差再开方
+dmg-maxaffect-gate,Ares.dll,0x10053400,0x1005342A,负 MaxAffect 跳过限制
+dmg-maxaffect-group,Ares.dll,0x100534BC,0x10053534,按同一对象指针收集多个命中记录并比较数量
+dmg-maxaffect-trim,Ares.dll,0x10053534,0x100535B5,选取距离最小的前 N 条并置空其余目标
+dmg-maxaffect-compact,Ares.dll,0x100535D0,0x10053635,回收空记录并压紧候选表
+dmg-air-half,gamemd.exe,0x489A59,0x489A79,只有类型 2 并且 IsInAir 才折半
+dmg-receive,gamemd.exe,0x489A79,0x489ABC,最终距离不大于半径才虚调用 ReceiveDamage
+dmg-prone,gamemd.exe,0x517FC1,0x517FF5,普通卧倒正伤害应用 ProneDamage 并保底一
+dmg-deployed,Ares.dll,0x100539A0,0x10053A02,部署步兵乘分支系数并绕开原版卧倒
+dmg-foot-call,gamemd.exe,0x518016,0x518047,Infantry 调用 Foot 受击
+dmg-techno-call,gamemd.exe,0x4D7413,0x4D7431,Foot 调用 Techno 受击
+dmg-techno-flag,Ares.dll,0x1004ACF0,0x1004AD04,记录原伤害是否为正
+dmg-techno-armor,gamemd.exe,0x701900,0x70196E,国家分类护甲乘单位护甲后作为整体除数
+dmg-house,gamemd.exe,0x50BD30,0x50BDB0,按类型分派国家分类倍率并用 BuildCat 区分防御
+dmg-veteran,gamemd.exe,0x74FF90,0x74FFB7,老兵等级范围
+dmg-elite,gamemd.exe,0x750010,0x750028,精英等级范围
+dmg-stronger,gamemd.exe,0x70196E,0x7019E3,晋升护甲单独除法并保底一
+dmg-typeimmune,gamemd.exe,0x7019E3,0x701A3B,同所属方同类型免疫
+dmg-bunker,gamemd.exe,0x701B67,0x701BF6,碉堡与驻车的穿透分流
+dmg-vet-rad,Ares.dll,0x1004A950,0x1004A9E2,按晋升等级读取辐射扩展免疫
+dmg-vet-psy,Ares.dll,0x1004A9E2,0x1004AA1B,心灵武器扩展免疫
+dmg-vet-poison,Ares.dll,0x1004AA1B,0x1004AA5F,毒素扩展免疫及免疫分支
+dmg-vet-skip,gamemd.exe,0x701C1C,0x701C31,免疫分支写零并返回
+dmg-owners-call,Ares.dll,0x1004AA5F,0x1004AA9D,由射手所属方或后备来源进入关系判定
+dmg-owners,Ares.dll,0x10051B70,0x10051BE0,同所属方优先看显式 AffectsOwner 其次盟友或敌方判定
+dmg-owners-skip,gamemd.exe,0x701CC2,0x701CD7,关系不适用时清零返回
+dmg-object-call,gamemd.exe,0x701DCC,0x701DFD,Techno 调用 Object 受击
+dmg-object-guard,gamemd.exe,0x5F5390,0x5F53E5,当前血量与普通受击免疫检查
+dmg-relative-keys,Ares.dll,0x100521A7,0x1005222B,RelativeDamage 开关与各类型百分数字段
+dmg-relative-call,Ares.dll,0x10053A80,0x10053AB6,按原符号覆盖护甲后伤害
+dmg-relative-category,Ares.dll,0x10051C50,0x10051CB6,相对伤害百分比类型分派
+dmg-relative-amount,Ares.dll,0x10051CB6,0x10051D0C,负百分数基于当前 HP 而正百分数基于最大 HP
+dmg-total-call,gamemd.exe,0x5F53E5,0x5F5416,读护甲索引并调用 GetTotalDamage
+dmg-total-guard,gamemd.exe,0x489180,0x4891C6,零值空指针和负伤害分流
+dmg-total-edge,gamemd.exe,0x4891C6,0x489202,基值和边缘值分别落为单精度并检查半径
+dmg-total-interpolate,gamemd.exe,0x489202,0x489235,按剩余半径做 x87 线性插值并对负数清零
+dmg-total-original,gamemd.exe,0x489235,0x489249,原版 Verses 指令被 Ares 接管
+dmg-total-ares,Ares.dll,0x10054230,0x10054269,扩展 Verses 表按 16 字节步长取双精度乘数
+dmg-total-trunc,Ares.dll,0x100772B0,0x1007730C,FISTTP 快路与常规有限值软件截断路径
+dmg-total-max,gamemd.exe,0x489249,0x48926D,限制 MaxDamage
+dmg-building-min,gamemd.exe,0x5F5416,0x5F5456,CanC4 关闭的建筑至少一点
+dmg-culling,Ares.dll,0x10053A10,0x10053A71,通过 Culling 检查时改成当前 HP
+dmg-culling-gate,Ares.dll,0x10052590,0x10052631,检查 Culling 并选择等级对应的血量条件
+dmg-cap,gamemd.exe,0x5F5498,0x5F54C4,实际请求值截到当前生命
+dmg-cyborg-test,gamemd.exe,0x5F5505,0x5F5550,生命写回后检查未爬行的特殊步兵
+dmg-cyborg-save,gamemd.exe,0x5F55A1,0x5F55EE,特殊步兵恢复到四分之一最大血量并进入爬行
+dmg-cell-row,Ares.dll,0x100532CB,0x1005331B,横向递增或镜像后推进到新的一行
+dmg-cell-width,Ares.dll,0x1005331B,0x10053370,按圈号与行绝对值计算该行的负起点及邻格标记
+dmg-cell-stop,Ares.dll,0x10053370,0x10053398,圈号超过上限才结束
+dmg-ordinary-continue,Ares.dll,0x1004AB42,0x1004AB4D,普通非狂暴弹头继续到原版 Object 受击调用
