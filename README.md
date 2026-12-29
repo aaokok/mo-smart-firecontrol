@@ -2,9 +2,9 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos 引擎）** 的游戏内智能交火与战术微操插件项目。
 
-> **[v0.6.0 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.0)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用不同兼容指纹的版本。
+> **[v0.6.1 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.1)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用不同兼容指纹的版本。
 
-> **开发分支**　实机火控和离线模拟器共用伤害公式。本分支包含 [Ares 分裂弹与相对伤害修复](docs/24-p0-ares-damage.md)和[爆距、衰减及时空修复](docs/25-p1-engine-math.md)。上面的 v0.6.0 下载包不含这些改动。
+> **本版更新**　修复了长度恰好为 24 字节的类型 ID 导致局域网握手卡住的问题。实机火控和离线模拟器还同步修复了 [Ares 分裂弹与相对伤害](docs/24-p0-ares-damage.md)和[爆距、衰减及时空计算](docs/25-p1-engine-math.md)。
 >
 > **开发与验证**　参阅[无头实测与离线模拟操作指南](docs/05-bench-and-sim-guide.md)与[离线波次五轮校准总结](docs/06-offline-validation-summary.md)。运行 `python -B tools/checks/check_bench_sim.py --results-only` 即可复核全部归档基准表，无需游戏或编译器。测试采集 DLL 和静音桩只供独立沙盒使用，发行包不含这些组件。
 
