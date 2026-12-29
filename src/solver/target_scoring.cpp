@@ -1,4 +1,5 @@
 #include "solver/target_scoring.h"
+#include "solver/impact_forecast.h"
 
 #include "solver/damage_matrix_cache.h"
 
@@ -87,13 +88,14 @@ double EvaluateAoeTotalScore(
     if (outFfLoss) {
         *outFfLoss = 0.0;
     }
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
+    if ((rw.SplashRadiusLeptons <= 0 && !rw.Split.Count) || !rw.Warhead) {
         return baseScore;
     }
 
     const EnemySnap& centerE = ctx.Enemies[centerIdx];
     WarheadTypeClass* pWH = rw.Warhead;
-    const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
+    const ImpactForecast plan(ctx, rw, centerE);
+    const double invR = 1.0 / std::max(1, rw.SplashRadiusLeptons);
     const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
     const double rofScale = 30.0 / rw.EffROF;
     const double turnFactor = ComputeTurnFactor(f, rw, centerE);
@@ -101,7 +103,7 @@ double EvaluateAoeTotalScore(
     double splashGain = 0.0;
     {
         int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
-        ctx.EnemyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, rw.SplashRadiusLeptons, bx0, bx1, by0, by1);
+        ctx.EnemyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, plan.Radius, bx0, bx1, by0, by1);
         for (int by = by0; by <= by1; ++by) {
             for (int bx = bx0; bx <= bx1; ++bx) {
                 for (int16_t jIdx = ctx.EnemyGrid.BucketHead(bx, by); jIdx >= 0; jIdx = ctx.EnemyGrid.NextItem(jIdx)) {
@@ -109,31 +111,19 @@ double EvaluateAoeTotalScore(
                         continue;
                     }
                     const EnemySnap& j = ctx.Enemies[jIdx];
-                    if (j.IsInAir != centerE.IsInAir) {
-                        continue;
-                    }
                     // Never count splashing a rescuable friendly hostage (Tier >= 2) as positive AOE gain
                     if (j.IsHostage && j.Tier >= 2) {
                         continue;
                     }
-                    const int64_t dx = static_cast<int64_t>(j.Coord.X) - static_cast<int64_t>(centerE.Coord.X);
-                    const int64_t dy = static_cast<int64_t>(j.Coord.Y) - static_cast<int64_t>(centerE.Coord.Y);
-                    const int64_t d2 = dx * dx + dy * dy;
-                    if (d2 > rw.SplashRadiusSq) {
-                        continue;
-                    }
-
+                    const int dist = BlastDistance(centerE, j, rw.SplashRadiusLeptons, plan.Legacy, rw.OldMath);
+                    if (dist < 0 && !rw.Split.Count) continue;
                     const CachedVerses cv = DamageMatrixCache::Query(pWH, j.ArmorIdx);
                     if (!cv.Valid || cv.Verses <= 0.001f) {
                         continue;
                     }
 
-                    const double dist = std::sqrt(static_cast<double>(d2));
-                    const double falloff = 1.0 - falloffSpan * (dist * invR);
-                    const double splashDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses) * falloff;
-                    if (splashDmg <= 1.0) {
-                        continue;
-                    }
+                    const double splashDmg = plan.Neighbor(j, dist, cv.Verses, ctx.RangeParams.MaxDamage);
+                    if (splashDmg <= (plan.Legacy ? 1.0 : 0.0)) continue;
 
                     const double splashDps = splashDmg * rofScale;
                     if (!j.AlreadyLethal) {
@@ -163,38 +153,29 @@ double EvaluateAoeTotalScore(
     }
 
     double ffLoss = 0.0;
-    if ((rw.AffectsAllies || rw.RadLevel > 0) && ctx.AllyCount > 0) {
+    if ((rw.AffectsAllies || rw.Impact.Ext.Owner == 1 || rw.RadLevel > 0) && ctx.AllyCount > 0) {
         WarheadTypeClass* pRadWH = (rw.RadLevel > 0) ? ctx.RangeParams.RadSiteWarhead : nullptr;
         const double radFactor = ctx.RangeParams.RadLevelFactor;
 
         int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
-        ctx.AllyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, rw.SplashRadiusLeptons, bx0, bx1, by0, by1);
+        ctx.AllyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, plan.Radius, bx0, bx1, by0, by1);
         for (int by = by0; by <= by1; ++by) {
             for (int bx = bx0; bx <= bx1; ++bx) {
                 for (int16_t aIdx = ctx.AllyGrid.BucketHead(bx, by); aIdx >= 0; aIdx = ctx.AllyGrid.NextItem(aIdx)) {
                     const AllySnap& a = ctx.Allies[aIdx];
-                    if (a.IsInAir != centerE.IsInAir) {
-                        continue;
-                    }
-                    const int64_t dx = static_cast<int64_t>(a.Coord.X) - static_cast<int64_t>(centerE.Coord.X);
-                    const int64_t dy = static_cast<int64_t>(a.Coord.Y) - static_cast<int64_t>(centerE.Coord.Y);
-                    const int64_t d2 = dx * dx + dy * dy;
-                    if (d2 > rw.SplashRadiusSq) {
-                        continue;
-                    }
-
-                    const double dist = std::sqrt(static_cast<double>(d2));
-                    const double falloff = 1.0 - falloffSpan * (dist * invR);
+                    const int dist = BlastDistance(centerE, a, rw.SplashRadiusLeptons, plan.Legacy, rw.OldMath);
+                    if (dist < 0 && !rw.Split.Count) continue;
+                    const double falloff = dist < 0 ? 0.0 : 1.0 - falloffSpan * (dist * invR);
 
                     const bool skipDirectSelfBlast = (a.Ptr == f.Ptr && !f.DamageSelf);
                     double ffDmg = 0.0;
-                    if (rw.AffectsAllies && !skipDirectSelfBlast) {
+                    if (!skipDirectSelfBlast && rw.Impact.Affects(a.Defense, rw.AffectsAllies, true)) {
                         const CachedVerses cv = DamageMatrixCache::Query(pWH, a.ArmorIdx);
                         if (cv.Valid && cv.Verses > 0.001f) {
-                            ffDmg += rw.BaseVolleyDmg * static_cast<double>(cv.Verses) * falloff;
+                            ffDmg += plan.Neighbor(a, dist, cv.Verses, ctx.RangeParams.MaxDamage);
                         }
                     }
-                    if (pRadWH && !a.IsInAir) {
+                    if (pRadWH && !a.IsInAir && !(a.Defense.Flags & (hit::Immune | hit::Radiation))) {
                         const CachedVerses radCv = DamageMatrixCache::Query(pRadWH, a.ArmorIdx);
                         if (radCv.Valid && radCv.Verses > 0.001f) {
                             ffDmg += static_cast<double>(rw.RadLevel) * radFactor * static_cast<double>(radCv.Verses) * 3.5 * falloff;
@@ -517,7 +498,9 @@ bool ScoreFriendVsEnemyInternal(
         return false;
     }
 
-    double shotDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses);
+    if (!rw.Impact.Affects(e.Defense, rw.AffectsAllies)) return false;
+    double shotDmg = VolleyRawDamage(rw, e.Defense, cv.Verses, ctx.RangeParams.MaxDamage);
+    if (rw.Split.Count) shotDmg *= ImpactForecast(ctx, rw, e).CenterShots();
     if (rw.IsInaccurate) {
         shotDmg *= ComputeInaccurateHitFactor(
             rw.SplashRadiusLeptons, rw.PercentAtMax,
@@ -685,46 +668,7 @@ void DeductAoeSplashAllocHp(
     SolverContext& ctx,
     const ResolvedWeapon& rw,
     int centerIdx) noexcept {
-    if (rw.SplashRadiusLeptons < kAoeMinRadiusLeptons || !rw.Warhead) {
-        return;
-    }
-    const EnemySnap& centerE = ctx.Enemies[centerIdx];
-    WarheadTypeClass* pWH = rw.Warhead;
-    const double invR = 1.0 / static_cast<double>(rw.SplashRadiusLeptons);
-    const double falloffSpan = 1.0 - static_cast<double>(rw.PercentAtMax);
-
-    int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
-    ctx.EnemyGrid.ComputeQueryRange(centerE.Coord.X, centerE.Coord.Y, rw.SplashRadiusLeptons, bx0, bx1, by0, by1);
-    for (int by = by0; by <= by1; ++by) {
-        for (int bx = bx0; bx <= bx1; ++bx) {
-            for (int16_t jIdx = ctx.EnemyGrid.BucketHead(bx, by); jIdx >= 0; jIdx = ctx.EnemyGrid.NextItem(jIdx)) {
-                if (jIdx == centerIdx) {
-                    continue;
-                }
-                EnemySnap& j = ctx.Enemies[jIdx];
-                if (j.IsInAir != centerE.IsInAir || j.AlreadyLethal) {
-                    continue;
-                }
-                const int64_t dx = static_cast<int64_t>(j.Coord.X) - static_cast<int64_t>(centerE.Coord.X);
-                const int64_t dy = static_cast<int64_t>(j.Coord.Y) - static_cast<int64_t>(centerE.Coord.Y);
-                const int64_t d2 = dx * dx + dy * dy;
-                if (d2 > rw.SplashRadiusSq) {
-                    continue;
-                }
-                const CachedVerses cv = DamageMatrixCache::Query(pWH, j.ArmorIdx);
-                if (!cv.Valid || cv.Verses <= 0.001f) {
-                    continue;
-                }
-                const double dist = std::sqrt(static_cast<double>(d2));
-                const double falloff = 1.0 - falloffSpan * (dist * invR);
-                const double splashDmg = rw.BaseVolleyDmg * static_cast<double>(cv.Verses) * falloff *
-                    (rw.IsInaccurate ? 0.50 : 1.0);
-                if (splashDmg > 1.0) {
-                    DeductEnemyAllocHp(j, splashDmg * kAoeSplashDeductFactor);
-                }
-            }
-        }
-    }
+    CreditNeighbors(ctx, rw, centerIdx, rw.IsInaccurate ? 0.50 : 1.0, false);
 }
 
 TargetChoiceResult SelectBestTargetForFriend(

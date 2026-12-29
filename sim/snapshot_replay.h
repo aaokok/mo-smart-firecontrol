@@ -15,9 +15,11 @@ struct ReplaySummary {
     int  RulesCalibChecked = 0;
     int  RulesCalibMatched = 0;
     int  RulesCalibMissing = 0;
+    int  ExactVerses = 0;
+    int  FallbackVerses = 0;
 };
 
-// Replays a v1 or v2 decision snapshot JSON (exported via F9 in live game or simulator self-test),
+// Replays a v1-v4 decision snapshot JSON (exported via F9 in live game or simulator self-test),
 // compares against recorded decisions, optionally cross-checks Verses against rulesmo.ini.orig,
 // and optionally prints Top-3 score diagnostics (explainFriendIdx: -1=none, -2=all/diffs, >=0=specific friend index).
 ReplaySummary ReplayDecisionSnapshot(

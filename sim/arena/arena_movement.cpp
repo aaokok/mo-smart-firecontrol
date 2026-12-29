@@ -9,7 +9,7 @@ namespace sfc::sim {
 void RunRealVanillaAI(RealArenaWorld& w, int team) noexcept {
     for (int i = 0; i < w.UnitCount; ++i) {
         RealSimUnit& u = w.Units[i];
-        if (!u.Alive || u.Team != team || u.Def->WeaponCount == 0) continue;
+        if (!u.Alive || u.Team != team || u.Def->WeaponCount == 0 || u.BeingWarped || u.BeamTarget >= 0) continue;
         if (u.EmpFrames > 0 || u.DisableWeaponFrames > 0) continue;
 
         // Keep sticky target if still valid and reachable
@@ -56,7 +56,7 @@ void RunRealVanillaAI(RealArenaWorld& w, int team) noexcept {
         if (bestIdx != u.TargetIdx && team == w.ControlledTeam && bestIdx >= 0) {
             ++w.OwnRetargets;
         }
-        if (bestIdx != u.TargetIdx) {
+        if (bestIdx < 0) {
             u.BurstIndex = 0;
         }
         u.TargetIdx = bestIdx;
@@ -139,7 +139,9 @@ double ApproachSpeed(const RealSimUnit& u) noexcept {
     return d.SpeedLeptonsPerFrame * (d.IsInfantry ? 0.65 : 0.85);
 }
 
-
+// Short-horizon navigation for a crowded open field. Rebuild from a common
+// snapshot each frame. Check a disc swept over the next solve interval before
+// taking a step. Obstacles behind the mover must never prevent separation.
 void GroundTraffic::Build(const RealArenaWorld& w) noexcept {
     std::fill_n(Head, Dim * Dim, -1);
     for (int i = 0; i < w.UnitCount; ++i) {

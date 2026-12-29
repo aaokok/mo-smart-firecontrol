@@ -137,13 +137,15 @@ double AresInterop::ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t arm
     return static_cast<double>(total) / static_cast<double>(probeDmg);
 }
 
-bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept {
+bool AresInterop::QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out, bool* fallback) noexcept {
+    if (fallback) *fallback = false;
     if (!pWH) {
         return false;
     }
     if (ReadVersesDirect(pWH, armorIdx, out)) {
         return true;
     }
+    if (fallback) *fallback = true;
     const double v = ReadVersesFallback(pWH, armorIdx);
     if (!std::isfinite(v)) {
         return false;
@@ -179,6 +181,27 @@ AresTechnoExtInfo AresInterop::ReadTechnoExt(const TechnoClass* pTechno) noexcep
     return info;
 }
 
+// These additional fields were verified only for the 3.0 build in docs/evidence.
+AresProjectileInfo AresInterop::ReadProjectile(const BulletTypeClass* type) noexcept {
+    AresProjectileInfo r{};
+    if (!type || !g_status.DirectInteropEnabled || g_status.PeTimestamp != kAres30Timestamp) return r;
+    const auto* ext = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(type) + 0x2C4);
+    if (!IsPlausiblePointer(ext)) return r;
+    r.Splits = ext[0x1C] != 0;
+    r.RetargetSelf = ext[0x1D] != 0;
+    r.AroundTarget = ext[0x31] ? ext[0x30] != 0 : r.Splits;
+    std::memcpy(&r.Accuracy, ext + 0x20, sizeof(r.Accuracy));
+    r.Valid = std::isfinite(r.Accuracy);
+    return r;
+}
+
+bool AresInterop::DamageAirConsiderBridges() noexcept {
+    if (!g_status.DirectInteropEnabled || g_status.PeTimestamp != kAres30Timestamp) return false;
+    const auto* rules = *reinterpret_cast<const uint8_t* const*>(
+        reinterpret_cast<const uint8_t*>(g_status.Module) + 0xC1B80);
+    return IsPlausiblePointer(rules) && rules[0x111] != 0;
+}
+
 AresWarheadExtInfo AresInterop::ReadWarheadExt(const WarheadTypeClass* pWH) noexcept {
     AresWarheadExtInfo info{};
     if (!g_status.DirectInteropEnabled || !pWH) {
@@ -193,9 +216,22 @@ AresWarheadExtInfo AresInterop::ReadWarheadExt(const WarheadTypeClass* pWH) noex
 
     const auto* extBytes = reinterpret_cast<const uint8_t*>(pExt);
     info.Valid = true;
+    if (g_status.PeTimestamp == kAres30Timestamp) {
+        if (pWH->Temporal) {
+            std::memcpy(&info.TemporalHealthFactor, extBytes + 0x38, sizeof(double));
+            info.HasTemporalFactor = std::isfinite(info.TemporalHealthFactor);
+        }
+        auto& effect = info.Damage;
+        effect.Owner = extBytes[0x4A] ? int(extBytes[0x49] != 0) : -1;
+        std::memcpy(&effect.AirThreshold, extBytes + 0x80, sizeof(int));
+        effect.IsRelative = extBytes[0xE0] != 0;
+        if (effect.IsRelative)
+            std::memcpy(effect.Relative, extBytes + 0xE4, sizeof(effect.Relative));
+    }
+    info.Damage.Enemies = extBytes[kWarheadExtAffectsEnemiesOffset] != 0;
     info.EmpDuration = *reinterpret_cast<const int*>(extBytes + kWarheadExtEmpDurationOffset);
     info.EmpCap = *reinterpret_cast<const int*>(extBytes + kWarheadExtEmpCapOffset);
-    info.AffectsEnemies = *reinterpret_cast<const bool*>(extBytes + kWarheadExtAffectsEnemiesOffset);
+    info.AffectsEnemies = info.Damage.Enemies;
     info.AttachEffectDuration = *reinterpret_cast<const int*>(extBytes + kWarheadExtAeDurationOffset);
     info.AttachEffectCumulative = *reinterpret_cast<const bool*>(extBytes + kWarheadExtAeCumulativeOffset);
 

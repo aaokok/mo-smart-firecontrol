@@ -56,6 +56,10 @@ struct RealSimUnit {
     double             ArmorMult = 1.0;
     double             FirepowerMult = 1.0;
     double             SpeedMult = 1.0;
+    int                BeamTarget = -1;
+    int                BeamHead = -1; // incoming primary
+    int                BeamNext = -1; // next outgoing helper on the same target
+    int8_t             BeamSlot = -1;
     int                WarpRemaining = 0;
     bool               BeingWarped = false;
     bool               Alive = false;
@@ -65,6 +69,7 @@ struct RealSimBullet {
     wave::Flight         Path{};
     int                  Created = -1;
     uint32_t             SplitKey = 0;
+    bool                 Fragment = false;
     int                  Team = 0;
     int                  ShooterIdx = -1;
     int                  TargetIdx = -1;
@@ -90,6 +95,8 @@ struct SquadOrder {
 
 struct RealArenaWorld {
     bool             Scripted = false;
+    bool             NearestWave = false;
+    bool UsesWaveTiming() const noexcept { return Scripted || NearestWave; }
     bool             FlightModel = false;
     bool             Routing = false;
     bool             RestartReload = false;
@@ -203,11 +210,15 @@ inline CachedVerses QueryVersesFull(uint32_t whId, uint32_t armorIdx) noexcept {
 RealArenaWorld& GetRealArenaWorld() noexcept;
 void ResetRealArena(RulesMoDb& db, uint32_t seed, int ownTeam) noexcept;
 
+void RunRealSmartFireV2ForTeam(RealArenaWorld& w, int team, int frame) noexcept;
+
 // Combat & weapon resolution (sim/arena/arena_combat.cpp)
 int PickRealWeaponIndex(const RealSimUnit& shooter, const RealSimUnit& target) noexcept;
 void ReleaseMcVictims(RealArenaWorld& w, int masterIdx) noexcept;
 void KillRealUnit(RealArenaWorld& w, int idx) noexcept;
 void ApplyDebuffsToUnit(RealSimUnit& v, const RealWeaponDef& wp, double verses) noexcept;
+hit::Target RealDefense(const RealArenaWorld& w, const RealSimUnit& u, int sourceTeam) noexcept;
+void AdvanceBeams(RealArenaWorld& w) noexcept;
 void ApplyRealDamage(
     RealArenaWorld& w,
     int attackerTeam,
@@ -215,7 +226,8 @@ void ApplyRealDamage(
     uint32_t whId,
     double rawDmg,
     const RealWeaponDef* debuffSource = nullptr,
-    int shooterIdx = -1) noexcept;
+    int shooterIdx = -1,
+    int distance = 0, int height = hit::UnknownHeight) noexcept;
 void DetonateRealPayload(
     RealArenaWorld& w,
     int attackerTeam,
@@ -223,7 +235,7 @@ void DetonateRealPayload(
     int centerIdx,
     const RealWeaponDef& wp,
     double shotDmg,
-    const wave::Flight* impact = nullptr) noexcept;
+    const wave::Flight* impact = nullptr, int releaseHeight = hit::UnknownHeight) noexcept;
 void ReleaseFragments(RealArenaWorld& w, const RealSimBullet& carrier) noexcept;
 void FireShrapnel(RealArenaWorld& w, int shooterIdx, int targetIdx, const RealWeaponDef& child) noexcept;
 void AdvanceCharge(RealSimUnit& u) noexcept;

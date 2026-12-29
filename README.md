@@ -4,6 +4,8 @@
 
 > **[v0.6.0 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.0)**　Auto 和 Debug 二选一。每个压缩包均含 `SmartFireControl.dll` 和许可证。隔离 LAN 的全部客户端及观战端请一起升级，禁止混用不同兼容指纹的版本。
 
+> **开发分支**　实机火控和离线模拟器共用伤害公式。本分支包含 [Ares 分裂弹与相对伤害修复](docs/24-p0-ares-damage.md)和[爆距、衰减及时空修复](docs/25-p1-engine-math.md)。上面的 v0.6.0 下载包不含这些改动。
+>
 > **开发与验证**　参阅[无头实测与离线模拟操作指南](docs/05-bench-and-sim-guide.md)与[离线波次五轮校准总结](docs/06-offline-validation-summary.md)。运行 `python -B tools/checks/check_bench_sim.py --results-only` 即可复核全部归档基准表，无需游戏或编译器。测试采集 DLL 和静音桩只供独立沙盒使用，发行包不含这些组件。
 
 > **合规与使用边界声明**
@@ -36,6 +38,10 @@
 | [04-v3-tactical-micro-design.md](docs/04-v3-tactical-micro-design.md) | Step 5 局部战术微操（V3）预研与架构设计文档（短缰绳微位移、玩家意图隔离与 MO 特殊单位适配矩阵） |
 | [05-bench-and-sim-guide.md](docs/05-bench-and-sim-guide.md) | 离线批跑、独立沙盒原引擎复核、同种子开关配对与验收排错操作手册 |
 | [06-offline-validation-summary.md](docs/06-offline-validation-summary.md) | 离线波次模拟器五轮留出校准总结（`sim05`–`sim09` 演进、`cycle` 选用与停止依据、17 份基线 CSV 索引） |
+| [18 离线防空](docs/18-aegis-rocketeer.md) · [19 实机防空](docs/19-aegis-engine.md) | 9 艘神盾对 33 名火箭飞行兵的配对对照 |
+| [20 护甲审计](docs/20-armor-audit.md) · [21 逐发伤害](docs/21-hit-damage.md) · [22 连发和预留](docs/22-volley-forecast.md) | 分类护甲、晋升免疫、剩余连发和以少打多的分阶段验证 |
+| [23 引擎证据库](docs/23-engine-formulas.md) | YR 与 Ares 3.0 的版本指纹、指令范围和公式来源 |
+| [24 载荷与命中](docs/24-p0-ares-damage.md) · [25 引擎算术](docs/25-p1-engine-math.md) | 当前实现、无头对照、复核命令和已知的建筑占格偏差 |
 | [docs/mp-b3-reference/](docs/mp-b3-reference/README.md) | **联机火控（Route B3）参考资料与查修中心**：`EventType::Archive (0x1E)` 协议规范、9 Hook 总表、`SYNC0.TXT` 不同步排障手册、上游源码坐标索引 |
 | `references/`（本地可选目录，未入库） | 外部只读逆向参考仓库（`YRpp`、`Antares`、`ra2-decomp`、`SyringeEx`、`yrpp-spawner`，已 `.gitignore`，构建无需拉取；上游索引见 [03-upstream-projects-and-code-map.md](docs/mp-b3-reference/03-upstream-projects-and-code-map.md)） |
 
@@ -60,12 +66,12 @@ mo-smart-firecontrol/
 │   └── solver/                     # 11 个按阶段拆分的零堆分配求解器模块（solver_pipeline.h 与离线仿真器共享）
 ├── sim/
 │   ├── arena/                      # 真实规则 30 FPS 竞技场与波次引擎（combat / movement / runner / internal）
-│   ├── tests/                      # 合成回归单测（含 B3 编解码 T20）、真实规则边界单测、波次机制单测
+│   ├── tests/                      # 合成回归单测（含 B3 编解码 T28）、真实规则边界单测、波次机制单测
 │   └── ...                         # rules_loader.*、wave_physics.h、sim_arena.*、snapshot_replay.*、main.cpp
 ├── tools/
 │   ├── checks/                     # Hook 冲突检验、构建指纹校验、回归与基线核验脚本（含 check_core_rules.cpp）
 │   ├── bench/                      # 沙盒登记护卫、无头运行器、离线批跑评分与飞行/扣血分析模块
-│   └── maps/                       # 测试地图（test_contact.map、test2_mp.map）
+│   └── maps/                       # 测试地图（test_contact.map、test2_mp.map、test_aegis.map）
 └── scripts/                        # 一键编译双版本（build_x86.bat）、离线仿真入口（run_sim.bat）与本地部署/回滚/拉日志脚本（deploy_local_test.ps1）
 ```
 

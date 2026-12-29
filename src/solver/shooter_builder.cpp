@@ -4,7 +4,9 @@
 #include "bridge/mp_b3_transport.h"
 #include "control/order_dispatcher.h"
 #include "solver/cease_fire_guard.h"
+#include "solver/live_damage.h"
 #include "solver/solver_pipeline.h"
+#include "solver/live_payload.h"
 #include "solver/target_scoring.h"
 
 #include <AircraftClass.h>
@@ -58,10 +60,6 @@ bool IsMissionBlockedForAuto(Mission m) noexcept {
     }
 }
 
-bool IsVetOrElite(const TechnoClass* pUnit) noexcept {
-    return pUnit && (pUnit->Veterancy.IsVeteran() || pUnit->Veterancy.IsElite());
-}
-
 // Pure read-only ROF calculation (NEVER call TechnoClass::GetROF which advances ScenarioClass::Random!)
 double ComputeReadOnlyROF(
     const TechnoClass* pUnit,
@@ -75,27 +73,13 @@ double ComputeReadOnlyROF(
     if (pUnit->Owner && pUnit->Owner->ROFMultiplier > 0.05) {
         rof *= pUnit->Owner->ROFMultiplier;
     }
-    if (pRules && IsVetOrElite(pUnit) && pRules->VeteranROF > 0.05) {
+    if (pRules && pUnit->HasAbility(Ability::ROF) && pRules->VeteranROF > 0.05) {
         rof *= pRules->VeteranROF;
     }
     if (aresExt.Valid && aresExt.ROFMultiplier > 0.05) {
         rof *= aresExt.ROFMultiplier;
     }
     return (rof >= 1.0) ? rof : 1.0;
-}
-
-double ComputeEffFirepower(const TechnoClass* pUnit, const RulesClass* pRules) noexcept {
-    double fp = pUnit->FirepowerMultiplier;
-    if (fp <= 0.0) {
-        return 0.0;
-    }
-    if (pUnit->Owner && pUnit->Owner->FirepowerMultiplier > 0.0) {
-        fp *= pUnit->Owner->FirepowerMultiplier;
-    }
-    if (pRules && IsVetOrElite(pUnit) && pRules->VeteranCombat > 0.0) {
-        fp *= pRules->VeteranCombat;
-    }
-    return fp;
 }
 
 void FillWeaponProjectileAndRange(
@@ -167,35 +151,35 @@ void FillResolvedWeapon(
     int8_t slotIdx,
     const TechnoClass* pUnit,
     TechnoTypeClass* pType,
-    double effFirepower,
+    const hit::Firepower& firepower,
     bool isLandNotOk,
     const AresTechnoExtInfo& aresExt,
     const RulesClass* pRules) noexcept {
     rw = ResolvedWeapon{};
-    if (!pRangeWpn || !pEvalWpn || !pEvalWpn->Warhead || pEvalWpn->Damage <= 0 || pEvalWpn->Suicide) {
+    if (!pRangeWpn || !pEvalWpn || !pEvalWpn->Warhead || pEvalWpn->Damage < 0 || pEvalWpn->Suicide) {
         return;
     }
     if (pEvalWpn->Warhead->MindControl || pEvalWpn->Warhead->Temporal) {
         return;
     }
 
-    // For non-ChargeGattling carrier weapons (pRangeWpn == pEvalWpn), promote micro-damage Airburst carriers
+    // For non-ChargeGattling carrier weapons (pRangeWpn == pEvalWpn), resolve Splits and legacy Airburst carriers
     // (e.g. SEITAAD SeitaadMissile -> SeitaadMissileFrag, BANE_N GodsbaneMissile -> GodsbaneFrag) while keeping
     // the carrier's range, projectile flags, ROF, and burst cadence.
     WeaponTypeClass* pActualEval = pEvalWpn;
     WeaponTypeClass* pTimingWpn  = pEvalWpn;
-    int32_t subMult = 1;
     bool isPromotedAirburst = false;
     if (pRangeWpn == pEvalWpn) {
         const WeaponPayloadInfo payload = UnitProfileCache::ResolveWeaponPayload(pEvalWpn);
         if (payload.IsPromotedAirburst && payload.EvalWeapon && payload.EvalWeapon->Warhead) {
             pActualEval = payload.EvalWeapon;
             pTimingWpn  = pRangeWpn;
-            subMult     = std::max(1, payload.SubMunitionMult);
+            rw.Split = ReadSplitPattern(pEvalWpn->Projectile);
             isPromotedAirburst = true;
         }
     }
 
+    if (pActualEval->Damage <= 0) return;
     FillWeaponProjectileAndRange(rw, pRangeWpn, pActualEval, slotIdx, isLandNotOk, isPromotedAirburst);
     if (!rw.EvalWeapon) {
         return;
@@ -204,25 +188,27 @@ void FillResolvedWeapon(
     const BurstTimingInfo timing = UnitProfileCache::ComputeBurstTiming(pType, pTimingWpn);
     const double baseRof = ComputeReadOnlyROF(pUnit, pTimingWpn, aresExt, pRules);
     const double totalCycle = baseRof + static_cast<double>(timing.InterShotDelaySum);
-    const double perReleaseDmg = static_cast<double>(pActualEval->Damage * subMult);
-    if (timing.IsSpacedBurst) {
-        rw.BaseVolleyDmg = perReleaseDmg * effFirepower;
-        rw.EffROF        = totalCycle / static_cast<double>(timing.Burst);
-    } else {
-        rw.BaseVolleyDmg = perReleaseDmg * static_cast<double>(timing.Burst) * effFirepower;
-        rw.EffROF        = totalCycle;
-    }
+    rw.BurstIndex = pUnit->CurrentBurstIndex;
+    rw.Rounds = RemainingShots(timing.Burst, rw.BurstIndex, timing.IsSpacedBurst);
+    // Ares creates the child from its weapon damage, independent of the carrier's firepower.
+    const int shot = isPromotedAirburst ? pActualEval->Damage : hit::Launch(pActualEval->Damage, firepower);
+    rw.BaseVolleyDmg = static_cast<double>(shot) * rw.Rounds;
+    rw.EffROF = timing.IsSpacedBurst ? totalCycle / timing.Burst : totalCycle;
 
     WarheadTypeClass* pWH = pActualEval->Warhead;
+    rw.Impact = ReadHitWarhead(pWH, pUnit->Owner);
+    rw.Source = pUnit;
+    rw.AffectsAllies = pWH->AffectsAllies;
+    rw.SourceType = pType ? pType->UniqueID : 0;
     rw.IsLocomotor = pWH->IsLocomotor;
     const int32_t spreadLeptons = static_cast<int32_t>(pWH->CellSpread * 256.0f);
-    if (spreadLeptons >= kAoeMinRadiusLeptons) {
+    if (spreadLeptons > 0 || rw.Split.Count > 0) {
         rw.IsAoe               = true;
         rw.SplashRadiusLeptons = spreadLeptons;
         rw.SplashRadiusSq      = static_cast<int64_t>(spreadLeptons) * static_cast<int64_t>(spreadLeptons);
         const int32_t radLvl   = (pActualEval->RadLevel > 0) ? pActualEval->RadLevel : pRangeWpn->RadLevel;
         rw.RadLevel            = (radLvl > 0) ? radLvl : 0;
-        rw.PercentAtMax        = std::clamp(pWH->PercentAtMax, 0.05f, 1.0f);
+        rw.PercentAtMax        = pWH->PercentAtMax;
         rw.AffectsAllies       = pWH->AffectsAllies;
         rw.HasRadiation        = (rw.RadLevel > 0) || pWH->Radiation;
     }
@@ -294,6 +280,10 @@ void FillResolvedSpecialWeapon(
     rw.ControlMask   = ctrlMask;
     rw.IsMindControl = pWH->MindControl;
     rw.IsTemporal    = pWH->Temporal;
+    if (rw.IsTemporal) {
+        rw.BaseVolleyDmg = pEvalWpn->Damage;
+        rw.TemporalHealthFactor = ReadTemporalHealthFactor(pWH);
+    }
     rw.IsControlOnly = (activeChannel == ChannelBits::Control);
 }
 
@@ -550,7 +540,8 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         }
 
         // Pre-resolve active weapons (so Step 3 inner loop makes ZERO engine calls!)
-        const double effFp = ComputeEffFirepower(pUnit, pRules);
+        const auto firepower = ReadFirepower(pUnit, pRules);
+        const double effFp = firepower.Product();
         FriendSnap& f = ctx.Friends[ctx.FriendCount];
         f = FriendSnap{};
         f.Ptr                     = pUnit;
@@ -649,7 +640,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
 
         auto addDirectWeaponFor = [&](WeaponTypeClass* pRngWpn, WeaponTypeClass* pEvalWpn, int8_t slotIdx,
                                       const TechnoClass* pOwnerUnit, TechnoTypeClass* pOwnerType,
-                                      double weaponEffFp, bool landNotOk, const AresTechnoExtInfo& extInfo) {
+                                      const hit::Firepower& weaponEffFp, bool landNotOk, const AresTechnoExtInfo& extInfo) {
             if (f.WeaponCount >= 2) {
                 return;
             }
@@ -659,7 +650,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         };
 
         auto addDirectWeapon = [&](WeaponTypeClass* pRngWpn, WeaponTypeClass* pEvalWpn, int8_t slotIdx) {
-            addDirectWeaponFor(pRngWpn, pEvalWpn, slotIdx, pUnit, pType, effFp, isLandNotOk, aresExt);
+            addDirectWeaponFor(pRngWpn, pEvalWpn, slotIdx, pUnit, pType, firepower, isLandNotOk, aresExt);
         };
 
         auto addSpecialWeapon = [&](WeaponTypeClass* pRngWpn, WeaponTypeClass* pEvalWpn, int8_t slotIdx) {
@@ -886,8 +877,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             }
 
             if (pBestPass && pBestPassType && pBestPassWpn) {
-                const double passFp = ComputeEffFirepower(pBestPass, pRules) *
-                                      static_cast<double>(ctx.RangeParams.OpenToppedDamageMult);
+                const auto passFp = ReadFirepower(pBestPass, pRules);
                 const AresTechnoExtInfo passExt = AresInterop::ReadTechnoExt(pBestPass);
                 const bool passLandNotOk = (pBestPassType->LandTargeting == LandTargetingType::Land_Not_OK);
                 addDirectWeaponFor(pBestPassWpn, pBestPassWpn, bestPassSlot, pBestPass, pBestPassType, passFp, passLandNotOk, passExt);

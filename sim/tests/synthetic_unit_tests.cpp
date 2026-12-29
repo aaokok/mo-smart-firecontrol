@@ -8,6 +8,7 @@
 #include "bridge/mp_b3_codec.h"
 #include "bridge/session_policy.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/impact_forecast.h"
 #include "solver/solver_context.h"
 #include "solver/solver_pipeline.h"
 #include "solver/special_channels.h"
@@ -810,6 +811,192 @@ bool TestWarpReservation() noexcept {
     return !target.PendingWarp && target.IsBeingWarped;
 }
 
+bool TestBurstAndSplash() noexcept {
+    if (RemainingShots(3, 0, false) != 3 || RemainingShots(3, 1, false) != 2 ||
+        RemainingShots(3, 2, false) != 1 || RemainingShots(3, 0, true) != 1 ||
+        RemainingShots(3, 3, false) != 1 || RemainingShots(3, -1, false) != 1) return false;
+    if (InitialWarp(5400, 344, 1) != 3439 || InitialWarp(5400, 344, 0.5) != 4419 ||
+        InitialWarp(5400, 344, 0) != 5400) return false;
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    auto& nearUnit = ctx.Enemies[AddEnemy(kUnitPanther, 102, 1576, 1001)];
+    auto& gun = ctx.Friends[AddFriend(kUnitPanther, 201, 1000, 1000)].Weapons[0];
+    gun.SplashRadiusLeptons = 76; // 0.3 cells
+    gun.Rounds = 1;
+    gun.BaseVolleyDmg = 100;
+    gun.PercentAtMax = 0.5f;
+    if (BlastDistance(center, nearUnit, 76, false) != 76 ||
+        BlastDistance(center, nearUnit, 76, true) != -1) return false;
+    nearUnit.Coord.Z = 20;
+    if (BlastDistance(center, nearUnit, 76, false) != -1) return false;
+    nearUnit.Coord.Z = 0;
+    const auto cv = DamageMatrixCache::Query(gun.Warhead, nearUnit.ArmorIdx);
+    const auto expected = VolleyRawDamage(gun, nearUnit.Defense, cv.Verses, ctx.RangeParams.MaxDamage, 76);
+    CreditNeighbors(ctx, gun, 0, 1.0, true);
+    if (expected <= 0 || nearUnit.IncomingRawDmg != expected || center.IncomingRawDmg != 0) return false;
+    nearUnit.Defense.Flags |= hit::Immune;
+    CreditNeighbors(ctx, gun, 0, 1.0, true);
+    if (nearUnit.IncomingRawDmg != expected) return false;
+    nearUnit.IsInAir = true;
+    if (BlastDistance(center, nearUnit, 76, false) != -1) return false;
+    center.IsInAir = true;
+    if (BlastDistance(center, nearUnit, 76, false) != 76) return false;
+    nearUnit.IsAircraft = true;
+    return BlastDistance(center, nearUnit, 76, false) == 38;
+}
+
+bool TestSplitForecast() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    ResolvedWeapon gun{};
+    gun.Split = {12, 0, false};
+    if (ImpactForecast(ctx, gun, center).CenterShots() != 1.0) return false;
+    gun.Split = {2, 0.65, false};
+    if (std::abs(ImpactForecast(ctx, gun, center).CenterShots() - 1.65) > 1e-9) return false;
+    gun.Split = {12, 0, false};
+    for (int i = 1; i < 24; ++i) AddEnemy(kUnitPanther, 101u+i, 1500+10*i, 1000);
+    AddEnemy(kUnitPanther, 200, 1500+1280, 1000);
+    ctx.Enemies[AddEnemy(kUnitPanther, 201, 1500, 1000)].IsInAir = true;
+    const ImpactForecast plan(ctx, gun, center);
+    return plan.CenterShots() == 0.5 && plan.PerCandidate == 0.5;
+}
+
+bool TestEngineArithmetic() noexcept {
+    unsigned short before, after;
+    __asm fnstcw before
+    if (engine_math::BlastNorm(0) != 0 || engine_math::BlastNorm(129 * 129) != 128 ||
+        engine_math::BlastNorm(255 * 255 + 32 * 32) != 256) return false;
+    EnemySnap center{}, victim{};
+    victim.Coord = {255, 32, 0};
+    if (BlastDistance(center, victim, 256, false) != 256 ||
+        BlastDistance(center, victim, 256, false, true) != -1) return false;
+    if (hit::Loss(41, {}, {}, 1, 1000, 0, 68, 0.22f) != 41 ||
+        engine_math::Falloff(100, 100, 100, 0.25f) != 25 ||
+        engine_math::Falloff(41, 0, 0, 0.22f) != 41) return false;
+    if (InitialWarp(10500, 875, 1) != 8749 || InitialWarp(3200, 14, 1) != 140 ||
+        InitialWarp(5400, 116, engine_math::Percent(25)) != 4339 ||
+        InitialWarp(5400, 116, 0.5) != 3279 || InitialWarp(5400, 116, 1) != 1159 ||
+        InitialWarp(1000, 50, 2) != 1 || InitialWarp(1000, 50, -1) != 1500) return false;
+    __asm fnstcw after
+    return before == after;
+}
+
+bool TestRelativeDamage() noexcept {
+    hit::Target t{};
+    t.HP = 135;
+    t.Strength = 160;
+    t.Kind = hit::Category::Infantry;
+    t.SetArmor(1.3, 1);
+    ResolvedWeapon w{};
+    w.Rounds = 2;
+    w.BaseVolleyDmg = 108;
+    auto& ext = w.Impact.Ext;
+    ext.IsRelative = true;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 0) return false;
+    ext.Relative[2] = -50;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 67 ||
+        VolleyRawDamage(w, t, 1, 1000) != (67 + 34) * t.Scale()) return false;
+    t.HP = 35;
+    if (hit::Loss(54, t, w.Impact, 1, 1000) != 17) return false;
+    ext.Relative[2] = 50;
+    return hit::Loss(1, t, w.Impact, 1, 1000) == 80 &&
+           hit::Loss(54, t, w.Impact, 0.5, 1000, 50, 100, 0.5f) == 30 &&
+           hit::Loss(54, t, w.Impact, 1, 20) == 20;
+}
+
+bool TestAirAndHouseEffects() noexcept {
+    hit::Target t{};
+    t.Airborne = true;
+    t.Height = 500;
+    hit::Warhead wh{};
+    wh.Ext.AirThreshold = 500;
+    if (hit::Loss(54, t, wh, 1, 1000) ||
+        hit::Loss(54, t, wh, 1, 1000, 0, 0, 1, 0, 501) != 54 ||
+        hit::BlastHeight(415, true, true) != 415 || hit::BlastHeight(416, true, true) != 0 ||
+        hit::BlastHeight(416, false, true) != 416 || hit::BlastHeight(416, true, false) != 416)
+        return false;
+    wh.SourceHouse = t.House = 0;
+    wh.Allies = 1u << 1;
+    if (wh.Affects(t, false) || !wh.Affects(t, true)) return false;
+    wh.Ext.Owner = 1;
+    if (!wh.Affects(t, false)) return false;
+    wh.Ext.Owner = 0;
+    if (wh.Affects(t, true)) return false;
+    t.House = 1;
+    if (!wh.Affects(t, true) || wh.Affects(t, false)) return false;
+    t.House = 2;
+    if (!wh.Affects(t, false)) return false;
+    wh.Ext.Enemies = false;
+    return !wh.Affects(t, true);
+}
+
+bool TestSplitLockAndRedraw() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    auto& center = ctx.Enemies[AddEnemy(kUnitPanther, 101, 1500, 1000)];
+    ResolvedWeapon gun{};
+    gun.Split = {2, 1, false};
+    gun.Impact.Ext.Enemies = false;
+    const ImpactForecast locked(ctx, gun, center);
+    // The aim may lock through the pool filter. Damage must still be denied.
+    if (locked.Eligible(center) || locked.CenterShots() != 2 || locked.Neighbor(center, 0, 1, 1000))
+        return false;
+    return std::abs(ShooterDraws(2, 1, 0) - 0.375) < 1e-9 &&
+           ShooterDraws(2, 2, 0) == 1 && ShooterDraws(2, 2, 1) == 0 &&
+           ShooterDraws(64, 64, 0.99999999) > 0;
+}
+
+bool TestPerShotDamage() noexcept {
+    hit::Firepower fp{};
+    fp.Combat = static_cast<double>(1.4f);
+    if (hit::Launch(25, fp) != 34 || hit::Launch(80, fp) != 111 || hit::Launch(16, fp) != 22)
+        return false;
+    fp.Base = 0.75;
+    fp.Bunker = 1.4f;
+    fp.OpenTopped = 1.1f;
+    if (hit::Launch(15, fp) != 23) return false; // 11 -> 15 -> 21 -> 23
+    hit::Target t{};
+    t.SetArmor(1.3f, 1.0, 1.4f);
+    hit::Warhead wh{};
+    wh.ProneDamage = 0.5;
+    t.Flags |= hit::Prone;
+    if (hit::Armored(17, t, wh) != 4 || hit::Loss(1, t, wh, 0.2, 100) != 0) return false;
+    t.Flags |= hit::NonC4Building;
+    if (hit::Loss(1, t, wh, 0.2, 100) != 1) return false;
+    t = {};
+    t.SetArmor(1.3f, 1.0);
+    if (hit::Loss(16, t, wh, 0.8, 10000) != 9 ||
+        hit::Loss(54, t, wh, 1.0, 10000) != 41 ||
+        hit::Loss(16, t, wh, 0.8, 10000, 75, 100, 0.25f) != 4 ||
+        hit::Detonation(54, 128) != 27 || hit::Detonation(54, 256) != 54) return false;
+    ResolvedWeapon w{};
+    w.Rounds = 2;
+    w.BaseVolleyDmg = 32;
+    if (VolleyRawDamage(w, t, 0.8, 10000) != 18 * t.Scale() ||
+        VolleyRawDamage(w, t, 1.0, 7) != 14 * t.Scale()) return false;
+    t.SetArmor(0, 0.75);
+    return (t.Flags & hit::FallbackArmor) && t.Scale() == 0.75;
+}
+
+bool TestDamageImmunity() noexcept {
+    hit::Target t{};
+    hit::Warhead w{};
+    for (auto flag : {hit::Radiation, hit::Poison, hit::Psychic, hit::Ordinary, hit::Penetrating}) {
+        t.Flags = flag;
+        w.Flags = flag;
+        if (hit::Loss(100, t, w, 1.0, 1000)) return false;
+        w.Flags = flag == hit::Ordinary ? hit::Penetrating : hit::Ordinary;
+        if (hit::Loss(100, t, w, 1.0, 1000) != 100) return false;
+    }
+    t.Flags = hit::Immune;
+    if (hit::Loss(100, t, w, 1.0, 1000)) return false;
+    t.Flags = 0;
+    t.ImmuneSourceType = 42;
+    return hit::Blocked(t, w, 42) && !hit::Blocked(t, w, 0) && !hit::Blocked(t, w, 43);
+}
+
 bool TestMpB3CodecAndPendingTable() noexcept {
     // 1. Ping round-trip & bad magic/check rejection
     const uint32_t pingP2 = b3::EncodePingPayload2(0x1234u);
@@ -886,7 +1073,15 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T17_ReadySoonSortUsesExactRearm",    TestReadySoonSortUsesExactRearm },
         { "T18_HardLockAndChannelPriority",     TestSortPreservesHardLockAndChannelPriority },
         { "T19_Tier0AllocationBoundary",       TestTier0AllocationBoundary },
-        { "T20_MpB3CodecAndPendingTable",      TestMpB3CodecAndPendingTable }
+        { "T20_PerShotDamage",                TestPerShotDamage },
+        { "T21_DamageImmunity",               TestDamageImmunity },
+        { "T22_BurstAndSplash",                TestBurstAndSplash },
+        { "T23_SplitForecast",                 TestSplitForecast },
+        { "T24_RelativeDamage",                 TestRelativeDamage },
+        { "T25_AirAndHouseEffects",             TestAirAndHouseEffects },
+        { "T26_SplitLockAndRedraw",             TestSplitLockAndRedraw },
+        { "T27_EngineArithmetic",              TestEngineArithmetic },
+        { "T28_MpB3CodecAndPendingTable",      TestMpB3CodecAndPendingTable }
     };
 
     UnitTestSummary sum{};

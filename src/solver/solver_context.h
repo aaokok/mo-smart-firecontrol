@@ -1,6 +1,7 @@
 #pragma once
 
 #include "solver/solver_types.h"
+#include "solver/hit_damage.h"
 #include "solver/spatial_grid.h"
 #include "solver/unit_profile_cache.h"
 
@@ -37,7 +38,7 @@ constexpr int kElevLutSize            = 32;
 // Hyperparameters (aligned with docs/03-algorithm-design.md §5.3 + Step 4A/4B/4C findings)
 constexpr int     kDefaultRangeMarginLeptons   = 80;
 constexpr int     kBuildingQueryPadLeptons     = 640;  // Default 2.5 cells pad (dynamically expanded by ctx.MaxBuildingRangeBonus)
-constexpr int     kAoeMinRadiusLeptons         = 128;  // 0.5 cells
+constexpr int     kThreatAoeRadiusLeptons      = 128;  // static threat weighting only
 constexpr int     kAoeTopK                     = 5;
 constexpr int     kFallbackTopK                = 5;    // Max candidates handed to Step 4 for obstacle LOS fallback
 constexpr int     kMaxLosChecksPerCycle        = 32;   // Hard per-cycle budget for heavy cliff/wall/arcing LOS raycasts
@@ -80,6 +81,8 @@ constexpr double  kMindOverloadMinTargetCost   = 1500.0;
 
 // Per-cycle scalar cache of RulesClass range/elevation/radiation constants (read once in Step 0, zero calls in Step 3)
 struct RulesRangeParams {
+    int32_t MaxDamage = 1000;
+    bool LegacyForecast = false; // replays captured before v4
     int32_t ElevationIncrement = 1;
     double  ElevationIncrementBonus = 0.0;
     double  ElevationBonusCap = 0.0;
@@ -175,6 +178,8 @@ struct PtrMapEntry {
 };
 
 struct EnemySnap {
+    hit::Target Defense{};
+    bool IsAircraft = false; // AircraftClass only; excludes airborne infantry
     TechnoClass* Ptr = nullptr;
     TechnoTypeClass* Type = nullptr;
     CoordStruct Coord{};
@@ -221,6 +226,8 @@ struct EnemySnap {
 };
 
 struct AllySnap {
+    hit::Target Defense{};
+    bool IsAircraft = false; // AircraftClass only; excludes airborne infantry
     TechnoClass* Ptr = nullptr;
     CoordStruct Coord{};
     uint32_t ArmorIdx = 0;
@@ -232,7 +239,36 @@ struct AllySnap {
     bool IsArmedPlayerUnit = false;
 };
 
+// Fire_At increments BurstIndex on release, then wraps at the weapon's Burst.
+// A non-null retarget does not reset it. Long-spaced bursts retain their one-shot horizon.
+inline int RemainingShots(int burst, int index, bool spaced) noexcept {
+    if (burst <= 1 || spaced) return 1;
+    return index >= 0 && index < burst ? burst - index : 1;
+}
+
+// Ares Temporal.HealthFactor interpolates from full strength to current HP.
+// An active beam's WarpRemaining is already adjusted and must be used verbatim.
+inline int InitialWarp(int full, int hp, double factor, int strength = 0) noexcept {
+    return engine_math::WarpStart(full, hp, strength > 0 ? strength : full / 10, factor);
+}
+
+struct SplitPattern {
+    int Count = 0;
+    double Keep = 0.0;
+    bool CanAA = false;
+    bool Fallback = false;
+    bool RetargetSelf = true;
+};
+
 struct ResolvedWeapon {
+    bool OldMath = false; // replay v1-v5 only
+    SplitPattern Split{};
+    const TechnoClass* Source = nullptr; // identity only, never dereferenced during scoring
+    double TemporalHealthFactor = 0.0;
+    int32_t BurstIndex = 0;
+    hit::Warhead Impact{};
+    uint32_t SourceType = 0;
+    int32_t Rounds = 0; // zero for legacy snapshots without per-projectile data
     WeaponTypeClass* EvalWeapon = nullptr;
     WarheadTypeClass* Warhead = nullptr; // Cached EvalWeapon->Warhead (decouples Step 3 from WeaponTypeClass deref)
     int32_t MinRange = 0;
@@ -263,6 +299,33 @@ struct ResolvedWeapon {
     bool IsTemporal = false;
     bool IsControlOnly = false;      // 0-dmg or dedicated Channel C weapon
 };
+
+inline double VolleyRawDamage(const ResolvedWeapon& w, const hit::Target& t,
+                              double verses, int maxDamage, double distance = 0, int originHeight = hit::UnknownHeight) noexcept {
+    if (w.Rounds <= 0) {
+        const double falloff = w.SplashRadiusLeptons > 0
+            ? 1.0 - (1.0 - w.PercentAtMax) * (distance / w.SplashRadiusLeptons) : 1.0;
+        return w.BaseVolleyDmg * verses * falloff;
+    }
+    const int shot = hit::Integer(w.BaseVolleyDmg / w.Rounds);
+    auto loss = [&](const hit::Target& victim) {
+        return hit::Loss(shot, victim, w.Impact, verses, maxDamage,
+            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight, w.OldMath);
+    };
+    if (w.Rounds > 1 && w.Impact.Ext.IsRelative &&
+        w.Impact.Ext.Relative[static_cast<unsigned>(t.Kind)] < 0) {
+        auto remaining = t;
+        double total = 0;
+        for (int i = 0; i < w.Rounds && remaining.HP > 0; ++i) {
+            const int amount = loss(remaining);
+            if (amount <= 0) break;
+            total += amount;
+            remaining.HP -= amount;
+        }
+        return total * t.Scale();
+    }
+    return double(w.Rounds) * loss(t) * t.Scale();
+}
 
 struct FriendSnap {
     TechnoClass* Ptr = nullptr;
@@ -306,7 +369,7 @@ struct FriendSnap {
     bool PreferSecondaryOnGround = false;
     bool IsOverpoweredBuilding = false;
     bool IsReadySoon = true;            // ReadySoon units claim AllocHp; Cooling units pre-aim without slot-stealing
-    bool HasAoeWeapon = false;          // At least one weapon has SplashRadius >= 0.5 cells
+    bool HasAoeWeapon = false;          // At least one nonzero blast radius or split
     bool NeedsObstacleFallback = false; // At least one weapon has SubjectToObstacles == true
     bool HardLocked = false;            // Gattling charge lock or Temporal beam lock
     bool CurTargetInvuln = false;

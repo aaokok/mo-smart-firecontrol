@@ -1,0 +1,58 @@
+id,module,start_va,end_va,claim
+SPL01,gamemd.exe,0x00469EBA,0x00469ED4,原版由母弹类型 Airburst 决定是否跳过空爆段
+SPL02,Ares.dll,0x1001A090,0x1001A0E1,分裂导出读取母弹类型及扩展并要求有子武器
+SPL03,Ares.dll,0x100193A0,0x100193B7,入口谓词为 Airburst 或 Splits
+SPL04,Ares.dll,0x1001A7A0,0x1001A7AC,返回原版 0x46A290 跳过原版空爆实现
+SPL05,Ares.dll,0x1001A7E0,0x1001A804,Fire 第一个分支复用入口谓词
+SPL06,Ares.dll,0x1001A810,0x1001A834,Fire 第二个分支复用入口谓词
+SPL07,Ares.dll,0x100192F3,0x10019330,扩展初始化 RetargetAccuracy 为零且 Splits 关闭并允许 RetargetSelf
+SPL08,Ares.dll,0x10019346,0x1001935D,母弹类型加 0x2C4 保存扩展指针
+SPL09,Ares.dll,0x10019840,0x10019862,加载弹体 INI 时从加 0x2C4 的位置取扩展
+SPL10,Ares.dll,0x1001943A,0x1001949D,AirburstSpread 及四个分裂配置名与字段的对应关系
+SPL11,Ares.dll,0x1000E9B0,0x1000E9D0,可选布尔型读成功才写入相邻的已设置标记
+SPL12,Ares.dll,0x10052EC0,0x10052EE2,弹头加载函数取加 0x1CC 的扩展指针
+SPL13,Ares.dll,0x10051927,0x10051942,新建弹头扩展默认 AffectsEnemies 为真且 AffectsOwner 未显式指定
+SPL14,Ares.dll,0x1005200C,0x10052032,弹头扩展 AffectsEnemies 及 AffectsOwner 的键名与字段
+SPL15,Ares.dll,0x1001A0E1,0x1001A12B,取子弹类型与场景随机对象及 Cluster 并决定 AroundTarget 缺省值
+SPL16,Ares.dll,0x1001A12B,0x1001A179,以目标坐标或母弹坐标作为搜索原点
+SPL17,Ares.dll,0x1001A179,0x1001A1DF,中心横纵坐标向零取整除以 256
+SPL18,Ares.dll,0x1001A203,0x1001A234,仅 Splits 进入单位搜索分支且另一支读取 AirburstSpread
+SPL19,Ares.dll,0x1001A36A,0x1001A3B6,由发射者取所属方并遍历 TechnoClass 全局数组且使用子武器弹头
+SPL20,Ares.dll,0x1001A3C0,0x1001A405,在场与在图及生命大于零并按 RetargetSelf 和弹头资格过滤
+SPL21,Ares.dll,0x10051B70,0x10051BE0,同一方优先使用显式 AffectsOwner 而盟友与其他阵营分别使用 AffectsAllies 和 AffectsEnemies
+SPL22,Ares.dll,0x1001A405,0x1001A456,逐个调用 GetCoords 并取三维坐标差
+SPL23,Ares.dll,0x1001A456,0x1001A475,三维平方和开方后严格小于 1280 才保留
+SPL24,Ares.dll,0x10083B00,0x10083B35,距离运算调用正数平方根路径
+SPL25,Ares.dll,0x1001A475,0x1001A492,子弹 AA 关闭时剔除空中对象
+SPL26,Ares.dll,0x1001A492,0x1001A4DA,将对象写入候选数组并遍历至末尾
+SPL27,Ares.dll,0x1001A4DE,0x1001A52B,候选不足 Cluster 时两轴分别取负三至正三的格偏移
+SPL28,Ares.dll,0x1001A52B,0x1001A55E,地图索引为横坐标加纵坐标乘 512 且越界或空指针改用 InvalidCell
+SPL29,Ares.dll,0x1001A55E,0x1001A595,格子指针不去重并补到 Cluster
+SPL30,Ares.dll,0x1001A59D,0x1001A5D0,每次取母弹当前目标且无目标时直接抽取候选
+SPL31,Ares.dll,0x1001A5D0,0x1001A609,随机整数乘二的负三十一次方且不大于 RetargetAccuracy 时直接锁定
+SPL32,Ares.dll,0x1001A609,0x1001A630,在当前候选池按下标抽取并比较是否为发射者
+SPL33,Ares.dll,0x1001A630,0x1001A685,抽中发射者且新随机值大于 0.5 时在未缩减的池中重抽一次
+SPL34,Ares.dll,0x1001A685,0x1001A69F,只删除最后一次命中的槽位并用尾元素覆盖
+SPL35,Ares.dll,0x1001A69F,0x1001A6C3,目标和发射者及子武器传入子弹创建函数
+SPL36,Ares.dll,0x10019210,0x10019269,直接传入子武器的 Damage 等字段并单独赋射程
+SPL37,Ares.dll,0x100191C0,0x100191D6,子弹创建转到原版 0x46B050
+SPL38,gamemd.exe,0x0046B084,0x0046B0B4,原版成功创建后调用 0x4664C0 初始化
+SPL39,gamemd.exe,0x004664C0,0x00466507,初始化时将子武器伤害写入子弹 Health
+SPL40,gamemd.exe,0x00466545,0x00466560,子弹 DamageMultiplier 初始化为 256
+SPL41,Ares.dll,0x1001A920,0x1001A934,初始化挂点另写子弹射程默认值
+SPL42,Ares.dll,0x1001A6C3,0x1001A6F9,子弹成功创建后另抽零至三十一的取向
+SPL43,Ares.dll,0x1001A711,0x1001A775,传母弹 Location 与初速度调用子弹 MoveTo
+SPL44,gamemd.exe,0x00466425,0x0046642B,子弹主虚表地址为 0x7E46E4
+SPL45,gamemd.exe,0x00468691,0x004686BF,原版 MoveTo 保存初速度和起点
+SPL46,gamemd.exe,0x004686FA,0x0046872E,原版通过 GetCenterCoords 初始化子弹 TargetCoords
+SPL47,Ares.dll,0x1001A775,0x1001A780,递增计数并判断是否再次尝试创建子弹
+SPL48,Ares.dll,0x1000AC70,0x1000AC82,场景区间取值函数转到原版 0x65C7E0
+SPL49,gamemd.exe,0x0065C7E0,0x0065C801,区间端点相等时直接返回否则求上界与下界之差
+SPL50,gamemd.exe,0x0065C87E,0x0065C88D,超出差值重取再加下界且两端均包含
+SPL51,Ares.dll,0x1001A234,0x1001A252,普通 Airburst 计算 AirburstSpread 的平方
+SPL52,Ares.dll,0x1001A021,0x1001A05F,普通 Airburst 在二维格坐标比较距离平方并含边界
+SPL53,Ares.dll,0x1001A2CD,0x1001A307,普通 Airburst 添加有效地图格
+SPL54,Ares.dll,0x1001A35B,0x1001A36A,普通 Airburst 用有效地图格数替换 Cluster
+SPL55,Ares.dll,0x1000EB00,0x1000EB14,RetargetAccuracy 的加载调用 0x10008E90
+SPL56,Ares.dll,0x10008E90,0x10008EBB,从 INI 读取成功后调用浮点解析函数
+SPL57,Ares.dll,0x10076B60,0x10076BAD,双精度解析后若含百分号则乘 0.01

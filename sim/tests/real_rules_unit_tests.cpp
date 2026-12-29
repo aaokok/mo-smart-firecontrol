@@ -5,6 +5,7 @@
 
 #include "control/fire_control_state.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/impact_forecast.h"
 #include "solver/solver_context.h"
 #include "solver/solver_pipeline.h"
 #include "solver/special_channels.h"
@@ -37,6 +38,7 @@ int AddRealEnemy(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, double
     e.Coord = CoordStruct{ x, y, 0 };
     e.UniqueId = static_cast<uint32_t>(3000 + idx);
     e.ArmorIdx = d->ArmorIdx;
+    e.Defense.Flags = d->DefenseFlags;
     e.EffectiveArmorMult = 1.0;
     e.RealRawHp = std::max(1.0, d->MaxHp * hpFrac);
     e.EstRawHp = e.RealRawHp;
@@ -64,6 +66,8 @@ int AddRealAlly(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, double 
     a.Ptr = reinterpret_cast<TechnoClass*>(static_cast<uintptr_t>(0x40000 + idx * 16));
     a.Coord = CoordStruct{ x, y, 0 };
     a.ArmorIdx = d->ArmorIdx;
+    a.Defense.Flags = d->DefenseFlags;
+    if (d->TypeImmune) a.Defense.ImmuneSourceType = d->TypeKey;
     a.MaxRawHp = d->MaxHp;
     a.RealRawHp = std::max(1.0, d->MaxHp * hpFrac);
     a.TargetValue = d->Cost * 0.01 + d->StaticThreatDps * 0.35;
@@ -98,6 +102,7 @@ int AddRealFriend(RulesMoDb& db, const char* unitId, int32_t x, int32_t y, int16
     f.WeaponCount = d->WeaponCount;
     for (uint8_t wi = 0; wi < d->WeaponCount; ++wi) {
         f.Weapons[wi] = BuildResolvedWeaponFromReal(d->Weapons[wi], static_cast<int8_t>(wi));
+        f.Weapons[wi].SourceType = d->TypeKey;
         if (f.Weapons[wi].EffMaxRange > f.MaxQueryRadius) {
             f.MaxQueryRadius = f.Weapons[wi].EffMaxRange;
         }
@@ -568,6 +573,12 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
          dBaneN->Weapons[0].WarheadName == "GodsbaneFragWH" && dBaneN->Weapons[0].VolleyDamage >= 150.0 &&
          !dBaneN->Weapons[0].IsInaccurate && !dBaneN->Weapons[0].FlakScatter && !dBaneN->Weapons[0].CanAA && dBaneN->Weapons[0].CanAG);
 
+    if (!partA) return false;
+    const auto seit = BuildResolvedWeaponFromReal(dSeit->Weapons[1], 1);
+    const auto bane = BuildResolvedWeaponFromReal(dBaneN->Weapons[0], 0);
+    if (seit.Split.Count != 12 || seit.Split.Keep != 0 || seit.BaseVolleyDmg != 80 ||
+        bane.Split.Count != 2 || bane.Split.Keep != 0.65) return false;
+
     // Part B: Empty-ammo SEITAAD (Ammo=0 -> NoAmmoWeapon=1, Channel Direct, slot=1)
     ResetRealTestCtx(db);
     const int eE2   = AddRealEnemy(db, "E2",   1600, 1000, 1.0, 0.0);
@@ -638,6 +649,33 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
     return partA && partB && partC;
 }
 
+bool TestReal_DamageBoundaries(RulesMoDb& db) noexcept {
+    ResetRealTestCtx(db);
+    const auto* e2 = db.ResolveUnit("E2");
+    const auto* shock = db.ResolveUnit("SHOCK");
+    if (!e2 || !shock || e2->Weapons[0].Impact.ProneDamage != 0.5) return false;
+    auto* apoc = MakeWarheadHandle(db.FindWarheadId("ApocalypseWH"));
+    for (const auto* unit : {e2, shock}) {
+        const auto cv = DamageMatrixCache::Query(apoc, unit->ArmorIdx);
+        hit::Target t{};
+        t.SetArmor(unit->WaveArmor, 1.0);
+        if (!cv.Valid || cv.Fallback || hit::Loss(130, t, {}, cv.Verses, db.MaxDamage()) !=
+            (unit == e2 ? 79 : 59)) return false;
+    }
+    if (AddRealEnemy(db, "CAOS", 1100, 0) < 0 || AddRealFriend(db, "REAP", 0, 0) < 0) return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    const auto& f = g_testCtx.Friends[0];
+    auto& e = g_testCtx.Enemies[0];
+    const auto cv = DamageMatrixCache::Query(f.Weapons[0].Warhead, e.ArmorIdx);
+    if (!cv.Valid || !cv.PassiveAcquire || cv.Verses <= 0 || !(e.Defense.Flags & hit::Radiation))
+        return false;
+    double score = 0, dmg = 0;
+    int8_t slot = -1;
+    if (ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, dmg, slot)) return false;
+    e.Defense.Flags = 0;
+    return ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, dmg, slot) && dmg > 0;
+}
+
 } // namespace
 
 UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
@@ -655,7 +693,8 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T7_FinishAliveArmedTowerBeforeTier2", TestReal_FinishAliveArmedTowerBeforeTier2Power },
         { "R_T8_CoolingDeductionPreventsPingPong", TestReal_CoolingDeductionPreventsPingPong },
         { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower },
-        { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting }
+        { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting },
+        { "R_T11_DamageBoundaries", TestReal_DamageBoundaries }
     };
 
     UnitTestSummary sum{};
@@ -679,4 +718,3 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
 }
 
 } // namespace sfc::sim
-

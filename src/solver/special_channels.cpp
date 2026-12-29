@@ -254,8 +254,21 @@ bool ScoreTemporalChannelForWeapon(
         return false;
     }
 
-    const double warpRemain = std::max(10.0, static_cast<double>(e.WarpRemaining));
-    const double warpRate = std::max(1.0, rw.BaseVolleyDmg) * static_cast<double>(cv.Verses);
+    const bool legacy = ctx.RangeParams.LegacyForecast;
+    double warpRemain = std::max(legacy ? 10 : 1, e.WarpRemaining);
+    if (!legacy && !e.IsBeingWarped) {
+        const double hp = e.RealRawHp / e.EffectiveArmorMult;
+        if (rw.OldMath) {
+            warpRemain = std::max(1.0, e.WarpRemaining +
+                (10.0 * hp - e.WarpRemaining) * rw.TemporalHealthFactor);
+        } else {
+            warpRemain = InitialWarp(e.WarpRemaining, e.Defense.Strength > 0 ? e.Defense.HP :
+                hit::Integer(hp + 0.5), rw.TemporalHealthFactor, e.Defense.Strength);
+        }
+    }
+    // TemporalClass::Get_Warp_Per_Step adds weapon Attack. Verses gates acquisition only.
+    const double warpRate = legacy ? std::max(1.0, rw.BaseVolleyDmg) * cv.Verses : rw.BaseVolleyDmg;
+    if (warpRate <= 0.0) return false;
     double score = (e.TargetValue * warpRate * 100.0) / warpRemain;
 
     // Encourage multiple Temporal units to stack on the same target for faster erasure!

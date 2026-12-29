@@ -84,6 +84,23 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     if (w.Stats.Detours != 1 || mover.Y == 512 || fixed.X != 670 || step <= 0 || step > 20.001) return false;
 
     ResetRealArena(db, 101u, 0);
+    w.Split = true;
+    if (w.AddUnit(0, "URAGAN", 256, 256) < 0 || w.AddUnit(1, "MAMM", 1792, 256) < 0) return false;
+    const auto& punch = w.Units[0].Def->Weapons[0];
+    if (!punch.Carrier || !punch.Fragment || punch.Carrier->Damage != 25 ||
+        punch.Carrier->WarheadId == punch.WarheadId || punch.Fragment->Damage != 65 ||
+        punch.Fragment->WarheadId != punch.WarheadId || punch.Cluster != 2 || punch.Split.Keep != 0.8)
+        return false;
+    const auto resolved = BuildResolvedWeaponFromReal(punch, 0);
+    if (resolved.Split.Count != 2 || resolved.BaseVolleyDmg != resolved.Rounds * 65) return false;
+    w.Units[0].FirepowerMult = 2;
+    FireRealWeapon(w, 0, 1, 0);
+    if (!w.Bullets[0].Active || w.Bullets[0].ShotDamage != 50 || w.Bullets[0].FramesLeft <= 0) return false;
+    ReleaseFragments(w, w.Bullets[0]);
+    if (w.Stats.Launched != 3 || w.Bullets[1].ShotDamage != 65 || w.Bullets[2].ShotDamage != 65 ||
+        !w.Bullets[1].Fragment || !w.Bullets[2].Fragment) return false;
+
+    ResetRealArena(db, 101u, 0);
     w.Scripted = w.FlightModel = w.RestartReload = w.Split = true;
     if (w.AddUnit(0, "SEITAAD", 0, 0) < 0 || w.AddUnit(1, "E2", 2048, 0) < 0 ||
         w.AddUnit(1, "E2", 2048, 256) < 0 || w.AddUnit(0, "E2", 2048, 128) < 0 ||
@@ -131,7 +148,8 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     auto& heavy = w.Units[2];
     auto& jet = w.Units[3];
     const auto& rifle = soldier.Def->Weapons[0];
-    if (soldier.Def->WaveArmor != 1.3 || jet.Def->WaveArmor != 1.3 ||
+    constexpr double infantryArmor = static_cast<double>(1.3f);
+    if (soldier.Def->WaveArmor != infantryArmor || jet.Def->WaveArmor != infantryArmor ||
         tank.Def->WaveArmor != 1 || heavy.Def->WaveArmor != 1) return false;
     ApplyRealDamage(w, 0, 1, rifle.WarheadId, 16);
     if (soldier.MaxHp - soldier.Hp != 12) return false;
@@ -168,6 +186,22 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     }
     if (delays != 7 || w.RngState != saved || soldier.Launches != 0) return false;
 
+    // Check actual solver inputs on both sides. Country armor applies to
+    // jumpjets even in flight, and must not be folded back into damage twice.
+    RunRealSmartFireV2ForTeam(w, 0, 92);
+    if (w.Ctx.EnemyCount != 2 || w.Ctx.AllyCount != 2 ||
+        w.Ctx.Enemies[0].RealRawHp != soldier.Hp * infantryArmor ||
+        w.Ctx.Enemies[1].EffectiveArmorMult != infantryArmor ||
+        w.Ctx.Enemies[1].RealRawHp != jet.Hp * infantryArmor ||
+        w.Ctx.Allies[0].RealRawHp != tank.Hp) return false;
+    RunRealSmartFireV2ForTeam(w, 1, 96);
+    if (w.Ctx.Allies[0].RealRawHp != soldier.Hp * infantryArmor ||
+        w.Ctx.Allies[0].MaxRawHp != soldier.MaxHp * infantryArmor ||
+        w.Ctx.Allies[1].RealRawHp != jet.Hp * infantryArmor || w.Ctx.Enemies[0].EffectiveArmorMult != 1.0) return false;
+    w.CountryArmor = false;
+    RunRealSmartFireV2ForTeam(w, 0, 100);
+    if (w.Ctx.Enemies[1].RealRawHp != jet.Hp || jet.ArmorMult != 1.0) return false;
+
     ResetRealArena(db, 127u, 0);
     w.Scripted = w.FlightModel = w.CountryArmor = w.Chain = w.Retaliate = true;
     if (!db.TeamRetaliate() || w.AddUnit(0, "SHOCK", 0, 0) < 0 ||
@@ -190,7 +224,41 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
         return false;
     KillRealUnit(w, 2);
     FireShrapnel(w, 0, 1, *child);
-    return w.Stats.Applied == 63;
+    if (w.Stats.Applied != 63) return false;
+
+    ResetRealArena(db, 101u, 0);
+    if (w.AddUnit(0, "CLEG", 256, 256) < 0 || w.AddUnit(0, "CLEG", 256, 384) < 0 ||
+        w.AddUnit(1, "MAMM", 512, 256) < 0) return false;
+    const auto& beam = w.Units[0].Def->Weapons[0];
+    if (!beam.IsTemporal || beam.TemporalHealthFactor != 1 || beam.Damage <= 0) return false;
+    auto& victim = w.Units[2];
+    victim.Hp = 400;
+    FireRealWeapon(w, 0, 2, 0);
+    FireRealWeapon(w, 1, 2, 0);
+    if (!victim.BeingWarped || victim.WarpRemaining != 3999) return false;
+    AdvanceBeams(w);
+    if (victim.WarpRemaining != 3999 - 2 * beam.Damage) return false;
+    KillRealUnit(w, 0);
+    AdvanceBeams(w);
+    if (victim.WarpRemaining != 3999 - 3 * beam.Damage) return false;
+    KillRealUnit(w, 1);
+    AdvanceBeams(w);
+    if (victim.BeingWarped || victim.WarpRemaining != 10 * victim.MaxHp) return false;
+
+    ResetRealArena(db, 101u, 0);
+    if (w.AddUnit(1, "MAMM", 512, 256) < 0) return false;
+    for (int n = 1; n <= 52; ++n) {
+        if (w.AddUnit(0, "CLEG", 256, 256 + n) != n) return false;
+        FireRealWeapon(w, n, 0, 0);
+    }
+    auto& saturated = w.Units[0];
+    const int startProgress = saturated.WarpRemaining;
+    if (saturated.BeamHead != 1 || w.Units[1].BeamNext != 52) return false;
+    AdvanceBeams(w);
+    if (saturated.WarpRemaining != startProgress - 51 * beam.Damage) return false;
+    KillRealUnit(w, 1);
+    AdvanceBeams(w);
+    return saturated.BeamHead == 52 && saturated.WarpRemaining == startProgress - 102 * beam.Damage;
 }
 
 } // namespace sfc::sim

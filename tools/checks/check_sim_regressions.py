@@ -2,10 +2,9 @@
 
 import copy
 import json
-from pathlib import Path
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 SIM = Path(__file__).resolve().parents[2] / "build/x86-release/sfc_sim.exe"
 
@@ -40,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         def run(args, expected, marker):
             nonlocal checks
-            proc = subprocess.run([SIM, *args], cwd=work, capture_output=True, timeout=20)
+            proc = subprocess.run([SIM, *args], cwd=work, capture_output=True, check=False, timeout=20)
             text = (proc.stdout + proc.stderr).decode(errors="replace")
             if proc.returncode != expected or marker not in text:
                 raise AssertionError(f"{args} returned {proc.returncode}, expected {expected} / {marker}\n{text}")
@@ -63,6 +62,65 @@ def main():
         for key in ("elev_direct", "elev_arcing"):
             old["range_params"][key] = [0] * 8
         replay(old)
+
+        shot = copy.deepcopy(base)
+        shot["version"] = 3
+        shot["range_params"]["max_damage"] = 10000
+        for enemy in shot["enemies"]:
+            enemy.update(armor_base=1.3, stronger=1, immunity=0, type_immune=0)
+        for friend in shot["friends"]:
+            friend["weapons"][0].update(rounds=2, hit_flags=16, source_type=15, prone=0.5)
+        replay(shot)
+        for section, field, value in (("enemies", "armor_base", 0), ("enemies", "stronger", -1),
+                                      ("enemies", "immunity", 65536), ("friends", "rounds", -1),
+                                      ("friends", "hit_flags", 0.5), ("friends", "prone", "x")):
+            data = copy.deepcopy(shot)
+            obj = data[section][0]
+            if section == "friends":
+                obj = obj["weapons"][0]
+            obj[field] = value
+            replay(data, 1, "Invalid snapshot")
+        volley = copy.deepcopy(shot)
+        volley["version"] = 4
+        for enemy in volley["enemies"]:
+            enemy["aircraft"] = 0
+        for friend in volley["friends"]:
+            friend["weapons"][0].update(burst_index=1, cluster=0, keep=0, child_aa=0,
+                                         profile_fallback=0, health_factor=0)
+        replay(volley)
+        for key, value in (("burst_index", -1), ("cluster", 0.5), ("keep", 1.1), ("child_aa", 3),
+                           ("profile_fallback", None), ("health_factor", -1)):
+            data = copy.deepcopy(volley)
+            data["friends"][0]["weapons"][0][key] = value
+            replay(data, 1, "Invalid snapshot")
+        effects = copy.deepcopy(volley)
+        effects["version"] = 5
+        for enemy in effects["enemies"]:
+            enemy.update(current_hp=enemy["hp"], strength=450, damage_kind=3,
+                         blast_height=0, air=0, house=1)
+        for friend in effects["friends"]:
+            friend["weapons"][0].update(retarget_self=1, source_house=0, allies_mask=0,
+                                        aff_owner=-1, aff_enemy=1, air_threshold=0, relative=0,
+                                        rel_b=0, rel_a=0, rel_i=-50, rel_v=0, rel_t=0)
+        replay(effects)
+        exact = copy.deepcopy(effects)
+        exact["version"] = 6
+        exact["friends"][0]["weapons"][0]["health_factor"] = 1.25
+        replay(exact)
+        for field, value in (("aff_owner", 2), ("rel_i", 0.5), ("source_house", 32)):
+            data = copy.deepcopy(effects)
+            data["friends"][0]["weapons"][0][field] = value
+            replay(data, 1, "Invalid snapshot")
+        for field, value in (("damage_kind", 5), ("blast_height", None), ("current_hp", -1)):
+            data = copy.deepcopy(effects)
+            data["enemies"][0][field] = value
+            replay(data, 1, "Invalid snapshot")
+        del volley["enemies"][0]["aircraft"]
+        replay(volley, 1, "Invalid snapshot")
+        # With an immune first target, neither shooter may reserve HP on it.
+        shot["enemies"][0]["immunity"] = 32
+        shot["decisions"][0]["ei"] = shot["probes"][0]["ei"] = 1
+        replay(shot)
 
         for bad in (2, -2, 65535, 65536, 0.5, "0", None):
             data = copy.deepcopy(base)

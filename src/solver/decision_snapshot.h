@@ -11,7 +11,7 @@
 namespace sfc {
 
 // ============================================================================
-// Decision Snapshot Recorder & JSON v2 Serializer (Zero Exceptions, Zero YRpp)
+// Decision Snapshot Recorder & JSON v6 Serializer (Zero Exceptions, Zero YRpp)
 // Shared between SmartFireControl.dll (F9 hotkey dry-run export, ZERO new hooks)
 // and sfc_sim.exe (offline replay & round-trip self-verification).
 // ============================================================================
@@ -25,7 +25,8 @@ struct SnapshotWarheadEntry {
 struct SnapshotVersesEntry {
     uint32_t WhId = 0;
     uint32_t ArmorIdx = 0;
-    float    Verses = 0.0f;
+    double   Verses = 0.0;
+    bool     Fallback = false;
     bool     PA = false;
     bool     FF = false;
     bool     Ret = false;
@@ -179,6 +180,7 @@ struct SnapshotBuffer {
                 ve.WhId = whId;
                 ve.ArmorIdx = armIdx;
                 ve.Verses = cv.Verses;
+                ve.Fallback = cv.Fallback;
                 ve.PA = cv.PassiveAcquire;
                 ve.FF = cv.ForceFire;
                 ve.Ret = cv.Retaliate;
@@ -319,7 +321,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     const uint32_t radWhId = buf.FindWarheadId(rp.RadSiteWarhead);
 
     std::fprintf(fp, "{\n");
-    std::fprintf(fp, "  \"version\": 2, \"dry_run\": 1, \"truncated\": %d,\n", buf.Truncated ? 1 : 0);
+    std::fprintf(fp, "  \"version\": 6, \"dry_run\": 1, \"truncated\": %d,\n", buf.Truncated ? 1 : 0);
     std::fprintf(fp, "  \"live_mode\": %d, \"solve_mode\": %d, \"stagger_seed\": %u,\n",
                  buf.LiveMode, buf.SolveMode, buf.StaggerSeed);
     std::fprintf(fp, "  \"frame\": %d,\n", buf.Frame);
@@ -341,10 +343,10 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     };
     writeLut("elev_direct", rp.ElevBonusDirect);
     writeLut("elev_arcing", rp.ElevBonusArcing);
-    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.17g, \"overload_safe\": %d, \"b_scat\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.17g\n",
+    std::fprintf(fp, "    \"bunker_bonus\": %d, \"open_topped_bonus\": %d, \"open_topped_mult\": %.17g, \"overload_safe\": %d, \"b_scat\": %d, \"rad_wh_id\": %u, \"rad_factor\": %.17g, \"max_damage\": %d\n",
                  rp.BunkerRangeBonusLeptons, rp.OpenToppedRangeBonusLeptons,
                  static_cast<double>(rp.OpenToppedDamageMult), rp.OverloadSafeCount,
-                 rp.BallisticScatterLeptons, radWhId, rp.RadLevelFactor);
+                 rp.BallisticScatterLeptons, radWhId, rp.RadLevelFactor, rp.MaxDamage);
     std::fprintf(fp, "  },\n");
 
     // Warheads
@@ -360,9 +362,9 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
     std::fprintf(fp, "  \"verses\": [\n");
     for (int i = 0; i < buf.VersesCount; ++i) {
         const auto& v = buf.Verses[i];
-        std::fprintf(fp, "    {\"wh\": %u, \"arm\": %u, \"v\": %.17g, \"pa\": %d, \"ff\": %d, \"ret\": %d}%s\n",
+        std::fprintf(fp, "    {\"wh\": %u, \"arm\": %u, \"v\": %.17g, \"pa\": %d, \"ff\": %d, \"ret\": %d, \"fallback\": %d}%s\n",
                      v.WhId, v.ArmorIdx, static_cast<double>(v.Verses),
-                     v.PA ? 1 : 0, v.FF ? 1 : 0, v.Ret ? 1 : 0,
+                     v.PA ? 1 : 0, v.FF ? 1 : 0, v.Ret ? 1 : 0, v.Fallback ? 1 : 0,
                      (i + 1 < buf.VersesCount) ? "," : "");
     }
     std::fprintf(fp, "  ],\n");
@@ -375,12 +377,16 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         WriteJsonEscapedString(fp, buf.EnemyNames[i]);
         std::fprintf(fp,
             ", \"uid\": %u, \"x\": %d, \"y\": %d, \"z\": %d, \"arm\": %u, \"lvl\": %d, "
+            "\"armor_base\": %.17g, \"stronger\": %.17g, \"immunity\": %u, \"type_immune\": %u, \"aircraft\": %d, "
+            "\"current_hp\": %d, \"strength\": %d, \"damage_kind\": %u, \"blast_height\": %d, \"house\": %d, "
             "\"arm_m\": %.17g, \"hp\": %.17g, \"inc\": %.17g, \"cost\": %.17g, \"threat\": %.17g, "
             "\"bldg_rng\": %d, \"warp\": %d, \"hpr\": %.17g, \"master\": %d, \"carrier\": %d, "
             "\"ctrl\": %u, \"air\": %d, \"water\": %d, \"bldg\": %d, \"host\": %d, \"armed\": %d, "
             "\"sui\": %d, \"msl\": %d, \"org\": %d, \"unnat\": %d, \"uw\": %d, \"hov\": %d, "
             "\"mc\": %d, \"warpable\": %d, \"warping\": %d}%s\n",
             e.UniqueId, e.Coord.X, e.Coord.Y, e.Coord.Z, e.ArmorIdx, static_cast<int>(e.CellLevel),
+            e.Defense.Armor, e.Defense.Stronger, static_cast<unsigned>(e.Defense.Flags), e.Defense.ImmuneSourceType, int(e.IsAircraft),
+            e.Defense.HP, e.Defense.Strength, unsigned(e.Defense.Kind), e.Defense.Height, e.Defense.House,
             e.EffectiveArmorMult, e.RealRawHp, e.IncomingRawDmg, e.BaseCost, e.LiveThreat,
             e.BuildingRangeBonusLeptons, e.WarpRemaining, static_cast<double>(e.HealthRatio),
             static_cast<int>(e.MasterIdx), static_cast<int>(e.CarrierIdx),
@@ -400,8 +406,12 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
         const AllySnap& a = ctx.Allies[i];
         std::fprintf(fp,
             "    {\"idx\": %d, \"x\": %d, \"y\": %d, \"z\": %d, \"arm\": %u, "
+            "\"armor_base\": %.17g, \"stronger\": %.17g, \"immunity\": %u, \"type_immune\": %u, \"aircraft\": %d, "
+            "\"current_hp\": %d, \"strength\": %d, \"damage_kind\": %u, \"blast_height\": %d, \"house\": %d, "
             "\"hp\": %.17g, \"max_hp\": %.17g, \"val\": %.17g, \"air\": %d, \"armed\": %d}%s\n",
             i, a.Coord.X, a.Coord.Y, a.Coord.Z, a.ArmorIdx,
+            a.Defense.Armor, a.Defense.Stronger, static_cast<unsigned>(a.Defense.Flags), a.Defense.ImmuneSourceType, int(a.IsAircraft),
+            a.Defense.HP, a.Defense.Strength, unsigned(a.Defense.Kind), a.Defense.Height, a.Defense.House,
             a.RealRawHp, a.MaxRawHp, a.TargetValue,
             a.IsInAir ? 1 : 0, a.IsArmedPlayerUnit ? 1 : 0,
             (i + 1 < ctx.AllyCount) ? "," : "");
@@ -442,11 +452,20 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
             const uint32_t whId = buf.FindWarheadId(w.Warhead);
             std::fprintf(fp,
                 "%s{\"wh\": %u, \"min_r\": %d, \"max_r\": %d, \"spl\": %d, \"rad\": %d, "
+                "\"burst_index\": %d, \"cluster\": %d, \"keep\": %.17g, \"child_aa\": %d, \"profile_fallback\": %d, \"health_factor\": %.17g, "
+                "\"retarget_self\": %d, \"source_house\": %d, \"allies_mask\": %u, \"aff_owner\": %d, \"aff_enemy\": %d, "
+                "\"air_threshold\": %d, \"relative\": %d, \"rel_b\": %d, \"rel_a\": %d, \"rel_i\": %d, \"rel_v\": %d, \"rel_t\": %d, "
+                "\"rounds\": %d, \"source_type\": %u, \"hit_flags\": %u, \"prone\": %.17g, "
                 "\"pmax\": %.17g, \"dmg\": %.17g, \"rof\": %.17g, \"slot\": %d, \"ctrl\": %u, "
                 "\"ag\": %d, \"aa\": %d, \"omni\": %d, \"aff_a\": %d, \"hrad\": %d, \"aoe\": %d, "
                 "\"loco\": %d, \"arc\": %d, \"inacc\": %d, \"flak\": %d, \"elev\": %d, \"obs\": %d, \"mc\": %d, \"tmp\": %d, \"conly\": %d}",
                 (wi > 0) ? ", " : "",
                 whId, w.MinRange, w.EffMaxRange, w.SplashRadiusLeptons, w.RadLevel,
+                w.BurstIndex, w.Split.Count, w.Split.Keep, int(w.Split.CanAA), int(w.Split.Fallback), w.TemporalHealthFactor,
+                int(w.Split.RetargetSelf), w.Impact.SourceHouse, w.Impact.Allies, w.Impact.Ext.Owner, int(w.Impact.Ext.Enemies),
+                w.Impact.Ext.AirThreshold, int(w.Impact.Ext.IsRelative), w.Impact.Ext.Relative[0], w.Impact.Ext.Relative[1],
+                w.Impact.Ext.Relative[2], w.Impact.Ext.Relative[3], w.Impact.Ext.Relative[4],
+                w.Rounds, w.SourceType, static_cast<unsigned>(w.Impact.Flags), w.Impact.ProneDamage,
                 static_cast<double>(w.PercentAtMax), w.BaseVolleyDmg, w.EffROF,
                 static_cast<int>(w.SlotIdx), static_cast<unsigned int>(w.ControlMask),
                 w.CanAG ? 1 : 0, w.CanAA ? 1 : 0, w.OmniFire ? 1 : 0, w.AffectsAllies ? 1 : 0,

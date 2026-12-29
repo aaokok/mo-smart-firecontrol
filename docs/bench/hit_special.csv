@@ -1,0 +1,9 @@
+run,event,rank,samples,exact,native,center,prone,stronger,hp_exact,continuous_abs_error,continuous_over_half
+probe3_crawl,H,0,5811,5811,5811,4394,1956,0,5811,7685.044869934441,2488
+probe3_crawl,H,1,35,35,35,15,21,35,35,29.076942125721928,15
+probe3_crawl,H,2,24,24,24,3,21,24,24,8.186816672256304,3
+probe3_crawl,L,0,4424,4424,0,0,0,0,0,0,0
+probe3_crawl,L,1,34,34,0,0,0,0,0,0,0
+probe3_crawl,L,2,44,44,0,0,0,0,0,0,0
+probe1_category,H,0,371,371,371,364,0,0,371,234.00004649162366,234
+probe1_category,L,0,408,408,0,0,0,0,0,0,0

@@ -2,6 +2,7 @@
 
 #include "bridge/ares_interop.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/live_payload.h"
 
 #include <AircraftTypeClass.h>
 #include <BulletTypeClass.h>
@@ -21,7 +22,6 @@ namespace {
 constexpr int kGattlingLockRateDownMin   = 100;
 constexpr int kMaxWeaponChainDepth       = 4;
 constexpr uint32_t kVanillaHeavyArmor    = 5u; // Armor::Heavy (index 5) for cheap anti-infantry detection
-constexpr float kDedicatedControlMaxDmg  = 15.0f;
 
 UnitProfile g_profiles[UnitProfileCache::kCapacity]{};
 uint32_t g_entryCount = 0u;
@@ -122,27 +122,26 @@ WeaponPayloadInfo ResolveWeaponPayloadImpl(const WeaponTypeClass* pWpn, UnitProf
         return info;
     }
     info.EvalWeapon = const_cast<WeaponTypeClass*>(pWpn);
-    info.SubMunitionMult = 1;
+    info.ThreatMult = 1;
     info.ControlMask = InspectWeaponChain(pWpn, 0, pProf);
 
-    // Promote carrier->AirburstWeapon when a micro-damage carrier shell (Damage <= 15, e.g. SEITAAD SeitaadMissile,
-    // BANE_N GodsbaneMissile) carries the unit's actual high-damage combat payload inside Projectile->AirburstWeapon.
-    // Note (Antares BulletTypeExt::HasSplitBehavior = Airburst || Splits): in MO 3.3.6 rulesmo.ini, GodsbaneP uses
-    // Ares Splits=yes WITHOUT vanilla Airburst=yes, and 0/94 AirburstWeapon projectiles disable both; therefore do NOT
-    // gate solely on vanilla Projectile->Airburst here.
-    if (pWpn->Damage >= 0 && static_cast<float>(pWpn->Damage) <= kDedicatedControlMaxDmg &&
-        pWpn->Projectile != nullptr && pWpn->Projectile->AirburstWeapon != nullptr) {
+    // SPL01-06: Ares Splits is independent of vanilla Airburst and parent damage.
+    // URAGAN has Damage=25, while GodsbaneP uses Splits without Airburst.
+    if (pWpn->Damage >= 0 && pWpn->Projectile && pWpn->Projectile->AirburstWeapon) {
+        // The micro-damage heuristic belongs only to ordinary Airburst proxies.
+        const bool split = ReadSplitPattern(pWpn->Projectile).Count > 0;
+        if (!split && (!pWpn->Projectile->Airburst || pWpn->Damage > kDedicatedControlMaxDmg ||
+                       AresInterop::ReadProjectile(pWpn->Projectile).Splits)) return info;
         WeaponTypeClass* pSub = pWpn->Projectile->AirburstWeapon;
         if (pSub != pWpn && pSub->Warhead != nullptr &&
             !pSub->Suicide && !pSub->AreaFire && !IsDummyWarheadId(pSub->Warhead->ID) &&
-            static_cast<float>(pSub->Damage) > kDedicatedControlMaxDmg) {
+            pSub->Damage > (split ? 0 : kDedicatedControlMaxDmg)) {
             const AresWarheadExtInfo subExt = AresInterop::ReadWarheadExt(pSub->Warhead);
-            if (!subExt.Valid || subExt.AffectsEnemies) {
+            if (split || !subExt.Valid || subExt.AffectsEnemies) {
                 info.EvalWeapon = pSub;
                 const int rawCluster = (pWpn->Projectile->Cluster > 1) ? pWpn->Projectile->Cluster : 1;
-                // Cap effective single-target hit multiplier at 2 so splitting/cluster salvos (e.g. Cluster=12)
-                // value accurate armor counters without falsely marking full-HP targets AlreadyLethal in one volley.
-                info.SubMunitionMult = std::clamp(rawCluster, 1, 2);
+                // Keep the historical static threat heuristic independent of the allocation forecast.
+                info.ThreatMult = std::clamp(rawCluster, 1, 2);
                 info.IsPromotedAirburst = true;
             }
         }
@@ -337,7 +336,7 @@ UnitProfile BuildProfile(TechnoTypeClass* pType) noexcept {
 
         WeaponTypeClass* pEvalWpn = payload.EvalWeapon ? payload.EvalWeapon : pWpn;
         WarheadTypeClass* pEvalWH = pEvalWpn->Warhead ? pEvalWpn->Warhead : pWH;
-        const int32_t effBaseDmg = pEvalWpn->Damage * payload.SubMunitionMult;
+        const int32_t effBaseDmg = pEvalWpn->Damage * payload.ThreatMult;
 
         if (effBaseDmg == 0) {
             // Non-dummy 0-damage enemy-affecting warheads (e.g. COYO OxidizerTargetWH, CRYO Cryobeam1..6WH) belong to Control channel.
@@ -566,7 +565,7 @@ uint8_t UnitProfileCache::ClassifyWeaponChannel(const WeaponTypeClass* pWpn, con
     const WeaponTypeClass* pEval = payload.EvalWeapon ? payload.EvalWeapon : pWpn;
     const WarheadTypeClass* pEvalWH = pEval->Warhead ? pEval->Warhead : pWH;
     const float effShotDmg = (pEval->Damage > 0)
-        ? static_cast<float>(pEval->Damage * std::max(1, payload.SubMunitionMult))
+        ? static_cast<float>(pEval->Damage * std::max(1, payload.ThreatMult))
         : 0.0f;
 
     if (payload.ControlMask != ControlBits::None && effShotDmg <= kDedicatedControlMaxDmg) {

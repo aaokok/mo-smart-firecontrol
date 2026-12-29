@@ -1,0 +1,11 @@
+case,checks,miss_before,miss_after,medusa_d,medusa_h,medusa_hp,parent_l,cluster,keep,child_dmg,aims,center,child_hp
+air_base,681,0,0,356,132,4455,,,,,,,
+air_high,1179,0,0,273,0,0,,,,,,,
+relative_current,1225,88,0,294,88,2006,,,,,,,
+relative_maximum,518,99,0,312,99,4455,,,,,,,
+uragan,115,0,0,0,0,0,4,2,0.8,65,8,7,1405
+air_round,762,128,128,371,133,4455,,,,,,,
+split_zero,5004,0,0,0,0,0,56,12,0,80,528,25,16407
+split_half,4591,0,0,0,0,0,85,12,0.5,80,708,396,16759
+split_block,4798,0,0,0,0,0,91,12,0,80,900,0,0
+split_lock,4597,0,0,0,0,0,94,12,1,80,924,924,0

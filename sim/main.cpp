@@ -96,9 +96,10 @@ int main(int argc, char** argv) {
             std::printf("  --wave <csv>        Simulate a bench_sim.py opening offline, requires --csv <trace>\n");
             std::printf("  --smart             Enable SmartFire on side 0 in --wave mode (default both vanilla)\n");
             std::printf("  --legacy-wave       Compare the original arena model on the same wave\n");
-            std::printf("  --damage-events     Emit per-payload damage records on stdout with --wave\n");
+            std::printf("  --damage-events     Emit projectile launches and payload damage on stdout with --wave\n");
             std::printf("  --wave-model <id>   squad (default), flight, routing, combined, reload, split, payload,\n");
-            std::printf("                      armor, cadence, staged, cycle, chain, retaliate or chainretaliate\n");
+            std::printf("                      armor, cadence, staged, cycle, chain, retaliate, chainretaliate or\n");
+            std::printf("                      nearest (arena targeting with cycle physics, no squad orders)\n");
             std::printf("  --strict            Fail empty/different or fallback replay. Require full rules calibration unless --synthetic\n");
             std::printf("  --explain <all|N>   With --replay, print up to %d candidate scores\n",
                         sfc::solver_cfg::kFallbackTopK);
@@ -141,6 +142,7 @@ int main(int argc, char** argv) {
             else if (!std::strcmp(waveModel, "cadence")) model = WaveModel::Cadence;
             else if (!std::strcmp(waveModel, "staged")) model = WaveModel::Staged;
             else if (!std::strcmp(waveModel, "cycle")) model = WaveModel::Cycle;
+            else if (!std::strcmp(waveModel, "nearest")) model = WaveModel::Nearest;
             else if (!std::strcmp(waveModel, "chain")) model = WaveModel::Chain;
             else if (!std::strcmp(waveModel, "retaliate")) model = WaveModel::Retaliate;
             else if (!std::strcmp(waveModel, "chainretaliate")) model = WaveModel::ChainRetaliate;

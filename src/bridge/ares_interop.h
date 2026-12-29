@@ -1,5 +1,6 @@
 #pragma once
 
+#include "solver/hit_damage.h"
 #include <cstdint>
 #include <span>
 #ifndef SFC_OFFLINE_SIM
@@ -7,6 +8,7 @@
 #endif
 
 class TechnoClass;
+class BulletTypeClass;
 class WarheadTypeClass;
 
 namespace sfc {
@@ -51,7 +53,18 @@ struct AresTechnoExtInfo {
 };
 
 // Offsets verified directly against d:\心灵终结\Ares.dll (Ares 3.0 0x5FC37EF6) disassembly
+struct AresProjectileInfo {
+    bool Valid = false;
+    bool Splits = false;
+    bool AroundTarget = false;
+    bool RetargetSelf = true;
+    double Accuracy = 0;
+};
+
 struct AresWarheadExtInfo {
+    double TemporalHealthFactor = 0; // verified Ares 3.0 +0x38
+    bool HasTemporalFactor = false;
+    hit::Effects Damage{};
     bool Valid = false;
     int EmpDuration = 0;                     // +0x00C
     int EmpCap = -1;                         // +0x010
@@ -91,12 +104,14 @@ public:
     static double ReadVersesFallback(const WarheadTypeClass* pWH, uint32_t armorIdx) noexcept;
 
     // Unified query: prefers AresRawVector direct read, falls back gracefully if unavailable
-    static bool QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out) noexcept;
+    static bool QueryVerses(const WarheadTypeClass* pWH, uint32_t armorIdx, AresVersesData& out, bool* fallback = nullptr) noexcept;
 
     // Read closed-source Ares 3.0 TechnoExt fields via TechnoClass + 0x154
     static AresTechnoExtInfo ReadTechnoExt(const TechnoClass* pTechno) noexcept;
 
     // Read closed-source Ares 3.0 WarheadTypeExt fields via WarheadTypeClass + 0x1CC
+    static AresProjectileInfo ReadProjectile(const BulletTypeClass* type) noexcept;
+    static bool DamageAirConsiderBridges() noexcept;
     static AresWarheadExtInfo ReadWarheadExt(const WarheadTypeClass* pWH) noexcept;
 
     // Step 1/4 verification: cross-check direct AresRawVector & WarheadTypeExt fields across loaded warheads/armors

@@ -2,6 +2,9 @@
 
 #include "bridge/ares_interop.h"
 #include "solver/damage_matrix_cache.h"
+#include "solver/live_damage.h"
+#include "solver/live_payload.h"
+#include "solver/impact_forecast.h"
 #include "solver/solver_pipeline.h"
 
 #include <BuildingClass.h>
@@ -47,26 +50,12 @@ bool IsVisibleToPlayer(TechnoClass* pEnemy, HouseClass* pPlayer) noexcept {
     return true;
 }
 
-bool IsVetOrElite(const TechnoClass* pUnit) noexcept {
-    return pUnit && (pUnit->Veterancy.IsVeteran() || pUnit->Veterancy.IsElite());
-}
-
-double ComputeEffArmorMult(const TechnoClass* pUnit, const RulesClass* pRules) noexcept {
-    double arm = pUnit->ArmorMultiplier;
-    if (pUnit->Owner && pUnit->Owner->ArmorMultiplier > 0.0) {
-        arm *= pUnit->Owner->ArmorMultiplier;
-    }
-    if (pRules && IsVetOrElite(pUnit) && pRules->VeteranArmor > 0.0) {
-        arm *= pRules->VeteranArmor;
-    }
-    return (arm > 0.01) ? arm : 0.01;
-}
-
 void PopulateRulesRangeParams(RulesRangeParams& rp, const RulesClass* pRules) noexcept {
     rp = RulesRangeParams{};
     if (!pRules) {
         return;
     }
+    if (pRules->MaxDamage > 0) rp.MaxDamage = pRules->MaxDamage;
     rp.ElevationIncrement = (pRules->ElevationIncrement > 0) ? pRules->ElevationIncrement : 1;
     rp.ElevationIncrementBonus = (pRules->ElevationIncrementBonus > 0.0) ? pRules->ElevationIncrementBonus : 0.0;
     rp.ElevationBonusCap = (pRules->ElevationBonusCap > 0.0) ? pRules->ElevationBonusCap : 0.0;
@@ -138,7 +127,8 @@ void BuildBattlefieldSnapshot(
         if (pT->Owner == pPlayer || pPlayer->IsAlliedWith(pT->Owner)) {
             if (ctx.AllyCount < kMaxAllies) {
                 const UnitProfile& prof = UnitProfileCache::GetOrBuild(pType);
-                const bool isBld = (pT->WhatAmI() == AbstractType::Building);
+                const AbstractType rtti = pT->WhatAmI();
+                const bool isBld = (rtti == AbstractType::Building);
                 const bool hasOccupants = isBld && (static_cast<BuildingClass*>(pT)->Occupants.Count > 0);
                 const bool isArmed = prof.HasAnyWeapon || hasOccupants || (prof.IsOpenTopped && pT->Passengers.NumPassengers > 0);
                 const bool isUnarmedBldg = isBld && !isArmed;
@@ -152,9 +142,11 @@ void BuildBattlefieldSnapshot(
                 a.Coord             = pT->GetCoords();
                 a.ArmorIdx          = static_cast<uint32_t>(pType->Armor);
                 a.IsInAir           = pT->IsInAir();
+                a.IsAircraft        = rtti == AbstractType::Aircraft;
                 a.IsArmedPlayerUnit = (pT->Owner == pPlayer) && isArmed && (pT->FirepowerMultiplier > 0.0);
 
-                const double effArm = ComputeEffArmorMult(pT, pRules);
+                a.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer, &a.Coord);
+                const double effArm = a.Defense.Scale();
                 a.RealRawHp = static_cast<double>(pT->Health) * effArm;
                 if (a.RealRawHp < 1.0) {
                     a.RealRawHp = 1.0;
@@ -211,6 +203,7 @@ void BuildBattlefieldSnapshot(
         e.UniqueId     = static_cast<uint32_t>(pT->UniqueID);
         e.ArmorIdx     = static_cast<uint32_t>(pType->Armor);
         e.IsInAir      = pT->IsInAir();
+        e.IsAircraft   = rtti == AbstractType::Aircraft;
         e.IsBuilding   = isBuilding;
         e.IsArmed        = enemyIsArmed;
         e.IsSuicide      = prof.IsSuicideUnit;
@@ -243,7 +236,8 @@ void BuildBattlefieldSnapshot(
             }
         }
 
-        e.EffectiveArmorMult = ComputeEffArmorMult(pT, pRules);
+        e.Defense = ReadHitTarget(pT, pType, rtti, pRules, pPlayer, &e.Coord);
+        e.EffectiveArmorMult = e.Defense.Scale();
         e.RealRawHp = static_cast<double>(pT->Health) * e.EffectiveArmorMult;
         if (e.RealRawHp < 1.0) {
             e.RealRawHp = 1.0;
@@ -347,11 +341,10 @@ void BuildBattlefieldSnapshot(
 
     // Step 0b: Scan in-flight BulletClass::Array (KEEP Owner == nullptr orphan bullets!)
     if (ctx.EnemyCount > 0) {
-        const double maxDmgCapBase = (pRules && pRules->MaxDamage > 0) ? static_cast<double>(pRules->MaxDamage) : 1000.0;
         const auto& bullets = BulletClass::Array;
         for (int i = 0; i < bullets.Count; ++i) {
             BulletClass* pB = bullets.Items[i];
-            if (!pB || !pB->IsAlive || pB->InLimbo || pB->Health <= 0 || !pB->Target || !pB->WH) {
+            if (!pB || !pB->IsAlive || pB->InLimbo || pB->Health < 0 || !pB->Target || !pB->WH) {
                 continue;
             }
             auto* pTgt = abstract_cast<TechnoClass*>(pB->Target);
@@ -362,9 +355,37 @@ void BuildBattlefieldSnapshot(
             if (eIdx < 0) {
                 continue;
             }
-            const CachedVerses cv = DamageMatrixCache::Query(pB->WH, ctx.Enemies[eIdx].ArmorIdx);
-            if (cv.Valid && cv.Verses > 0.0f) {
-                double incoming = static_cast<double>(pB->Health) * static_cast<double>(cv.Verses);
+            const auto& target = ctx.Enemies[eIdx];
+            ResolvedWeapon shot{};
+            auto* wh = pB->WH;
+            shot.Rounds = 1;
+            shot.BaseVolleyDmg = hit::Detonation(pB->Health, pB->DamageMultiplier);
+            // A carrier forecasts its children once. When it is gone, only
+            // the actual child bullets are present in BulletClass::Array.
+            auto* owner = pB->Owner;
+            if (pB->Type && pB->Type->AirburstWeapon) {
+                const auto* child = pB->Type->AirburstWeapon;
+                if (child->Damage > 0 && child->Warhead && !child->Warhead->Temporal && !child->Warhead->MindControl) {
+                    shot.Split = ReadSplitPattern(pB->Type);
+                    if (shot.Split.Count > 0) {
+                        wh = child->Warhead;
+                        shot.BaseVolleyDmg = child->Damage;
+                    }
+                }
+            }
+            const bool typeImmune = owner && owner->Owner == pTgt->Owner && target.Type->TypeImmune &&
+                                    owner->GetTechnoType() == target.Type;
+            shot.Warhead = wh;
+            if (shot.BaseVolleyDmg <= 0) continue;
+            shot.Impact = ReadHitWarhead(wh, owner ? owner->Owner : nullptr);
+            shot.Source = owner;
+            if (!owner || !owner->Owner) shot.Impact.Ext.Enemies = true;
+            shot.SplashRadiusLeptons = static_cast<int>(wh->CellSpread * 256.0f);
+            shot.PercentAtMax = wh->PercentAtMax;
+            shot.AffectsAllies = !owner || !owner->Owner || wh->AffectsAllies;
+            const auto cv = DamageMatrixCache::Query(wh, target.ArmorIdx);
+            double factor = 1.0;
+            {
                 // Discount Inaccurate projectiles (e.g. MAMM MTStrike, Buratino, Howitzer, FlakScatter)
                 // by geometric scatter-vs-footprint expected hit fraction, and additionally discount
                 // unguided arcing/inaccurate shells against actively moving FootClass targets.
@@ -373,7 +394,7 @@ void BuildBattlefieldSnapshot(
                         const int32_t spreadLep = static_cast<int32_t>(pB->WH->CellSpread * 256.0f);
                         const float pctAtMax = std::clamp(pB->WH->PercentAtMax, 0.0f, 1.0f);
                         const EnemySnap& tgtE = ctx.Enemies[eIdx];
-                        incoming *= ComputeInaccurateHitFactor(
+                        factor *= ComputeInaccurateHitFactor(
                             spreadLep, pctAtMax,
                             tgtE.BuildingRangeBonusLeptons, tgtE.IsBuilding,
                             pBType->FlakScatter, ctx.RangeParams.BallisticScatterLeptons);
@@ -381,16 +402,17 @@ void BuildBattlefieldSnapshot(
                     if (pBType->ROT == 0 && (pBType->Arcing || pBType->Inaccurate)) {
                         if (auto* pFootTgt = abstract_cast<FootClass*>(pTgt)) {
                             if (pFootTgt->Destination != nullptr && pFootTgt->GetCurrentSpeed() > 0) {
-                                incoming *= pBType->Inaccurate ? 0.50 : 0.35;
+                                factor *= pBType->Inaccurate ? 0.50 : 0.35;
                             }
                         }
                     }
                 }
-                const double cap = maxDmgCapBase * ctx.Enemies[eIdx].EffectiveArmorMult;
-                if (incoming > cap) {
-                    incoming = cap;
+                if (!typeImmune && cv.Valid && cv.Verses > 0 && shot.Impact.Affects(target.Defense, shot.AffectsAllies)) {
+                    const double aimed = shot.Split.Count ? ImpactForecast(ctx, shot, target).CenterShots() : 1.0;
+                    ctx.Enemies[eIdx].IncomingRawDmg += aimed * factor * VolleyRawDamage(
+                        shot, target.Defense, cv.Verses, ctx.RangeParams.MaxDamage);
                 }
-                ctx.Enemies[eIdx].IncomingRawDmg += incoming;
+                CreditNeighbors(ctx, shot, eIdx, factor, true);
             }
         }
     }

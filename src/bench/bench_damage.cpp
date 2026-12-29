@@ -9,6 +9,9 @@
 #include <WarheadTypeClass.h>
 #include <Unsorted.h>
 #include <cstdio>
+#ifdef SFC_BENCH_HIT_AUDIT
+#include "bench/bench_hit_audit.h"
+#endif
 
 namespace bench_damage {
 namespace {
@@ -16,6 +19,9 @@ struct Explosion {
     unsigned long Bullet;
     int Serial;
     DWORD EntryStack;
+#ifdef SFC_BENCH_HIT_AUDIT
+    bench_hit::Payload Payload;
+#endif
 };
 struct Pending {
     DWORD Stack;
@@ -60,6 +66,9 @@ void Leave(REGISTERS* r) noexcept {
 } // namespace
 
 void Start(const char* path) noexcept {
+#ifdef SFC_BENCH_HIT_AUDIT
+    bench_hit::Start(path);
+#endif
     stream = std::fopen(path, "w");
     if (stream) std::fputs("tick,frame,event,bullet,context,type,attacker,target,wh,victim,before,after,amount,distance\n", stream);
 }
@@ -68,9 +77,15 @@ void OnSample(int frame) noexcept {
     // tick is the last completed FrameSync sample, not a guessed frame offset.
     if (depth || hits) failed = true;
     tick = frame;
+#ifdef SFC_BENCH_HIT_AUDIT
+    bench_hit::ObserveWarp(frame);
+#endif
 }
 
 int Finish() noexcept {
+#ifdef SFC_BENCH_HIT_AUDIT
+    if (!bench_hit::Finish()) failed = true;
+#endif
     if (!stream) return -1;
     const bool error = std::ferror(stream) != 0;
     const int status = std::fclose(stream);
@@ -83,6 +98,12 @@ int Finish() noexcept {
 DEFINE_HOOK(0x004664C0, Bench_D1_Construct, 0x8) {
     using namespace bench_damage;
     if (stream && !failed) {
+#ifdef SFC_BENCH_HIT_AUDIT
+        auto* shooter = R->Stack<TechnoClass*>(12);
+        if (RegisteredId(shooter))
+            bench_hit::Launch(R->ECX<BulletClass*>()->UniqueID, shooter, R->Stack<BulletTypeClass*>(4),
+                              R->Stack<WarheadTypeClass*>(20), R->Stack<int>(16));
+#endif
         Record('L', R->ECX<BulletClass*>()->UniqueID, R->Stack<BulletTypeClass*>(4),
                R->Stack<TechnoClass*>(12), R->Stack<AbstractClass*>(8),
                R->Stack<WarheadTypeClass*>(20), 0, 0, 0, R->Stack<int>(16), 0);
@@ -96,6 +117,11 @@ DEFINE_HOOK(0x004690B0, Bench_D2_Detonate, 0x6) {
         if (depth == kLimit) { failed = true; return 0; }
         auto* b = R->ECX<BulletClass*>();
         explosions[depth++] = {b->UniqueID, ++serial, R->ESP()};
+#ifdef SFC_BENCH_HIT_AUDIT
+        const auto* point = R->Stack<const CoordStruct*>(4);
+        explosions[depth - 1].Payload = {b->WH, b->Owner, b->Health, b->DamageMultiplier,
+                                        point ? *point : CoordStruct{}};
+#endif
         Record('D', b->UniqueID, b->Type, b->Owner, b->Target, b->WH, 0, 0, 0, b->Health, 0);
     }
     return 0;
@@ -118,6 +144,14 @@ DEFINE_HOOK(0x005F5498, Bench_D5_PreCap, 0xC) {
     if (stream && !failed) {
         if (hits == kLimit) { failed = true; return 0; }
         pending[hits++] = {R->ESP(), R->ESI<ObjectClass*>(), R->ECX<int>()};
+#ifdef SFC_BENCH_HIT_AUDIT
+        if (depth && RegisteredId(R->ESI<ObjectClass*>())) {
+            const auto& exp = explosions[depth - 1];
+            bench_hit::Impact(exp.Bullet, exp.Serial, exp.Payload, R->ESI<TechnoClass*>(),
+                R->Stack<WarheadTypeClass*>(0x30), R->Stack<TechnoClass*>(0x34),
+                R->Stack<int>(0x2C), R->ECX<int>());
+        }
+#endif
     }
     return 0;
 }

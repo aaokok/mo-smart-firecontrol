@@ -1,0 +1,5 @@
+case,first_frame,first_beams,next_beams,first_drop,intervals,match_51,match_52,saturated,sat_match_51,sat_match_52
+beam_cap,139,52,18,328,1362,1263,1263,0,0,0
+beam_first,139,52,21,408,1362,1362,1361,0,0,0
+beam_foot,139,30,30,240,753,753,48,705,705,0
+beam_guard,139,52,18,328,1362,1261,1261,0,0,0
