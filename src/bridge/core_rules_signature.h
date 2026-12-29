@@ -35,6 +35,12 @@ public:
     uint32_t Result() const noexcept { return valid_ ? hash_ : 0u; }
 };
 
+// AbstractTypeClass::ID may occupy all 24 bytes without an in-field terminator.
+inline std::string_view RuleTypeId(const char (&id)[24]) noexcept {
+    const std::string_view field{id, sizeof id};
+    return field.substr(0, field.find('\0'));
+}
+
 template <std::size_t N>
 std::string_view BoundedRuleName(const char (&text)[N]) noexcept {
     for (std::size_t i = 0; i < N; ++i) {

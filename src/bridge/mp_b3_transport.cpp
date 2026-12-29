@@ -111,10 +111,10 @@ uint32_t ComputeCoreRulesSignature(std::string_view map, uint32_t legacyHash) no
     h.Number(rules->BallisticScatter);
     auto optionalName = [](CoreRulesHasher& out, const auto* type) {
         out.Byte(type ? 1 : 0);
-        if (type) out.Name(BoundedRuleName(type->ID));
+        if (type) out.Name(RuleTypeId(type->ID));
     };
     if (!AddCoreTable(h, TechnoTypeClass::Array, [&](auto& out, const TechnoTypeClass& type) {
-        out.Name(BoundedRuleName(type.ID));
+        out.Name(RuleTypeId(type.ID));
         out.Number(type.Strength);
         out.Number(type.Cost);
         out.Number(static_cast<uint32_t>(type.Armor));
@@ -127,7 +127,7 @@ uint32_t ComputeCoreRulesSignature(std::string_view map, uint32_t legacyHash) no
     })) return 0;
 
     if (!AddCoreTable(h, WeaponTypeClass::Array, [&](auto& out, const WeaponTypeClass& type) {
-        out.Name(BoundedRuleName(type.ID));
+        out.Name(RuleTypeId(type.ID));
         out.Number(type.Damage);
         out.Number(type.AmbientDamage);
         out.Number(type.ROF);
@@ -154,7 +154,7 @@ uint32_t ComputeCoreRulesSignature(std::string_view map, uint32_t legacyHash) no
     })) return 0;
 
     if (!AddCoreTable(h, WarheadTypeClass::Array, [](auto& out, const WarheadTypeClass& type) {
-        out.Name(BoundedRuleName(type.ID));
+        out.Name(RuleTypeId(type.ID));
         out.Real(type.CellSpread);
         out.Real(type.PercentAtMax);
         out.Byte(type.AffectsAllies);

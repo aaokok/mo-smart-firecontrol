@@ -3,6 +3,7 @@
 #include "bridge/session_policy.h"
 
 #include <cstdio>
+#include <cstring>
 #include <limits>
 
 namespace {
@@ -51,6 +52,25 @@ bool MissingRows() {
         !Digest("map", Tech, Weapons, Table{corrupt, 1, 1}) &&
         !Digest("map", Tech, Weapons, Table{unnamed, 1, 1}) &&
         BoundedRuleName(unterminated).empty();
+}
+
+bool FixedWidthTypeIds() {
+    char id[24] = "short\0padding";
+    if (RuleTypeId(id) != "short") return false;
+    id[0] = '\0';
+    CoreRulesHasher empty;
+    empty.Name(RuleTypeId(id));
+    if (empty.Result()) return false;
+
+    for (std::string_view name : {"MultipleMindControlTower", "MultipleMindControlTankE"}) {
+        if (name.size() != sizeof id) return false;
+        std::memcpy(id, name.data(), sizeof id);
+        if (RuleTypeId(id) != name || !BoundedRuleName(id).empty()) return false;
+        CoreRulesHasher hash;
+        hash.Name(RuleTypeId(id));
+        if (!hash.Result()) return false;
+    }
+    return true;
 }
 
 bool StableAndSensitive() {
@@ -143,6 +163,7 @@ int main() {
     const struct { const char* Name; bool (*Fn)(); } tests[] = {
         {"incomplete core tables", IncompleteCoreTables},
         {"missing or invalid rows", MissingRows},
+        {"full-width type IDs and strict terminated names", FixedWidthTypeIds},
         {"determinism and input changes", StableAndSensitive},
         {"signature readiness, recheck and reset", CacheReadinessResetAndChanges},
         {"quorum and invalidation", QuorumAndInvalidation},
