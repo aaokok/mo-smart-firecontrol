@@ -15,12 +15,9 @@ enum Flag : uint16_t {
     Immune = 32, Prone = 64, NonC4Building = 128, FallbackArmor = 256
 };
 
-// Ares 3.0 10051C50. UnitClass dispatches ConsideredAircraft before Organic.
+// Ares 3.0 category order: UnitClass dispatches ConsideredAircraft before Organic.
 enum class Category : uint8_t { Building, Aircraft, Infantry, Vehicle, Terrain };
 inline constexpr int UnknownHeight = INT32_MIN;
-inline int BlastHeight(int aboveFloor, bool bridge, bool considerBridges) noexcept {
-    return aboveFloor >= 416 && bridge && considerBridges ? aboveFloor - 416 : aboveFloor;
-}
 
 struct Target {
     int HP = 0;
@@ -127,32 +124,18 @@ inline int RelativeBase(const Target& t, const Effects& effects) noexcept {
     return p < 0 ? -(n / 100) : n / 100;
 }
 
-// x87 truncates the product. A nearest-rounded SSE double can round UP
-// to an integer first. Check only exact integer boundaries, excluding
-// simple binary fractions that multiply exactly at game damage magnitudes.
 inline int Versus(int base, double verses) noexcept {
-    const double product = base * verses;
-    const int d = Integer(product);
-    if (d > 0 && product == d && verses * 256 != std::trunc(verses * 256) &&
-        std::fma(static_cast<double>(base), verses, -product) < 0) return d - 1;
-    return d;
+    return Integer(base * verses);
 }
 
-// One projectile, before clipping to current health. combat.cpp:77-95,
-// ObjectClass::Take_Damage and Ares' double-precision Verses hook.
+// One projectile, before clipping to current health.
 inline int Loss(int damage, const Target& t, const Warhead& wh, double verses,
                 int maxDamage, int distance = 0, int spread = 0, float percent = 1.0f,
-                uint32_t sourceType = 0, int originHeight = UnknownHeight, bool oldMath = false) noexcept {
+                uint32_t sourceType = 0, int originHeight = UnknownHeight) noexcept {
     if (damage <= 0 || Blocked(t, wh, sourceType)) return 0;
     if (t.Airborne && !wh.Ext.CanReachAir(originHeight == UnknownHeight ? t.Height : originHeight)) return 0;
     int d = wh.Ext.IsRelative ? RelativeBase(t, wh.Ext) : Armored(damage, t, wh);
-    if (!oldMath) {
-        d = engine_math::Falloff(d, distance, spread, percent);
-    } else if (spread > 0 && percent != 1.0f) {
-        const float base = static_cast<float>(d);
-        const float edge = base * percent;
-        d = Integer((base - edge) * (spread - distance) / spread + edge);
-    }
+    d = engine_math::Falloff(d, distance, spread, percent);
     d = std::min(maxDamage, Versus(d, verses));
     return (t.Flags & NonC4Building) ? std::max(1, d) : d;
 }

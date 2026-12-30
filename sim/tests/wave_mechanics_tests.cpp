@@ -235,12 +235,12 @@ bool RunWaveMechanicsTests(RulesMoDb& db) noexcept {
     victim.Hp = 400;
     FireRealWeapon(w, 0, 2, 0);
     FireRealWeapon(w, 1, 2, 0);
-    if (!victim.BeingWarped || victim.WarpRemaining != 3999) return false;
+    if (!victim.BeingWarped || victim.WarpRemaining != 4000) return false;
     AdvanceBeams(w);
-    if (victim.WarpRemaining != 3999 - 2 * beam.Damage) return false;
+    if (victim.WarpRemaining != 4000 - 2 * beam.Damage) return false;
     KillRealUnit(w, 0);
     AdvanceBeams(w);
-    if (victim.WarpRemaining != 3999 - 3 * beam.Damage) return false;
+    if (victim.WarpRemaining != 4000 - 3 * beam.Damage) return false;
     KillRealUnit(w, 1);
     AdvanceBeams(w);
     if (victim.BeingWarped || victim.WarpRemaining != 10 * victim.MaxHp) return false;

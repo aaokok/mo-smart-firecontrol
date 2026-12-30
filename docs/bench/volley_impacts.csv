@@ -1,9 +1,0 @@
-version,projectile,detonations,target_lost,samples,multi_hit,direct_hp,other_hp,in_flight,correct,extra,missed,aimed,multi_aim,expected_aim,old_abs_error,new_abs_error
-hit27,CannonAbrams,7655,3414,4241,502,352746,24356,,,,,,,,,
-hit27,Electricmouse,7202,376,6826,393,447944,18298,,,,,,,,,
-hit27,MedusaProjectile,2971,338,2633,119,83797,5303,2633,77,89,58,,,,,
-hit27,SeitaadMissileP,1450,446,1004,,,,,,,,573,0,575.7561796305986,1435,314.38754436877286
-vol28,CannonAbrams,7490,3298,4192,525,352420,25312,,,,,,,,,
-vol28,Electricmouse,7090,381,6709,493,430701,23110,,,,,,,,,
-vol28,MedusaProjectile,2931,326,2605,160,81967,7133,2605,96,79,90,,,,,
-vol28,SeitaadMissileP,1438,424,1014,,,,,,,,579,0,578.2115812043643,1449,311.5092641226821

@@ -31,12 +31,9 @@ inline hit::Firepower ReadFirepower(const TechnoClass* unit, const RulesClass* r
 
 inline int ReadBlastHeight(const CoordStruct& point) noexcept {
     auto* map = &MapClass::Instance;
-    auto* cell = map->TryGetCellAt(point);
-    if (!cell) return hit::UnknownHeight;
+    if (!map->TryGetCellAt(point)) return hit::UnknownHeight;
     const auto center = CellClass::Cell2Coord(CellClass::Coord2Cell(point));
-    const int height = point.Z - map->GetCellFloorHeight(center);
-    return hit::BlastHeight(height, cell->ContainsBridge(),
-        height >= 416 && AresInterop::DamageAirConsiderBridges());
+    return point.Z - map->GetCellFloorHeight(center);
 }
 
 inline hit::Warhead ReadHitWarhead(const WarheadTypeClass* wh, const HouseClass* source = nullptr) noexcept {

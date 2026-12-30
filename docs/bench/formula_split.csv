@@ -1,7 +1,0 @@
-case,parent_d,child_l,groups,children,center,noncenter,unregistered,multi_center,duplicate_other,child_hp,parent_hp,direct_hp,other_hp,child_hits,damaging_children
-split_zero,56,672,44,528,25,455,48,0,0,16407,0,12267,4140,1108,578
-split_half,83,996,59,708,396,212,100,59,0,16759,0,14348,2411,807,563
-split_one,93,1116,66,792,792,0,0,66,0,10788,0,9029,1759,536,396
-split_block,91,1092,75,900,0,0,900,0,0,0,0,0,0,0,0
-split_lock,94,1128,77,924,924,0,0,77,0,0,0,0,0,0,0
-uragan,4,8,4,8,7,1,0,3,0,1405,0,726,679,19,8

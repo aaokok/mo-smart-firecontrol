@@ -109,9 +109,8 @@ public:
     // Read closed-source Ares 3.0 TechnoExt fields via TechnoClass + 0x154
     static AresTechnoExtInfo ReadTechnoExt(const TechnoClass* pTechno) noexcept;
 
-    // Read closed-source Ares 3.0 WarheadTypeExt fields via WarheadTypeClass + 0x1CC
+    // Read closed-source Ares 3.0 extension fields via object extension slots (zero hardcoded module RVAs)
     static AresProjectileInfo ReadProjectile(const BulletTypeClass* type) noexcept;
-    static bool DamageAirConsiderBridges() noexcept;
     static AresWarheadExtInfo ReadWarheadExt(const WarheadTypeClass* pWH) noexcept;
 
     // Step 1/4 verification: cross-check direct AresRawVector & WarheadTypeExt fields across loaded warheads/armors

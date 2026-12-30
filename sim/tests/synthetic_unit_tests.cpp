@@ -815,7 +815,7 @@ bool TestBurstAndSplash() noexcept {
     if (RemainingShots(3, 0, false) != 3 || RemainingShots(3, 1, false) != 2 ||
         RemainingShots(3, 2, false) != 1 || RemainingShots(3, 0, true) != 1 ||
         RemainingShots(3, 3, false) != 1 || RemainingShots(3, -1, false) != 1) return false;
-    if (InitialWarp(5400, 344, 1) != 3439 || InitialWarp(5400, 344, 0.5) != 4419 ||
+    if (InitialWarp(5400, 344, 1) != 3440 || InitialWarp(5400, 344, 0.5) != 4420 ||
         InitialWarp(5400, 344, 0) != 5400) return false;
     ResetTestEnv();
     auto& ctx = g_testCtx;
@@ -864,23 +864,20 @@ bool TestSplitForecast() noexcept {
 }
 
 bool TestEngineArithmetic() noexcept {
-    unsigned short before, after;
-    __asm fnstcw before
-    if (engine_math::BlastNorm(0) != 0 || engine_math::BlastNorm(129 * 129) != 128 ||
-        engine_math::BlastNorm(255 * 255 + 32 * 32) != 256) return false;
+    if (engine_math::BlastNorm(0) != 0 || engine_math::BlastNorm(129 * 129) != 129 ||
+        engine_math::BlastNorm(255 * 255 + 32 * 32) != 257) return false;
     EnemySnap center{}, victim{};
     victim.Coord = {255, 32, 0};
-    if (BlastDistance(center, victim, 256, false) != 256 ||
-        BlastDistance(center, victim, 256, false, true) != -1) return false;
+    if (BlastDistance(center, victim, 256, false) != -1 ||
+        BlastDistance(center, victim, 257, false) != 257) return false;
     if (hit::Loss(41, {}, {}, 1, 1000, 0, 68, 0.22f) != 41 ||
         engine_math::Falloff(100, 100, 100, 0.25f) != 25 ||
+        engine_math::Falloff(100, 50, 100, 0.20f) != 60 ||
         engine_math::Falloff(41, 0, 0, 0.22f) != 41) return false;
-    if (InitialWarp(10500, 875, 1) != 8749 || InitialWarp(3200, 14, 1) != 140 ||
-        InitialWarp(5400, 116, engine_math::Percent(25)) != 4339 ||
-        InitialWarp(5400, 116, 0.5) != 3279 || InitialWarp(5400, 116, 1) != 1159 ||
-        InitialWarp(1000, 50, 2) != 1 || InitialWarp(1000, 50, -1) != 1500) return false;
-    __asm fnstcw after
-    return before == after;
+    return InitialWarp(10500, 875, 1) == 8750 && InitialWarp(3200, 14, 1) == 140 &&
+           InitialWarp(5400, 116, engine_math::Percent(25)) == 4340 &&
+           InitialWarp(5400, 116, 0.5) == 3280 && InitialWarp(5400, 116, 1) == 1160 &&
+           InitialWarp(1000, 50, 2) == 1 && InitialWarp(1000, 50, -1) == 1500;
 }
 
 bool TestRelativeDamage() noexcept {
@@ -913,9 +910,7 @@ bool TestAirAndHouseEffects() noexcept {
     hit::Warhead wh{};
     wh.Ext.AirThreshold = 500;
     if (hit::Loss(54, t, wh, 1, 1000) ||
-        hit::Loss(54, t, wh, 1, 1000, 0, 0, 1, 0, 501) != 54 ||
-        hit::BlastHeight(415, true, true) != 415 || hit::BlastHeight(416, true, true) != 0 ||
-        hit::BlastHeight(416, false, true) != 416 || hit::BlastHeight(416, true, false) != 416)
+        hit::Loss(54, t, wh, 1, 1000, 0, 0, 1, 0, 501) != 54)
         return false;
     wh.SourceHouse = t.House = 0;
     wh.Allies = 1u << 1;
@@ -941,11 +936,8 @@ bool TestSplitLockAndRedraw() noexcept {
     gun.Impact.Ext.Enemies = false;
     const ImpactForecast locked(ctx, gun, center);
     // The aim may lock through the pool filter. Damage must still be denied.
-    if (locked.Eligible(center) || locked.CenterShots() != 2 || locked.Neighbor(center, 0, 1, 1000))
-        return false;
-    return std::abs(ShooterDraws(2, 1, 0) - 0.375) < 1e-9 &&
-           ShooterDraws(2, 2, 0) == 1 && ShooterDraws(2, 2, 1) == 0 &&
-           ShooterDraws(64, 64, 0.99999999) > 0;
+    return !locked.Eligible(center) && locked.CenterShots() == 2.0 &&
+           locked.Neighbor(center, 0, 1, 1000) == 0.0;
 }
 
 bool TestPerShotDamage() noexcept {

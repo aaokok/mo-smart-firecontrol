@@ -407,12 +407,18 @@ void BuildBattlefieldSnapshot(
                         }
                     }
                 }
-                if (!typeImmune && cv.Valid && cv.Verses > 0 && shot.Impact.Affects(target.Defense, shot.AffectsAllies)) {
-                    const double aimed = shot.Split.Count ? ImpactForecast(ctx, shot, target).CenterShots() : 1.0;
-                    ctx.Enemies[eIdx].IncomingRawDmg += aimed * factor * VolleyRawDamage(
+                const bool hasNeighbors = shot.SplashRadiusLeptons > 0 || shot.Split.Count > 0;
+                if (hasNeighbors) {
+                    const ImpactForecast plan(ctx, shot, target);
+                    if (!typeImmune && cv.Valid && cv.Verses > 0 && shot.Impact.Affects(target.Defense, shot.AffectsAllies)) {
+                        ctx.Enemies[eIdx].IncomingRawDmg += plan.CenterShots() * factor * VolleyRawDamage(
+                            shot, target.Defense, cv.Verses, ctx.RangeParams.MaxDamage);
+                    }
+                    CreditNeighbors(ctx, plan, eIdx, factor, true);
+                } else if (!typeImmune && cv.Valid && cv.Verses > 0 && shot.Impact.Affects(target.Defense, shot.AffectsAllies)) {
+                    ctx.Enemies[eIdx].IncomingRawDmg += factor * VolleyRawDamage(
                         shot, target.Defense, cv.Verses, ctx.RangeParams.MaxDamage);
                 }
-                CreditNeighbors(ctx, shot, eIdx, factor, true);
             }
         }
     }

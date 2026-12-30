@@ -660,7 +660,7 @@ bool TestReal_DamageBoundaries(RulesMoDb& db) noexcept {
         hit::Target t{};
         t.SetArmor(unit->WaveArmor, 1.0);
         if (!cv.Valid || cv.Fallback || hit::Loss(130, t, {}, cv.Verses, db.MaxDamage()) !=
-            (unit == e2 ? 79 : 59)) return false;
+            (unit == e2 ? 80 : 60)) return false;
     }
     if (AddRealEnemy(db, "CAOS", 1100, 0) < 0 || AddRealFriend(db, "REAP", 0, 0) < 0) return false;
     RunEnemySemanticPreprocess(g_testCtx);

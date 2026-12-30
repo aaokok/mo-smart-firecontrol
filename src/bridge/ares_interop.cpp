@@ -181,7 +181,7 @@ AresTechnoExtInfo AresInterop::ReadTechnoExt(const TechnoClass* pTechno) noexcep
     return info;
 }
 
-// These additional fields were verified only for the 3.0 build in docs/evidence.
+// Verified on Ares 3.0 (0x5FC37EF6) object extension slot (+0x2C4).
 AresProjectileInfo AresInterop::ReadProjectile(const BulletTypeClass* type) noexcept {
     AresProjectileInfo r{};
     if (!type || !g_status.DirectInteropEnabled || g_status.PeTimestamp != kAres30Timestamp) return r;
@@ -193,13 +193,6 @@ AresProjectileInfo AresInterop::ReadProjectile(const BulletTypeClass* type) noex
     std::memcpy(&r.Accuracy, ext + 0x20, sizeof(r.Accuracy));
     r.Valid = std::isfinite(r.Accuracy);
     return r;
-}
-
-bool AresInterop::DamageAirConsiderBridges() noexcept {
-    if (!g_status.DirectInteropEnabled || g_status.PeTimestamp != kAres30Timestamp) return false;
-    const auto* rules = *reinterpret_cast<const uint8_t* const*>(
-        reinterpret_cast<const uint8_t*>(g_status.Module) + 0xC1B80);
-    return IsPlausiblePointer(rules) && rules[0x111] != 0;
 }
 
 AresWarheadExtInfo AresInterop::ReadWarheadExt(const WarheadTypeClass* pWH) noexcept {

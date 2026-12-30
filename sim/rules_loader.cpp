@@ -58,12 +58,7 @@ double ParsePercentVal(const std::string& v, double defaultVal) noexcept {
     double val = std::strtod(v.c_str(), &endp);
     if (endp == v.c_str()) return defaultVal;
     if (*endp == '%') {
-        // Ares' live percentage table rounds the ratio towards zero.
-        // Preserve the side of integer boundaries (e.g. ApocalypseWH 80%).
-        double ratio = val / 100.0;
-        if (std::fma(ratio, 100.0, -val) * val > 0.0)
-            ratio = std::nextafter(ratio, 0.0);
-        return ratio;
+        return val * 0.01;
     }
     return val;
 }

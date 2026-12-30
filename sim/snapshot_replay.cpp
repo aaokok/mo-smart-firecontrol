@@ -759,7 +759,6 @@ ReplaySummary ReplayDecisionSnapshot(
                     w.SplashRadiusSq = static_cast<int64_t>(w.SplashRadiusLeptons) * w.SplashRadiusLeptons;
                     w.RadLevel = wv.GetInt("rad", 0);
                     w.PercentAtMax = static_cast<float>(wv.GetDouble("pmax", 1.0));
-                    w.OldMath = ver < 6;
                     if (ver >= 4) {
                         w.TemporalHealthFactor = wv.GetDouble("health_factor");
                         w.BurstIndex = wv.GetInt("burst_index");

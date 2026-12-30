@@ -19,8 +19,7 @@ inline double ReadTemporalHealthFactor(const WarheadTypeClass* wh) noexcept {
     return std::isfinite(factor) ? factor : stock;
 }
 
-// docs/evidence/ares-splits.md SPL07-15. Read live, map-adjusted values on
-// the verified binary. Only other builds need INI or stock fallbacks.
+// Read live, map-adjusted Ares split flags on verified 3.0 builds; fall back to INI / stock IDs otherwise.
 inline SplitPattern ReadSplitPattern(const BulletTypeClass* p) noexcept {
     if (!p || !p->AirburstWeapon || p->Cluster <= 0) return {};
     auto* child = p->AirburstWeapon->Projectile;

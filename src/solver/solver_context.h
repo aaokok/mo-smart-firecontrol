@@ -261,7 +261,6 @@ struct SplitPattern {
 };
 
 struct ResolvedWeapon {
-    bool OldMath = false; // replay v1-v5 only
     SplitPattern Split{};
     const TechnoClass* Source = nullptr; // identity only, never dereferenced during scoring
     double TemporalHealthFactor = 0.0;
@@ -310,7 +309,7 @@ inline double VolleyRawDamage(const ResolvedWeapon& w, const hit::Target& t,
     const int shot = hit::Integer(w.BaseVolleyDmg / w.Rounds);
     auto loss = [&](const hit::Target& victim) {
         return hit::Loss(shot, victim, w.Impact, verses, maxDamage,
-            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight, w.OldMath);
+            static_cast<int>(distance), w.SplashRadiusLeptons, w.PercentAtMax, w.SourceType, originHeight);
     };
     if (w.Rounds > 1 && w.Impact.Ext.IsRelative &&
         w.Impact.Ext.Relative[static_cast<unsigned>(t.Kind)] < 0) {
