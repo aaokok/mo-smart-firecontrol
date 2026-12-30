@@ -196,6 +196,18 @@ DEFINE_HOOK(0x00689669, SFC_HookL3_Scenario_Load, 0x6) {
     return 0;
 }
 
+// FootClass::Mission_Revert, after TechnoClass::Mission_Revert succeeded.
+// Shutdown increments ScenarioInit at 0x534450 before deleting the target index.
+// PointerExpired can still resume a mission on a surviving foot, but SetDestination
+// would run StopMoving / IsCellOccupied on a partially destroyed cell list (S-1).
+// Keep the native success epilogue (mov al,1 / pop esi / ret) and stack intact.
+DEFINE_HOOK(0x004D8F8C, SFC_HookL4_Foot_RevertDestination, 0x6) {
+    if (!Game::IsActive && Unsorted::ScenarioInit > 0) {
+        return 0x004D8F9F;
+    }
+    return 0;
+}
+
 // Hook C1: TechnoClass::Player_Assign_Mission / ClickedMission (0x006FFBE0, sz=0x6)
 // Entry layout: ECX = TechnoClass*, [ESP+4] = Mission, [ESP+8] = target, [ESP+C] = dest
 DEFINE_HOOK(0x006FFBE0, SFC_HookC1_Techno_ClickedMission, 0x6) {

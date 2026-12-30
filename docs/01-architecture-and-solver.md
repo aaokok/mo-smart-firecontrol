@@ -10,7 +10,7 @@
 
 | 层级 | 目录 | 核心职责 |
 | :--- | :--- | :--- |
-| **Hook 接入层** | `src/hooks/` | 9 个零碰撞 Syringe Hook（`probe_hooks.cpp`）与独立 F9 快照导出（`probe_snapshot_dump.cpp`） |
+| **Hook 接入层** | `src/hooks/` | 10 个零碰撞 Syringe Hook（`probe_hooks.cpp`）与独立 F9 快照导出（`probe_snapshot_dump.cpp`） |
 | **桥接与联机层** | `src/bridge/` | Ares 3.0 零 RVA 只读互操作（`ares_interop.*`）、配置/日志、规则摘要、纯数据 B3 编解码与在途表（`mp_b3_codec.h`）、B3 传输与 HUD |
 | **控制与发令层** | `src/control/` | `OFF / SEL / ALL` 状态机与人工让权冷却（`fire_control_state.*`）、单机直写 / 联机 B3 统一漏斗（`order_dispatcher.*`） |
 | **V2 求解核心** | `src/solver/` | 静态 POD 零堆分配管线（`solver_pipeline.h` 同时编入生产 DLL 与 `sfc_sim.exe`） |

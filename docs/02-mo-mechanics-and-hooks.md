@@ -1,6 +1,6 @@
 # 02. MO 3.3.6 隐藏战斗机制与底层引擎核验手册
 
-> 面向 **MO 3.3.6（YR 1.001 + Ares 3.0，无 Phobos）** 的战斗机制速查、Ares 3.0 零 RVA 扩展偏移、函数纯度审计与 9 Hook 地址表。
+> 面向 **MO 3.3.6（YR 1.001 + Ares 3.0，无 Phobos）** 的战斗机制速查、Ares 3.0 零 RVA 扩展偏移、函数纯度审计与 10 Hook 地址表。
 
 ---
 
@@ -63,7 +63,7 @@
 
 ---
 
-## 五、9 个零碰撞安全 Hook 清单
+## 五、10 个零碰撞安全 Hook 清单
 
 | 角色 | 地址 | 长度 | 原始机器码摘要 | 职责 |
 | :--- | :---: | :---: | :--- | :--- |
@@ -74,5 +74,12 @@
 | **Hook L1** | `0x00683E7F` | `0x7` | `mov byte ptr [00A8E378h], 1` | `ScenarioClass::Start` 复位 |
 | **Hook L2** | `0x00685651` | `0x6` | `mov edx, [00A8B230h]` | `ScenarioClass::ClearClasses` 复位 |
 | **Hook L3** | `0x00689669` | `0x6` | `add esp, 8; ret 4` | `ScenarioClass::Load` 读档复位 |
+| **Hook L4** | `0x004D8F8C` | `0x6` | `mov ecx, [esi+5A8h]` | S-1，退出清理时跳过恢复移动目的地 |
 | **Hook D** | `0x004F4583` | `0x6` | `mov ecx, [00887640h]` | `GScreenClass::DrawText` 绘制 HUD |
 | **Hook E** | `0x004C6CB0` | `0x6` | `sub esp, 370h` | `EventClass::Execute` 同步执行 Route B3 |
+
+### 5.1 S-1 退出保护
+
+原引擎批量析构对象时，目标失效通知可触发 `FootClass::Mission_Revert`。恢复目的地会引发步兵停步和格子占用检查，格子链中已析构的对象可能使虚调用跳到 `0x404E0000`。在此路径上，`0x534450` 处的清理函数在遍历目标索引前递增 `ScenarioInit`。
+
+L4 在原任务恢复成功后检查 `!Game::IsActive && Unsorted::ScenarioInit > 0`。两者同时满足时跳过 `SetDestination`，从 `0x004D8F9F` 走原成功返回路径。其余情况执行原指令。构建和部署会校验这段代码直至 `ret`。复测办法见[退出回归](05-bench-and-sim-guide.md#33-s-1-退出回归)。

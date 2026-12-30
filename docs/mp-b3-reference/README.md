@@ -20,14 +20,14 @@
 | :--- | :--- | :--- |
 | **联机 B3 传输层 & 接收端** | [src/bridge/mp_b3_transport.h](../../src/bridge/mp_b3_transport.h) / [src/bridge/mp_b3_transport.cpp](../../src/bridge/mp_b3_transport.cpp) | `EventType::Archive` 哨兵编解码、1024 槽零堆分配在途去重表、单帧限流与 `OutList` 余量保护、`Hook E` 确定性校验执行、`F8` 状态广播、观战/联机 HUD |
 | **单机/联机统一发令漏斗** | [src/control/order_dispatcher.h](../../src/control/order_dispatcher.h) / [src/control/order_dispatcher.cpp](../../src/control/order_dispatcher.cpp) | 单机走 0 延迟直写（`Execute*Direct`），联机自动转走 `MpB3Transport`，从架构上杜绝本地误改帧同步状态 |
-| **Hook 挂载与生命周期** | [src/hooks/probe_hooks.cpp](../../src/hooks/probe_hooks.cpp) | 9 个零冲突 `.syhks00` Hook（含 `Hook E @ 0x004C6CB0`）、实验 LAN 全员兼容确认、手动点击延迟补偿（`+MaxAhead`）与在途表清理 |
+| **Hook 挂载与生命周期** | [src/hooks/probe_hooks.cpp](../../src/hooks/probe_hooks.cpp) | 10 个零冲突 `.syhks00` Hook（含 `Hook E @ 0x004C6CB0`）、实验 LAN 全员兼容确认、手动点击延迟补偿（`+MaxAhead`）与在途表清理 |
 | **求解器与 1 帧熔断护盾** | [src/solver/fire_control_solver.cpp](../../src/solver/fire_control_solver.cpp) / [src/solver/shooter_builder.cpp](../../src/solver/shooter_builder.cpp) / [src/solver/cease_fire_guard.cpp](../../src/solver/cease_fire_guard.cpp) | 联机虚拟目标前瞻（`GetPendingRetargetTarget` 防延迟窗口内过量集火）、分原因停火熔断（防反转治疗/无敌壳/心灵过载/友军误伤） |
 | **四方 Hook 冲突检验脚本** | [tools/checks/check_ares_hooks.py](../../tools/checks/check_ares_hooks.py) | 自动校验 `SmartFireControl.dll` 的 `.syhks00` 与 `Ares.dll` / `Ares.dll.inj` / `cncnet5.dll` / `cncnet5mo.dll` / `gamemd.exe` 零字节重叠 |
 | **联机对称全图测试图** | [tools/maps/test2_mp.map](../../tools/maps/test2_mp.map) | 移除单机 `TAction 16`，使用 5 阵营基地车 `SpySat=yes` 实现联机双端 100% 对称开全图 |
 
 ---
 
-## 9 个已验证零冲突 Hook 总表（MO 3.3.6 / YR 1.001）
+## 10 个已验证零冲突 Hook 总表（MO 3.3.6 / YR 1.001）
 
 | Hook | 地址 | 长度 | 原版字节 | 作用 | 与 Ares / CnCNet 关系 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
@@ -35,6 +35,7 @@
 | `SFC_HookL1_Scenario_Start` | `0x00683E7F` | `0x7` | `C6 05 78 E3 A8 00 01` | 对局启动状态重置 | 零重叠 |
 | `SFC_HookL2_Scenario_ClearClasses` | `0x00685651` | `0x6` | `8B 15 30 B2 A8 00` | 清理战场对象时重置 | 位于 Ares `0x685659` 之前，零重叠 |
 | `SFC_HookL3_Scenario_Load` | `0x00689669` | `0x6` | `83 C4 08 C2 04 00` | 读档尾部状态重置 | 零重叠 |
+| `SFC_HookL4_Foot_RevertDestination` | `0x004D8F8C` | `0x6` | `8B 8E A8 05 00 00` | 退出清理时跳过恢复移动目的地 | 成功返回至 `0x004D8F9F`，零重叠 |
 | `SFC_HookC1_Techno_ClickedMission` | `0x006FFBE0` | `0x6` | `81 EC 88 00 00 00` | 捕获玩家点击攻击/移动/停火/部署 | 零重叠（联机叠加 `MaxAhead` 保护窗） |
 | `SFC_HookC2_Techno_ClickedEvent` | `0x006FFE00` | `0x6` | `83 EC 78 56 57 51` | 捕获玩家快捷键 `S`/`X`/`D` | 零重叠 |
 | **`SFC_HookE_EventClass_Execute`** | **`0x004C6CB0`** | **`0x6`** | **`81 EC 70 03 00 00`** | **联机 B3 同步包确定性执行入口（全员+OB运行）** | **位于 Ares `0x4C6CCD` 之前 29 字节，零重叠** |

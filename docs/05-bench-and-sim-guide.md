@@ -68,3 +68,27 @@ python -B tools/bench/analyze_bench_flights.py @dirs
 - 换位加 `--swap-spawns`；纯地面先用 `bench_sim.py ground-map` 生成地图并在 `score` 加 `--ground`。
 - **产物验收**：检查 `bench_out/<run-id>/` 下 `runner_result.json` 无错误字段、`bench_summary.json` 严格跑满 1500 帧（`exit_reason=frame_cap`）、`bench_trace.jsonl` 含 51 采样点（第 91 帧混编每侧 335 对象、纯地面 267 对象）及 `SmartFireControl.log` 正常改派与退出。
 - **快进确定性**：采集 DLL 在 RNG 初始化前锁种子并跳过渲染，常规与快进模式采样逐字节一致（速度提升约 7.8×）。
+
+### 3.3 S-1 退出回归
+
+使用已登记的独立副本和 3.1 的普通采集器。显式指定待发布的 Auto，避免误用沙盒构建目录的旧 DLL。以下两个截止点曾分别在写完第 301 和 375 帧后崩溃。
+
+```powershell
+$sb = $env:MO_BENCH_SANDBOX
+$tag = Get-Date -Format 'yyyyMMdd_HHmmss'
+foreach ($cap in 300, 374) {
+    $id = "s1_${tag}_$cap"
+    python -B tools/bench/run_bench_sandbox.py --sandbox $sb --run-id $id `
+        --map Maps/Custom/test_contact.map --seed 555113555 --strict-frames `
+        --max-frames $cap --sample-interval 30 --with-sfc --trace-units `
+        --sfc-dll build/release/auto/SmartFireControl.dll
+    if ($LASTEXITCODE) { throw "S-1 failed at $cap frames" }
+    $out = Join-Path $sb "bench_out/$id"
+    if ((Select-String 'C0000005' "$out/syringe.log") -or
+        !(Select-String 'Logger closed cleanly' "$out/SmartFireControl.log")) {
+        throw "S-1 abnormal shutdown at $cap frames"
+    }
+}
+```
+
+验收时核对 `runner_result.json` 中的 `sfc_sha256` 和待发布 DLL 一致，且 `validation_error` 为空。相同火控逻辑下可逐字节比较修复前后的 `bench_trace.jsonl`、`bench_units.csv` 和末帧快照。启动器的返回码单独无法证明游戏正常退出。

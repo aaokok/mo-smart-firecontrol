@@ -75,4 +75,4 @@ git clone --depth 1 https://github.com/CnCNet/yrpp-spawner.git
 
 ### D. 本项目配套技术文档（`docs/`）
 - [docs/01-architecture-and-solver.md](../01-architecture-and-solver.md)：现行总体架构、V2 四通道求解器与双轨设计基线
-- [docs/02-mo-mechanics-and-hooks.md](../02-mo-mechanics-and-hooks.md)：MO 3.3.6 隐藏机制大全、Ares 3.0 (`0x5FC37EF6`) 侵入槽偏移与 9 Hook 核验记录
+- [docs/02-mo-mechanics-and-hooks.md](../02-mo-mechanics-and-hooks.md)：MO 3.3.6 隐藏机制大全、Ares 3.0 (`0x5FC37EF6`) 侵入槽偏移与 10 Hook 核验记录

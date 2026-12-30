@@ -22,7 +22,7 @@
 | 文档 | 内容说明 |
 | :--- | :--- |
 | [01-architecture-and-solver.md](docs/01-architecture-and-solver.md) | 分层架构、V2 求解器模块与数学模型、精度边界、编译与回归基线 |
-| [02-mo-mechanics-and-hooks.md](docs/02-mo-mechanics-and-hooks.md) | MO 3.3.6 隐藏机制、Ares 3.0 零 RVA 扩展偏移、函数纯度审计与 9 Hook 总表 |
+| [02-mo-mechanics-and-hooks.md](docs/02-mo-mechanics-and-hooks.md) | MO 3.3.6 隐藏机制、Ares 3.0 零 RVA 扩展偏移、函数纯度审计与 10 Hook 总表 |
 | [03-active-backlog.md](docs/03-active-backlog.md) | 现行未闭环待办（崩溃排查、联机 B3 实测与协议加固、离线工具边界） |
 | [04-v3-tactical-micro-design.md](docs/04-v3-tactical-micro-design.md) | Step 5 局部战术微操（V3）精简设计方案（尚未实施） |
 | [05-bench-and-sim-guide.md](docs/05-bench-and-sim-guide.md) | 离线批跑、独立沙盒无头复核与产物验收手册 |
@@ -39,7 +39,7 @@ mo-smart-firecontrol/
 ├── cmake/Offline.cmake             # 离线仿真器 sfc_sim 与可选沙盒采集目标
 ├── third_party/YRpp/               # 锁定版本的 YRpp 头文件
 ├── src/
-│   ├── hooks/                      # 9 个零碰撞 Hook 与 F9 快照转储
+│   ├── hooks/                      # 10 个零碰撞 Hook 与 F9 快照转储
 │   ├── bridge/                     # Ares 3.0 只读互操作、配置/日志、规则摘要、B3 编解码/传输/HUD
 │   ├── control/                    # 模式/手动让权状态表与双轨发令漏斗
 │   ├── solver/                     # 零堆分配纯数据求解核心（与 sfc_sim 共享）

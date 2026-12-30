@@ -25,6 +25,11 @@ from typing import Iterable
 
 DEFAULT_GAME_DIR = Path(r"d:\心灵终结")
 
+# L4 skips the SetDestination block and returns via the original success epilogue.
+# Verify the entire path, including bytes beyond the six relocated by Syringe.
+REVERT_DESTINATION = 0x004D8F8C
+REVERT_PATH = bytes.fromhex("8B 8E A8 05 00 00 8B 06 6A 01 51 8B CE FF 90 80 04 00 00 B0 01 5E C3")
+
 # Pre-verified candidate hooks from docs/02-mo-mechanics-and-hooks.md
 DEFAULT_CANDIDATES: list[tuple[int, int, str]] = [
     (0x0055DE3A, 0x6, "HookA_MainLoop_PreQueueAI"),
@@ -34,6 +39,7 @@ DEFAULT_CANDIDATES: list[tuple[int, int, str]] = [
     (0x00683E7F, 0x7, "HookL1_Scenario_Start"),
     (0x00685651, 0x6, "HookL2_Scenario_ClearClasses"),
     (0x00689669, 0x6, "HookL3_Scenario_Load"),
+    (REVERT_DESTINATION, 0x6, "HookL4_Foot_RevertDestination"),
     (0x004F4583, 0x6, "HookD_GScreen_DrawText"),
     (0x004C6CB0, 0x6, "HookE_EventClass_Execute"),
 ]
@@ -288,10 +294,14 @@ def verify_candidates(
 
     for addr, size, name in cand_list:
         eff_end = addr + max(size, 5)
-        hits = [h for h in occupied if ranges_overlap(addr, eff_end, h.addr, h.end)]
         raw_bytes = gamemd.read_bytes_va(addr, size) if gamemd else None
-        hex_str = " ".join(f"{b:02X}" for b in raw_bytes) if raw_bytes else "<no gamemd>"
         branch_warns = check_relative_branch_risk(raw_bytes) if raw_bytes is not None else []
+        if addr == REVERT_DESTINATION:
+            eff_end = max(eff_end, addr + len(REVERT_PATH))
+            if not gamemd or gamemd.read_bytes_va(addr, len(REVERT_PATH)) != REVERT_PATH:
+                branch_warns.append("Cannot verify FootClass::Mission_Revert and its success epilogue")
+        hits = [h for h in occupied if ranges_overlap(addr, eff_end, h.addr, h.end)]
+        hex_str = " ".join(f"{b:02X}" for b in raw_bytes) if raw_bytes else "<no gamemd>"
 
         if hits or size < 5 or branch_warns:
             all_ok = False
