@@ -485,7 +485,7 @@ bool ScoreFriendVsEnemyInternal(
     if (!rw.Warhead) {
         return false;
     }
-    if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
+    if (!rw.CanTarget(e)) {
         return false;
     }
 

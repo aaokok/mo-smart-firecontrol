@@ -933,10 +933,22 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
         secName = sec->GetStr("secondary");
     }
 
+    const bool waterOnly = IsNavalOnly(isLandNotOk, sec->GetBool("naval", false),
+        sec->GetBool("underwater", false), static_cast<NavalTargetingType>(u.NavalTargeting));
     auto tryAddWeapon = [&](const std::string& wn) {
         if (u.WeaponCount >= 2u || wn.empty()) return;
         RealWeaponDef rw{};
         if (m_impl->ParseWeapon(wn, sec, isLandNotOk, rw)) {
+            if (waterOnly) {
+                const auto* weapon = m_impl->FindSection(wn);
+                if (!weapon || weapon->GetBool("areafire", false)) return;
+                rw.WaterOnly = !rw.CanAA;
+                const auto* wh = m_impl->FindSection(rw.WarheadName);
+                if (wh && wh->GetBool("psychedelic", false)) {
+                    rw.ControlMask = ControlBits::Chaos;
+                    rw.IsControlOnly = true;
+                }
+            }
             // Continuous 1-2f tick control beams (CRYO/COON) use a realistic 20-35f pulse interval in discrete tick sim
             if (rw.IsControlOnly && rw.ROF <= 5 && !rw.IsMindControl && !rw.IsTemporal) {
                 rw.ROF = 24;
@@ -946,7 +958,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
         }
     };
     tryAddWeapon(priName);
-    if (!secName.empty() && ToLowerStr(secName) != ToLowerStr(priName)) {
+    if (!waterOnly && !secName.empty() && ToLowerStr(secName) != ToLowerStr(priName)) {
         tryAddWeapon(secName);
     }
 
@@ -1016,7 +1028,7 @@ const RealUnitDef* RulesMoDb::ResolveUnit(const char* unitId) noexcept {
                 peakDirect = std::max(peakDirect, u.Weapons[wi].VolleyDamage);
             }
         }
-        if (anyControl && peakDirect <= 15.0) {
+        if (anyControl && (peakDirect <= kDedicatedControlMaxDmg || (waterOnly && u.Weapons[0].IsControlOnly))) {
             u.Channel = ChannelBits::Control;
         }
     }
@@ -1106,6 +1118,7 @@ ResolvedWeapon BuildResolvedWeaponFromReal(const RealWeaponDef& w, int8_t slotId
     rw.SlotIdx = slotIdx;
     rw.ControlMask = w.ControlMask;
     rw.CanAG = w.CanAG;
+    rw.WaterOnly = w.WaterOnly;
     rw.CanAA = w.CanAA;
     rw.OmniFire = w.OmniFire;
     rw.AffectsAllies = w.AffectsAllies;

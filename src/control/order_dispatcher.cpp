@@ -93,7 +93,8 @@ bool OrderDispatcher::ExecuteAssignTargetSilentDirect(
     }
 
     if (auto* pType = pUnit->GetTechnoType()) {
-        if (pType->OpenTopped && pUnit->Passengers.NumPassengers > 0) {
+        // NAUT's hidden magnetic field acts locally, independently of the hull's torpedo target.
+        if (pType->OpenTopped && !pType->Underwater && pUnit->Passengers.NumPassengers > 0) {
             for (FootClass* pPass = pUnit->Passengers.GetFirstPassenger();
                  pPass != nullptr;
                  pPass = abstract_cast<FootClass*>(pPass->NextObject)) {

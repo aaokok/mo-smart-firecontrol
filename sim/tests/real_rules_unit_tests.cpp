@@ -649,6 +649,47 @@ bool TestReal_SeitaadCbrisAndBaneNHybridRouting(RulesMoDb& db) noexcept {
     return partA && partB && partC;
 }
 
+bool TestReal_NavalPrimaries(RulesMoDb& db) noexcept {
+    ResetRealTestCtx(db);
+    if (AddRealEnemy(db, "AEGIS", 1280, 1024) < 0 || AddRealEnemy(db, "AEGIS", 1024, 1280) < 0)
+        return false;
+    RunEnemySemanticPreprocess(g_testCtx);
+    auto& e = g_testCtx.Enemies[0];
+    for (auto id : {"SUB", "SUB2", "NAUT", "SQD", "SHARK"}) {
+        const int fi = AddRealFriend(db, id, 1024, 1024);
+        if (fi < 0) return false;
+        const auto& f = g_testCtx.Friends[fi];
+        if (f.WeaponCount != 1 || !f.Weapons[0].WaterOnly) return false;
+        double score = 0, damage = 0;
+        int8_t slot = -1;
+        auto accepts = [&] {
+            return f.ActiveChannel == ChannelBits::Control
+                ? ReevaluateSpecialCandidateForWeapon(g_testCtx, f, 0, 0, score)
+                : ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, damage, slot);
+        };
+        e.IsOnWater = false; // land or bridge
+        if (accepts()) return false;
+        e.IsOnWater = true;
+        e.IsInAir = true;
+        if (accepts()) return false;
+        e.IsInAir = false;
+        if (!accepts()) return false;
+    }
+    const auto& shark = g_testCtx.Friends[4];
+    if (shark.ActiveChannel != ChannelBits::Control || shark.Weapons[0].ControlMask != ControlBits::Chaos)
+        return false;
+    g_testCtx.Enemies[1].IsOnWater = true;
+    CommitSpecialChannelTarget(g_testCtx, shark, 0);
+    auto choice = SelectBestTargetForSpecialChannel(g_testCtx, shark, false);
+    if (!choice.CandCount || choice.Cands[0].EnemyIdx != 1) return false;
+    e.PendingControlMask = ControlBits::None;
+    g_testCtx.Enemies[1].ControlStatusMask = ControlBits::Chaos;
+    choice = SelectBestTargetForSpecialChannel(g_testCtx, shark, false);
+    const auto* aa = db.ResolveUnit("AEGIS");
+    return choice.CandCount && choice.Cands[0].EnemyIdx == 0 && aa && aa->WeaponCount &&
+        aa->Weapons[0].CanAA && !aa->Weapons[0].WaterOnly;
+}
+
 bool TestReal_DamageBoundaries(RulesMoDb& db) noexcept {
     ResetRealTestCtx(db);
     const auto* e2 = db.ResolveUnit("E2");
@@ -694,7 +735,8 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T8_CoolingDeductionPreventsPingPong", TestReal_CoolingDeductionPreventsPingPong },
         { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower },
         { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting },
-        { "R_T11_DamageBoundaries", TestReal_DamageBoundaries }
+        { "R_T11_DamageBoundaries", TestReal_DamageBoundaries },
+        { "R_T12_NavalPrimaries", TestReal_NavalPrimaries }
     };
 
     UnitTestSummary sum{};

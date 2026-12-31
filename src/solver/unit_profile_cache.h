@@ -26,6 +26,7 @@ constexpr uint8_t ArmorShred    = 1u << 1;
 constexpr uint8_t FirepowerDown = 1u << 2; // Negative / heavily reduced firepower or DisableWeapons
 constexpr uint8_t SpeedDown     = 1u << 3;
 constexpr uint8_t MindControl   = 1u << 4;
+constexpr uint8_t Chaos         = 1u << 5;
 } // namespace ControlBits
 
 struct WeaponPayloadInfo {

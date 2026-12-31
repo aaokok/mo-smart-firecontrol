@@ -2,7 +2,7 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos）** 的 32 位 x86 C++20 Syringe 智能火控插件。
 
-> **[v0.6.2 下载](https://github.com/aaokok/mo-smart-firecontrol/releases/tag/v0.6.2)**　提供 Auto（纯净自动）与 Debug（带 HUD/热键/F9 快照）两版，均为 `SmartFireControl.dll`。隔离 LAN 全端（含观战端）须使用同一构建指纹版本。
+> **v0.6.3** · [下载已发布版本](https://github.com/aaokok/mo-smart-firecontrol/releases/latest)　提供 Auto（纯净自动）与 Debug（带 HUD/热键/F9 快照）两版，均为 `SmartFireControl.dll`。隔离 LAN 全端（含观战端）须使用同一构建指纹版本。
 >
 > **合规边界**：仅用于单人遭遇战、战役、离线沙盒及双方知情同意的隔离局域网实验，严禁用于 CnCNet 公开联机大厅。卸载请运行 `scripts/deploy_local_test.ps1 -Action uninstall` 或删除游戏根目录 `SmartFireControl.dll`。
 
@@ -14,6 +14,7 @@
 2. **MO 3.3.6 特殊机制感知**：铁幕/99× 冻结壳跳过、心控人质溯源、三档溢出保护、EMP/破甲/心控/时空独立通道、负火力反治疗与过载红线 1 帧停火、AOE 溅射与友军误伤惩罚。
 3. **单机与隔离 LAN 分轨**：单机静默直写靶；隔离 LAN（默认开启 `ExperimentalLAN=1`，自动/固定匹配 2–8 人）经 [Route B3 v2](docs/mp-b3-reference/01-b3-protocol-and-architecture.md) 全员确认后同步执行；Internet 与未知模式保持静默。玩家操作绝对优先。
 4. **共享离线仿真器**：生产 DLL 与独立 `sfc_sim.exe` 编译同一套 `src/solver/` 纯数据核心，支持合成/真实规则回归、F9 快照回放与波次推演。
+5. **海战选敌**支持台风双形态、鹦鹉螺、巨型乌贼和扁鲨主武器。扁鲨按迷幻控制分配目标，部署技能仍由玩家操作。固定翼飞机、航母和由子机或独立导弹攻击的载具继续使用原生选敌。
 
 ---
 

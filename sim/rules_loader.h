@@ -59,6 +59,7 @@ struct RealWeaponDef {
     double      AttachEffectRofMult = 1.0;
 
     bool        CanAG = true;
+    bool        WaterOnly = false;
     bool        PassiveGround = true;    // Scripted acquisition, separate from explicit targeting
     bool        CanAA = false;
     bool        OmniFire = false;

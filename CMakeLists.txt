@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SmartFireControl VERSION 0.6.2 LANGUAGES CXX)
+project(SmartFireControl VERSION 0.6.3 LANGUAGES CXX)
 
 if(NOT MSVC)
     message(FATAL_ERROR "SmartFireControl must be built with MSVC targeting 32-bit x86 (gamemd.exe).")

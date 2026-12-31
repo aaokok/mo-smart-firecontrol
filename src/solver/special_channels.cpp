@@ -75,7 +75,7 @@ bool ScoreMindControlForWeapon(
     if (!rw.Warhead || !rw.IsMindControl) {
         return false;
     }
-    if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
+    if (!rw.CanTarget(e)) {
         return false;
     }
     if (!IsEnemyInResolvedWeaponRange(ctx.RangeParams, f, rw, e)) {
@@ -130,7 +130,7 @@ bool ScoreControlChannelForWeapon(
     if (!rw.Warhead) {
         return false;
     }
-    if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
+    if (!rw.CanTarget(e)) {
         return false;
     }
     if (!IsEnemyInResolvedWeaponRange(ctx.RangeParams, f, rw, e)) {
@@ -169,7 +169,9 @@ bool ScoreControlChannelForWeapon(
     } else {
         // General EMP / slow control (e.g. COON/RACC Slot 0 RaccoonEMP vs enemy base defenses)
         score = e.LiveThreat * 0.85 + e.BaseCost * 0.012 + e.TargetValue * 0.6;
-        if ((effMask & ControlBits::Emp) != 0u && (existingAndPending & ControlBits::Emp) != 0u) {
+        if ((effMask & ControlBits::Chaos) != 0u && (existingAndPending & ControlBits::Chaos) != 0u) {
+            score *= 0.10;
+        } else if ((effMask & ControlBits::Emp) != 0u && (existingAndPending & ControlBits::Emp) != 0u) {
             score *= 0.15;
         } else if ((effMask & ControlBits::SpeedDown) != 0u && (existingAndPending & ControlBits::SpeedDown) != 0u) {
             score *= 0.20;
@@ -242,7 +244,7 @@ bool ScoreTemporalChannelForWeapon(
     if (!rw.Warhead || !rw.IsTemporal) {
         return false;
     }
-    if (e.IsInAir ? !rw.CanAA : !rw.CanAG) {
+    if (!rw.CanTarget(e)) {
         return false;
     }
     if (!IsEnemyInResolvedWeaponRange(ctx.RangeParams, f, rw, e)) {

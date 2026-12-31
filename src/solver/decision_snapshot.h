@@ -457,7 +457,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
                 "\"air_threshold\": %d, \"relative\": %d, \"rel_b\": %d, \"rel_a\": %d, \"rel_i\": %d, \"rel_v\": %d, \"rel_t\": %d, "
                 "\"rounds\": %d, \"source_type\": %u, \"hit_flags\": %u, \"prone\": %.17g, "
                 "\"pmax\": %.17g, \"dmg\": %.17g, \"rof\": %.17g, \"slot\": %d, \"ctrl\": %u, "
-                "\"ag\": %d, \"aa\": %d, \"omni\": %d, \"aff_a\": %d, \"hrad\": %d, \"aoe\": %d, "
+                "\"ag\": %d, \"water_only\": %d, \"aa\": %d, \"omni\": %d, \"aff_a\": %d, \"hrad\": %d, \"aoe\": %d, "
                 "\"loco\": %d, \"arc\": %d, \"inacc\": %d, \"flak\": %d, \"elev\": %d, \"obs\": %d, \"mc\": %d, \"tmp\": %d, \"conly\": %d}",
                 (wi > 0) ? ", " : "",
                 whId, w.MinRange, w.EffMaxRange, w.SplashRadiusLeptons, w.RadLevel,
@@ -468,7 +468,7 @@ inline bool WriteDecisionSnapshotJson(FILE* fp, const SolverContext& ctx, const 
                 w.Rounds, w.SourceType, static_cast<unsigned>(w.Impact.Flags), w.Impact.ProneDamage,
                 static_cast<double>(w.PercentAtMax), w.BaseVolleyDmg, w.EffROF,
                 static_cast<int>(w.SlotIdx), static_cast<unsigned int>(w.ControlMask),
-                w.CanAG ? 1 : 0, w.CanAA ? 1 : 0, w.OmniFire ? 1 : 0, w.AffectsAllies ? 1 : 0,
+                w.CanAG ? 1 : 0, int(w.WaterOnly), w.CanAA ? 1 : 0, w.OmniFire ? 1 : 0, w.AffectsAllies ? 1 : 0,
                 w.HasRadiation ? 1 : 0, w.IsAoe ? 1 : 0, w.IsLocomotor ? 1 : 0, w.IsArcing ? 1 : 0,
                 w.IsInaccurate ? 1 : 0, w.FlakScatter ? 1 : 0,
                 w.SubjectToElevation ? 1 : 0, w.SubjectToObstacles ? 1 : 0,

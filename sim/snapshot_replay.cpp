@@ -788,6 +788,7 @@ ReplaySummary ReplayDecisionSnapshot(
                     w.SlotIdx = static_cast<int8_t>(wv.GetInt("slot", 0));
                     w.ControlMask = static_cast<uint8_t>(wv.GetU32("ctrl", 0u));
                     w.CanAG = wv.GetBoolInt("ag", true);
+                    w.WaterOnly = wv.GetBoolInt("water_only", false);
                     w.CanAA = wv.GetBoolInt("aa", false);
                     w.OmniFire = wv.GetBoolInt("omni", false);
                     w.AffectsAllies = wv.GetBoolInt("aff_a", false);

@@ -260,6 +260,12 @@ struct SplitPattern {
     bool RetargetSelf = true;
 };
 
+// MO naval primaries with LandTargeting=1. Keep pure AA and spawners on their existing paths.
+inline bool IsNavalOnly(bool landBlocked, bool naval, bool underwater, NavalTargetingType mode) noexcept {
+    return landBlocked && naval && underwater &&
+        (mode == NavalTargetingType::Naval_All || mode == NavalTargetingType::Organic_Secondary);
+}
+
 struct ResolvedWeapon {
     SplitPattern Split{};
     const TechnoClass* Source = nullptr; // identity only, never dereferenced during scoring
@@ -283,6 +289,7 @@ struct ResolvedWeapon {
     int8_t SlotIdx = 0;
     uint8_t ControlMask = 0;         // Per-slot ControlBits (e.g. COON slot 0 Emp vs slot 1 FirepowerDown)
     bool CanAG = true;
+    bool WaterOnly = false;
     bool CanAA = false;
     bool OmniFire = false;
     bool AffectsAllies = false;
@@ -297,6 +304,10 @@ struct ResolvedWeapon {
     bool IsMindControl = false;
     bool IsTemporal = false;
     bool IsControlOnly = false;      // 0-dmg or dedicated Channel C weapon
+
+    bool CanTarget(const EnemySnap& e) const noexcept {
+        return e.IsInAir ? CanAA : (WaterOnly ? e.IsOnWater : CanAG);
+    }
 };
 
 inline double VolleyRawDamage(const ResolvedWeapon& w, const hit::Target& t,

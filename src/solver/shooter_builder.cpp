@@ -255,6 +255,8 @@ void FillResolvedSpecialWeapon(
             ctrlMask = UnitProfileCache::ComputeWeaponControlMask(pEvalWpn);
         }
 
+        if (pWH->Psychedelic && IsNavalOnly(pType)) ctrlMask = ControlBits::Chaos;
+
         // Reject dummy fake primaries (e.g. COYO OxidizerFake -> DummyWH) and self-only warheads
         // when scanning dual weapon slots on Channel C units.
         if (ctrlMask == ControlBits::None) {
@@ -396,9 +398,9 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             return;
         }
 
-        // Fast AA-only pruning: LandTargeting == Land_Not_OK (e.g., AERO2) cannot engage ground targets at all.
         const bool isLandNotOk = (pType->LandTargeting == LandTargetingType::Land_Not_OK);
-        if (isLandNotOk && ctx.SampleAirEnemy == nullptr) {
+        const bool waterOnly = IsNavalOnly(pType);
+        if (isLandNotOk && !waterOnly && ctx.SampleAirEnemy == nullptr) {
             return;
         }
 
@@ -596,15 +598,16 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         double minEffRof = 9999.0;
         const bool hasAnyAirEnemy = (ctx.SampleAirEnemy != nullptr);
 
-        auto registerWeapon = [&](const ResolvedWeapon& rw) {
-            if (rw.EvalWeapon == nullptr || !(rw.CanAG || (rw.CanAA && hasAnyAirEnemy))) {
+        auto registerWeapon = [&](ResolvedWeapon& rw) {
+            rw.WaterOnly = waterOnly && !rw.CanAA;
+            if (rw.EvalWeapon == nullptr || !(rw.CanAG || rw.WaterOnly || (rw.CanAA && hasAnyAirEnemy))) {
                 return;
             }
             const bool isPrimarySlot = (f.WeaponCount == 0);
             f.Weapons[f.WeaponCount++] = rw;
 
             int32_t queryRadius = rw.EffMaxRange + f.ExtraRangeBonusLeptons;
-            if (rw.CanAG && !rw.IsArcing && ctx.MaxBuildingRangeBonus > 0) {
+            if ((rw.CanAG || rw.WaterOnly) && !rw.IsArcing && ctx.MaxBuildingRangeBonus > 0) {
                 queryRadius += ctx.MaxBuildingRangeBonus;
             }
             if (rw.CanAA && hasAnyAirEnemy && f.AirRangeBonus > 0) {
@@ -662,7 +665,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             registerWeapon(rw);
         };
 
-        // Unified Ammo == 0 / NoAmmoWeapon gate across ALL non-MindControl channels (Direct, Control, Temporal, Hybrid):
+        // Ammo == 0 / NoAmmoWeapon fallback for conventional weapons:
         // Mirrors Ares 3.0 TechnoClass_SelectWeapon_NoAmmoWeapon (Hooks.Ammo.cpp:119) so empty-ammo units either:
         //  1) cleanly skip if genuinely ammo-blocked (e.g. CHRTNK InitialAmmo=0 -> ILLEGAL/AMMO), OR
         //  2) dynamically route to the live fallback slot & channel (e.g. SEITAAD/CBRIS Control->Direct, COMA/ABRM/HTNK/COND/HCAN slot 1).
@@ -672,7 +675,21 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             prof.SlotChannel[0] == ChannelBits::Control &&
             prof.SlotChannel[1] == ChannelBits::Direct;
 
-        if (!prof.HasMindControl && pType->Ammo > 0 && pUnit->Ammo == 0) {
+        if (waterOnly) {
+            // Only the hull primary. SHARK's ammo belongs to its manual deploy weapon.
+            if (auto* unit = abstract_cast<UnitClass*>(pUnit)) {
+                if (unit->Deploying || unit->Undeploying || unit->Deployed) return;
+            }
+            auto* slot = pUnit->GetWeapon(0);
+            auto* primary = slot ? slot->WeaponType : nullptr;
+            if (!primary || !primary->Warhead || primary->AreaFire || primary->NeverUse) return;
+            if (primary->Warhead->Psychedelic) {
+                f.ActiveChannel = activeChannel = ChannelBits::Control;
+                addSpecialWeapon(primary, primary, 0);
+            } else {
+                addDirectWeapon(primary, primary, 0);
+            }
+        } else if (!prof.HasMindControl && pType->Ammo > 0 && pUnit->Ammo == 0) {
             auto tryProbeEmptyAmmo = [&](TechnoClass* pProbe) -> int {
                 if (!pProbe) {
                     return -1;
@@ -840,7 +857,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
         }
 
         // OpenTopped passenger fallback for Direct vehicles whose hull weapon is dummy/unarmed (SUNB/MAGNET/BTR)
-        if (activeChannel == ChannelBits::Direct && f.WeaponCount == 0 && prof.IsOpenTopped && pUnit->Passengers.NumPassengers > 0) {
+        if (!waterOnly && activeChannel == ChannelBits::Direct && f.WeaponCount == 0 && prof.IsOpenTopped && pUnit->Passengers.NumPassengers > 0) {
             f.ExtraRangeBonusLeptons += ctx.RangeParams.OpenToppedRangeBonusLeptons;
             FootClass* pBestPass = nullptr;
             TechnoTypeClass* pBestPassType = nullptr;
@@ -904,7 +921,7 @@ ShooterBuildSummary BuildFriendShootersAndSort(
             if (activeChannel == ChannelBits::Control) {
                 const EnemySnap& curE = ctx.Enemies[curEnemyIdx];
                 for (uint8_t wi = 0; wi < f.WeaponCount; ++wi) {
-                    if ((curE.IsInAir ? f.Weapons[wi].CanAA : f.Weapons[wi].CanAG) &&
+                    if (f.Weapons[wi].CanTarget(curE) &&
                         IsEnemyInResolvedWeaponRange(ctx.RangeParams, f, f.Weapons[wi], curE)) {
                         f.HardLocked = true;
                         break;

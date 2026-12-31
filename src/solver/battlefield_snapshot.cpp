@@ -251,7 +251,7 @@ void BuildBattlefieldSnapshot(
 
         // Live threat & existing control debuff status (zero engine calls in Step 3!)
         const auto aresExt = AresInterop::ReadTechnoExt(pT);
-        uint8_t ctrlStatus = ControlBits::None;
+        uint8_t ctrlStatus = pT->Berzerk ? ControlBits::Chaos : ControlBits::None;
         if (pT->EMPLockRemaining > 0) {
             ctrlStatus |= ControlBits::Emp;
         }
@@ -356,6 +356,11 @@ void BuildBattlefieldSnapshot(
                 continue;
             }
             const auto& target = ctx.Enemies[eIdx];
+            // Reserve SHARK's in-flight control effect without deducting nominal damage from HP.
+            if (pB->WH->Psychedelic && pB->Owner && IsNavalOnly(pB->Owner->GetTechnoType())) {
+                ctx.Enemies[eIdx].ControlStatusMask |= ControlBits::Chaos;
+                continue;
+            }
             ResolvedWeapon shot{};
             auto* wh = pB->WH;
             shot.Rounds = 1;

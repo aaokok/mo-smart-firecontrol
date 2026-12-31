@@ -3,11 +3,17 @@
 #include "solver/solver_context.h"
 #include "bridge/ares_interop.h"
 #include <BulletTypeClass.h>
+#include <TechnoTypeClass.h>
 #include <WeaponTypeClass.h>
 #include <CCINIClass.h>
 #include <WarheadTypeClass.h>
 
 namespace sfc {
+
+inline bool IsNavalOnly(const TechnoTypeClass* type) noexcept {
+    return type && IsNavalOnly(type->LandTargeting == LandTargetingType::Land_Not_OK,
+                               type->Naval, type->Underwater, type->NavalTargeting);
+}
 
 inline double ReadTemporalHealthFactor(const WarheadTypeClass* wh) noexcept {
     const auto ext = AresInterop::ReadWarheadExt(wh);
