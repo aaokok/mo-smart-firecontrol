@@ -2,7 +2,7 @@
 
 面向 **心灵终结 3.3.6（Mental Omega 3.3.6 / Yuri's Revenge 1.001 + Ares 3.0，不含 Phobos）** 的 32 位 x86 C++20 Syringe 智能火控插件。
 
-> **v0.6.3** · [下载已发布版本](https://github.com/aaokok/mo-smart-firecontrol/releases/latest)　提供 Auto（纯净自动）与 Debug（带 HUD/热键/F9 快照）两版，均为 `SmartFireControl.dll`。隔离 LAN 全端（含观战端）须使用同一构建指纹版本。
+> **v0.6.4** · [下载已发布版本](https://github.com/aaokok/mo-smart-firecontrol/releases/latest)　提供 Auto（纯净自动）与 Debug（带 HUD/热键/F9 快照）两版，均为 `SmartFireControl.dll`。隔离 LAN 全端（含观战端）须使用同一构建指纹版本。
 >
 > **合规边界**：仅用于单人遭遇战、战役、离线沙盒及双方知情同意的隔离局域网实验，严禁用于 CnCNet 公开联机大厅。卸载请运行 `scripts/deploy_local_test.ps1 -Action uninstall` 或删除游戏根目录 `SmartFireControl.dll`。
 
