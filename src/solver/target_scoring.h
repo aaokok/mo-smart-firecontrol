@@ -60,25 +60,6 @@ void DeductAoeSplashAllocHp(
     const ResolvedWeapon& rw,
     int centerIdx) noexcept;
 
-struct TargetCand {
-    int16_t EnemyIdx = -1;
-    int8_t  WeaponIdx = 0;
-    double  Score = -1.0;
-    double  ShotDmg = 0.0;
-};
-
-struct TargetChoiceResult {
-    TargetCand Cands[solver_cfg::kFallbackTopK]{};
-    int CandCount = 0;
-
-    double CurScore = -1.0;
-    double CurShotDmg = 0.0;
-    int8_t CurWpnIdx = 0;
-    uint16_t LosMemoSkips = 0;
-    bool CurTargetInvalid = true;
-    bool MustClearCurrent = false; // Unified safety veto (severe AOE FF / MIND overload) decoupled from CandCount & budget
-};
-
 // Shared pure-data 3D/elevation/building/air range check (zero engine calls, mirrors techno.cpp:1488-1602).
 bool IsEnemyInResolvedWeaponRange(
     const RulesRangeParams& rp,

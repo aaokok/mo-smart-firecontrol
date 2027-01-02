@@ -6,7 +6,7 @@
 
 ## 一、二进制基线与原则
 
-- **目标版本**：`gamemd.exe`（YR 1.001，PE `0x3BDF544E`）+ 闭源 `Ares.dll`（Ares 3.0 `20.333.289`，PE **`0x5FC37EF6`**，`.syhks00` 有效 Hook `1,448` 条）+ `cncnet5.dll`（60 补丁）+ `cncnet5mo.dll`（29 补丁）+ `Syringe 0.7.3.0 mo`。
+- **目标版本**：`gamemd.exe`（YR 1.001，PE `0x3BDF544E`）+ 闭源 `Ares.dll`（Ares 3.0 `20.333.289`，PE **`0x5FC37EF6`**，`.syhks00` 有效 Hook `1,448` 条）+ `cncnet5.dll`（67 补丁）+ `cncnet5mo.dll`（29 补丁）+ `Syringe 0.7.3.0 mo`。
 - **规则读取原则**：所有护甲 `Verses` 与 `PassiveAcquire` 在运行时直读内存或离线解析 `rulesmo.ini`，不硬编码常规兵种数值；坚持**零模块 RVA**（只读对象侵入扩展槽）。
 
 ---

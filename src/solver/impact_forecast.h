@@ -60,14 +60,48 @@ struct ImpactForecast {
         : Weapon(w), Center(center), Radius(w.SplashRadiusLeptons), Legacy(ctx.RangeParams.LegacyForecast) {
         if (w.Split.Count <= 0) return;
         Radius = std::max(Radius, SplitRadius);
-        int candidates = 0;
-        VisitNearby(ctx.EnemyGrid, center.Coord, SplitRadius, [&](int j) {
-            if (Eligible(ctx.Enemies[j])) ++candidates;
-        });
-        if (w.AffectsAllies || w.Impact.Ext.Owner == 1 || w.Impact.SourceHouse >= 0) {
-            VisitNearby(ctx.AllyGrid, center.Coord, SplitRadius, [&](int j) {
-                if (Eligible(ctx.Allies[j])) ++candidates;
+        int candidates = -1;
+        int cacheIdx = -1;
+        uint64_t cacheKey = 0;
+        const bool canCache = (w.Split.RetargetSelf || !w.Source) &&
+            (&center >= ctx.Enemies && &center < ctx.Enemies + ctx.EnemyCount);
+        if (canCache) {
+            if (ctx.SplitCacheEnemyCount != ctx.EnemyCount || ctx.SplitCacheAllyCount != ctx.AllyCount) {
+                ctx.ClearSplitCache();
+            }
+            cacheIdx = static_cast<int>(&center - ctx.Enemies);
+            cacheKey =
+                (static_cast<uint64_t>(w.Impact.Allies) << 32) |
+                (static_cast<uint64_t>(static_cast<uint32_t>(w.Impact.SourceHouse + 2) & 0x3Fu) << 8) |
+                (static_cast<uint64_t>(static_cast<uint32_t>(w.Impact.Ext.Owner + 1) & 0x3u) << 4) |
+                (w.Impact.Ext.Enemies ? 1u : 0u) |
+                (w.AffectsAllies ? 2u : 0u) |
+                (w.Split.CanAA ? 4u : 0u) |
+                8u;
+            for (int s = 0; s < 2; ++s) {
+                if (ctx.SplitCache[cacheIdx][s].Gen == ctx.SplitCacheGen &&
+                    ctx.SplitCache[cacheIdx][s].Key == cacheKey) {
+                    candidates = ctx.SplitCache[cacheIdx][s].Count;
+                    break;
+                }
+            }
+        }
+        if (candidates < 0) {
+            candidates = 0;
+            VisitNearby(ctx.EnemyGrid, center.Coord, SplitRadius, [&](int j) {
+                if (Eligible(ctx.Enemies[j])) ++candidates;
             });
+            if (w.AffectsAllies || w.Impact.Ext.Owner == 1 || w.Impact.SourceHouse >= 0) {
+                VisitNearby(ctx.AllyGrid, center.Coord, SplitRadius, [&](int j) {
+                    if (Eligible(ctx.Allies[j])) ++candidates;
+                });
+            }
+            if (canCache) {
+                const int dst = (ctx.SplitCache[cacheIdx][0].Gen != ctx.SplitCacheGen) ? 0 : 1;
+                ctx.SplitCache[cacheIdx][dst].Key = cacheKey;
+                ctx.SplitCache[cacheIdx][dst].Gen = ctx.SplitCacheGen;
+                ctx.SplitCache[cacheIdx][dst].Count = static_cast<int16_t>(candidates);
+            }
         }
         Locked = w.Split.Keep * w.Split.Count;
         const int slots = std::max(w.Split.Count, candidates);

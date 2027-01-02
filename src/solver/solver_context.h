@@ -35,7 +35,7 @@ constexpr int kLosMemoTableSize       = 512;
 constexpr int kLosMemoTableMask       = kLosMemoTableSize - 1;
 constexpr int kElevLutSize            = 32;
 
-// Hyperparameters (aligned with docs/03-algorithm-design.md §5.3 + Step 4A/4B/4C findings)
+// Hyperparameters (aligned with docs/01-architecture-and-solver.md §三)
 constexpr int     kDefaultRangeMarginLeptons   = 80;
 constexpr int     kBuildingQueryPadLeptons     = 640;  // Default 2.5 cells pad (dynamically expanded by ctx.MaxBuildingRangeBonus)
 constexpr int     kThreatAoeRadiusLeptons      = 128;  // static threat weighting only
@@ -175,6 +175,37 @@ struct LosMemoEntry {
 struct PtrMapEntry {
     const TechnoClass* Ptr;
     int16_t Index;
+};
+
+struct UidMapEntry {
+    uint32_t Uid;
+    uint32_t Gen;
+    int16_t  Index;
+};
+
+struct SplitCountCacheEntry {
+    uint64_t Key = 0;
+    uint32_t Gen = 0;
+    int16_t  Count = -1;
+};
+
+struct TargetCand {
+    int16_t EnemyIdx = -1;
+    int8_t  WeaponIdx = 0;
+    double  Score = -1.0;
+    double  ShotDmg = 0.0;
+};
+
+struct TargetChoiceResult {
+    TargetCand Cands[solver_cfg::kFallbackTopK]{};
+    int CandCount = 0;
+
+    double CurScore = -1.0;
+    double CurShotDmg = 0.0;
+    int8_t CurWpnIdx = 0;
+    uint16_t LosMemoSkips = 0;
+    bool CurTargetInvalid = true;
+    bool MustClearCurrent = false; // Unified safety veto (severe AOE FF / MIND overload) decoupled from CandCount & budget
 };
 
 struct EnemySnap {
@@ -405,6 +436,14 @@ struct SolverContext {
     EnemySnap   Enemies[solver_cfg::kMaxEnemies]{};
     int         EnemyCount = 0;
     PtrMapEntry EnemyPtrMap[solver_cfg::kPtrMapSize]{};
+    UidMapEntry EnemyUidMap[solver_cfg::kPtrMapSize]{};
+    uint32_t    EnemyUidMapGen = 0;
+    bool        EnemyUidMapBuilt = false;
+    bool        HasTier0Enemy = false;
+    mutable SplitCountCacheEntry SplitCache[solver_cfg::kMaxEnemies][2]{};
+    mutable uint32_t SplitCacheGen = 0;
+    mutable int SplitCacheEnemyCount = -1;
+    mutable int SplitCacheAllyCount = -1;
     SpatialGrid EnemyGrid{};
 
     AllySnap    Allies[solver_cfg::kMaxAllies]{};
@@ -567,11 +606,13 @@ struct SolverContext {
                 slot.TargetUid = 0;
                 continue;
             }
-            int foundIdx = -1;
-            for (int ei = 0; ei < EnemyCount; ++ei) {
-                if (Enemies[ei].UniqueId == slot.TargetUid) {
-                    foundIdx = ei;
-                    break;
+            int foundIdx = EnemyUidMapBuilt ? FindEnemyIndexByUidFast(slot.TargetUid) : -1;
+            if (!EnemyUidMapBuilt) {
+                for (int ei = 0; ei < EnemyCount; ++ei) {
+                    if (Enemies[ei].UniqueId == slot.TargetUid) {
+                        foundIdx = ei;
+                        break;
+                    }
                 }
             }
             if (foundIdx < 0) {
@@ -589,6 +630,59 @@ struct SolverContext {
 
     inline void ClearEnemyPtrMap() noexcept {
         std::memset(EnemyPtrMap, 0, sizeof(EnemyPtrMap));
+        EnemyUidMapBuilt = false;
+        ClearSplitCache();
+    }
+
+    inline void ClearSplitCache() const noexcept {
+        ++SplitCacheGen;
+        if (SplitCacheGen == 0u) {
+            std::memset(SplitCache, 0, sizeof(SplitCache));
+            SplitCacheGen = 1u;
+        }
+        SplitCacheEnemyCount = EnemyCount;
+        SplitCacheAllyCount = AllyCount;
+    }
+
+    inline void BuildEnemyUidMap() noexcept {
+        ++EnemyUidMapGen;
+        if (EnemyUidMapGen == 0u) {
+            std::memset(EnemyUidMap, 0, sizeof(EnemyUidMap));
+            EnemyUidMapGen = 1u;
+        }
+        for (int i = 0; i < EnemyCount; ++i) {
+            const uint32_t uid = Enemies[i].UniqueId;
+            if (uid == 0u) continue;
+            const uint32_t slot = HashUid(uid) & solver_cfg::kPtrMapMask;
+            for (int probe = 0; probe < 32; ++probe) {
+                const uint32_t idx = (slot + static_cast<uint32_t>(probe)) & solver_cfg::kPtrMapMask;
+                if (EnemyUidMap[idx].Gen != EnemyUidMapGen) {
+                    EnemyUidMap[idx].Uid = uid;
+                    EnemyUidMap[idx].Gen = EnemyUidMapGen;
+                    EnemyUidMap[idx].Index = static_cast<int16_t>(i);
+                    break;
+                }
+            }
+        }
+        EnemyUidMapBuilt = true;
+    }
+
+    inline int FindEnemyIndexByUidFast(uint32_t uid) const noexcept {
+        if (uid == 0u) return -1;
+        const uint32_t slot = HashUid(uid) & solver_cfg::kPtrMapMask;
+        for (int probe = 0; probe < 32; ++probe) {
+            const uint32_t idx = (slot + static_cast<uint32_t>(probe)) & solver_cfg::kPtrMapMask;
+            if (EnemyUidMap[idx].Gen != EnemyUidMapGen) {
+                return -1;
+            }
+            if (EnemyUidMap[idx].Uid == uid) {
+                return EnemyUidMap[idx].Index;
+            }
+        }
+        for (int i = 0; i < EnemyCount; ++i) {
+            if (Enemies[i].UniqueId == uid) return i;
+        }
+        return -1;
     }
 
     inline void InsertEnemyPtr(const TechnoClass* p, int16_t idx) noexcept {
@@ -636,6 +730,8 @@ struct SolverContext {
         EnemyGrid.Clear();
         AllyGrid.Clear();
         ClearEnemyPtrMap();
+        ClearSplitCache();
+        HasTier0Enemy = false;
         std::memset(LosMemo, 0, sizeof(LosMemo));
     }
 };

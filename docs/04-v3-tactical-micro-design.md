@@ -19,7 +19,7 @@ V1/V2 仅写炮塔目标（`TarCom`）；**V3** 首次引入“短缰绳局部�
 
 编码前须先闭环 [03-active-backlog.md](03-active-backlog.md) 的三项地基：
 - **`H-1` 同步人工指令代次**：防止联机 `MaxAhead` 期间旧位移包覆盖玩家新走位。
-- **`H-3` 分离在途表**：避免切靶（`F2`）、停火（`F3`）与微操位移（预留 `F5`）共槽覆写。
+- **`H-3` 分离在途表**：避免切靶（`F2`）、停火（`F3`）与微操位移（预留 `F6`，`0xF5` 已被 B3 v2 `Capability` 占用）共槽覆写。
 - **`Hook C1` 移动让权记录**：补录 `RecordHumanMove()` 写入 `ManualMoveUntilFrame`。
 
 ---
@@ -55,8 +55,8 @@ V1/V2 仅写炮塔目标（`TarCom`）；**V3** 首次引入“短缰绳局部�
    - **5A `MicroDodge`**：落入 `HazardZone` 时向低威胁方向移 1–3 格脱圈（冷却 14 帧）。
    - **5B `MicroRetreat`**：高价值/晋升单位 `HP < 35%`（退出 `> 55%`）且邻格威胁明显下降时短距后撤（锚点 ≤ 5 格，被包围则原地拼命，冷却 24 帧）。
    - **5C `MicroKite`**：仅限非自定身/有炮塔/非部署且射程领先 ≥ 1.5 格的高速单位；`OpportunityFire` 保持 `[0.82, 0.94]×MaxRange` 滑步，非移动开火单位仅在 `Rearm >= 25` 滑步、`<= 9` 前停稳（冷却 22 帧）。
-3. **联机 B3 协议预留（`0xF5 SilentMicroMove`）**：
-   - 复用 10 字节 `Archive (0x1E)`：`Whom1=(0xF5, unitUid)`，`Whom2.m_ID=(humanGen12 << 20) | (cellX10 << 10) | cellY10`（覆盖 512×512 地图并携带 12-bit 人工代次），`Whom2.m_RTTI` 存原因码与 `keepTar`；每发送帧限 4 包且要求 `OutList.Count < 88`。
+3. **联机 B3 协议预留（`0xF6 SilentMicroMove`，`0xF5` 已由 B3 v2 `Capability` 占用）**：
+   - 复用 10 字节 `Archive (0x1E)`：`Whom1=(0xF6, unitUid)`，`Whom2.m_ID=(humanGen12 << 20) | (cellX10 << 10) | cellY10`（覆盖 512×512 地图并携带 12-bit 人工代次），`Whom2.m_RTTI` 存原因码与 `keepTar`；每发送帧限 4 包且要求 `OutList.Count < 88`。
 
 ---
 
@@ -64,4 +64,4 @@ V1/V2 仅写炮塔目标（`TarCom`）；**V3** 首次引入“短缰绳局部�
 
 1. **5.0 地基**：闭环 `H-1` / `H-3` / `Hook C1` 走位记录，补验 `BulletClass::AI` 与 `Mission_Move`。
 2. **5.1 影子模式**：落地 `MicroCapBits`、混合场与 `ShadowOnly=1`，验证增量耗时 < 50 μs、特殊单位零误触、全帧 p99 无退化。
-3. **5.2 → 5.4 灰度上线**：按 `5A 慢弹规避` → `5B 残血后撤` → `5C 长手风筝` 逐项在真实 MO 3.3.6 验收，再评估接入联机 `0xF5`。
+3. **5.2 → 5.4 灰度上线**：按 `5A 慢弹规避` → `5B 残血后撤` → `5C 长手风筝` 逐项在真实 MO 3.3.6 验收，再评估接入联机 `0xF6`。

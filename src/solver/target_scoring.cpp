@@ -739,6 +739,20 @@ TargetChoiceResult SelectBestTargetForFriend(
         res.CurTargetInvalid = true;
     }
 
+    // O(1) exact fast-path for shooters in auto-retarget cooldown when no urgent switch is possible.
+    if (inAutoCooldown && !res.CurTargetInvalid && curIdx >= 0) {
+        const EnemySnap& curE = ctx.Enemies[curIdx];
+        const bool urgentPossible =
+            (ctx.HasTier0Enemy && curE.Tier > 0) ||
+            (curE.IsHostage && curE.Tier >= 2) ||
+            (f.HasAoeWeapon && res.CurScore <= 0.0);
+        if (!urgentPossible) {
+            res.Cands[0] = TargetCand{ static_cast<int16_t>(curIdx), res.CurWpnIdx, res.CurScore, res.CurShotDmg };
+            res.CandCount = 1;
+            return res;
+        }
+    }
+
     int bx0 = 0, bx1 = 0, by0 = 0, by1 = 0;
     ctx.EnemyGrid.ComputeQueryRange(f.Coord.X, f.Coord.Y, f.MaxQueryRadius, bx0, bx1, by0, by1);
 

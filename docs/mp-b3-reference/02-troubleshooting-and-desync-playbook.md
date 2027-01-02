@@ -5,7 +5,7 @@
 当联机测试弹出 `Yuri's Revenge has detected a desynchronization!` 时，请**双方都点“是”生成快照**，然后按以下顺序检查三份日志：
 
 ### 第一步：核对原版规则校验和（排除 INI / MOD 残留）
-打开 `d:\心灵终结\debug\snapshot-<时间戳>\SYNC0.TXT`（主机为 `SYNC0.TXT`，客机为 `SYNC1.TXT`），检查第 265~272 行的规则校验和：
+打开 `<MO目录>\debug\snapshot-<时间戳>\SYNC0.TXT`（主机为 `SYNC0.TXT`，客机为 `SYNC1.TXT`），检查第 265~272 行的规则校验和：
 
 **MO 3.3.6 原版纯净基准校验和（已实测确认）：**
 ```text
@@ -29,7 +29,7 @@ AI=4D34BF39
    - 若某单位的 `Target` 先分歧 -> 检查游戏目录下的 `SmartFireControl.log` 确认双方是否都加载了**同一版本** `SmartFireControl.dll`（核对 `[DLL]` / `[HANDSHAKE]` 与 `Shift+F12` 回包）。
 
 ### 第三步：核对 `SmartFireControl.log` 联机遥测
-打开双方的 `d:\心灵终结\SmartFireControl.log`，重点看 `[MP-B3][NET]` 行：
+打开双方的 `<MO目录>\SmartFireControl.log`，重点看 `[MP-B3][NET]` 行：
 ```text
 [MP-B3][NET] F=1500 Mode=3(LAN) MaxAhead=21 SendRate=7 OutList=0(Peak=13) DoList=3(Peak=19) | TX(R=88 C=7 Dedup=19 Cap=0) RX(R=86 C=7 St=1 Drop=2 Bad=0)
 ```

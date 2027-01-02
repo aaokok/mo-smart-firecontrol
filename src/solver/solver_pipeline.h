@@ -96,6 +96,9 @@ inline bool IsMasterReachableForRescue(const SolverContext& ctx, int masterIdx) 
 inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
     using namespace solver_cfg;
 
+    ctx.BuildEnemyUidMap();
+    ctx.HasTier0Enemy = false;
+
     for (int i = 0; i < ctx.EnemyCount; ++i) {
         EnemySnap& e = ctx.Enemies[i];
         e.EstRawHp = e.RealRawHp - e.IncomingRawDmg;
@@ -160,6 +163,7 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
     for (int i = 0; i < ctx.EnemyCount; ++i) {
         EnemySnap& e = ctx.Enemies[i];
         if (e.Tier == 0) {
+            ctx.HasTier0Enemy = true;
             if (e.IsSuicide) {
                 // Keep conservative 0.85 real-HP floor & 1.60x saturation margin for suicide threats (e.g. DTRUCK).
                 const double floorHp = e.RealRawHp * kTier0MinRealHpRatio;
@@ -188,7 +192,7 @@ inline void RunEnemySemanticPreprocess(SolverContext& ctx) noexcept {
     }
 }
 
-// Step 2 priority sort (aligned with docs/03-algorithm-design.md §3):
+// Step 2 priority sort (aligned with docs/01-architecture-and-solver.md §二–三):
 //   1. HardLocked first (reserve active Gattling / Temporal targets)
 //   2. Special Utility Channels (MindControl > Control > Temporal) BEFORE Direct
 //   3. Exact ascending RearmLeft (strictly time-translation invariant across ready & cooling ticks)
@@ -265,44 +269,16 @@ inline void RunSolveAndDispatch(
         ? (staggerSeed % 3u)
         : (static_cast<uint32_t>(currentFrame >> 2) % 3u);
 
-    for (int oi = 0; oi < ctx.FriendCount; ++oi) {
-        FriendSnap& f = ctx.Friends[ctx.FriendOrder[oi]];
-        const int curIdx = f.CurEnemyIdx;
-        const bool isDirect = (f.ActiveChannel == ChannelBits::Direct);
-
-        // Hard-locked units keep their target and reserve their volley / control slot
-        // (except severe friendly fire against low-value fodder on an AOE charge weapon).
-        if (f.HardLocked) {
-            if (curIdx >= 0) {
-                if (isDirect) {
-                    double s = 0.0, dmg = 0.0;
-                    int8_t wi = 0;
-                    if (ScoreFriendVsEnemyBase(ctx, f, ctx.Enemies[curIdx], false, s, dmg, wi)) {
-                        if (IsSevereAoeFriendlyFire(ctx, f, curIdx, wi, s)) {
-                            ops.CeaseFire(f);
-                            ++outTel.CeaseFires;
-                        } else {
-                            DeductEnemyAllocHp(ctx.Enemies[curIdx], dmg);
-                            if (f.Weapons[wi].IsAoe) {
-                                DeductAoeSplashAllocHp(ctx, f.Weapons[wi], curIdx);
-                            }
-                        }
-                    }
-                } else {
-                    CachedVerses tmpCv{};
-                    bool tmpHaveCv = false;
-                    const int8_t lockWi = (f.ActiveChannel == ChannelBits::Control)
-                        ? PredictDualWeaponIndex(f, ctx.Enemies[curIdx], tmpCv, tmpHaveCv)
-                        : 0;
-                    CommitSpecialChannelTarget(ctx, f, curIdx, (lockWi >= 0) ? lockWi : 0);
-                }
-            }
-            continue;
+    auto commitDirect = [&](const FriendSnap& f, int enemyIdx, int8_t wpnIdx, double dmg) noexcept {
+        if (enemyIdx < 0 || enemyIdx >= ctx.EnemyCount || dmg <= 0.0) return;
+        DeductEnemyAllocHp(ctx.Enemies[enemyIdx], dmg);
+        if (wpnIdx >= 0 && wpnIdx < static_cast<int8_t>(f.WeaponCount) && f.Weapons[wpnIdx].IsAoe) {
+            DeductAoeSplashAllocHp(ctx, f.Weapons[wpnIdx], enemyIdx);
         }
+    };
 
-        // Staggered lazy LOS probe on current target to break cliff/wall firing deadlocks.
-        // Only probe when the predicted active weapon against curIdx is actually obstacle-sensitive
-        // (avoids wasting LOS probes when e.g. COMA uses non-obstacle laser or MAMM shoots air with AA missiles).
+    auto tryLazyLosProbe = [&](FriendSnap& f) noexcept {
+        const int curIdx = f.CurEnemyIdx;
         if (curIdx >= 0 && f.NeedsObstacleFallback && f.RearmLeft == 0 && !f.IsMoving && !f.CurTargetLosBlocked &&
             lazyLosChecksThisCycle < solver_cfg::kMaxLazyLosChecksPerCycle &&
             losChecksThisCycle < solver_cfg::kMaxLosChecksPerCycle &&
@@ -334,15 +310,11 @@ inline void RunSolveAndDispatch(
                 }
             }
         }
+    };
 
-        const bool inAutoCooldown = FireControlState::IsInAutoRetargetCooldown(f.UniqueId, currentFrame);
-        const TargetChoiceResult choice = isDirect
-            ? SelectBestTargetForFriend(ctx, f, inAutoCooldown)
-            : SelectBestTargetForSpecialChannel(ctx, f, inAutoCooldown);
-        outTel.LosMemoSkips += choice.LosMemoSkips;
-        if constexpr (requires { ops.RecordChoice(ctx.FriendOrder[oi], choice); }) {
-            ops.RecordChoice(ctx.FriendOrder[oi], choice);
-        }
+    auto dispatchCandidates = [&](FriendSnap& f, const TargetChoiceResult& choice) noexcept {
+        const int curIdx = f.CurEnemyIdx;
+        const bool isDirect = (f.ActiveChannel == ChannelBits::Direct);
 
         if (choice.CandCount == 0) {
             if (f.CurTargetInvuln || choice.MustClearCurrent || f.CurTargetLosBlocked) {
@@ -350,18 +322,14 @@ inline void RunSolveAndDispatch(
                 ++outTel.CeaseFires;
             } else if (!choice.CurTargetInvalid && curIdx >= 0) {
                 if (isDirect && choice.CurShotDmg > 0.0) {
-                    DeductEnemyAllocHp(ctx.Enemies[curIdx], choice.CurShotDmg);
-                    if (f.Weapons[choice.CurWpnIdx].IsAoe) {
-                        DeductAoeSplashAllocHp(ctx, f.Weapons[choice.CurWpnIdx], curIdx);
-                    }
+                    commitDirect(f, curIdx, choice.CurWpnIdx, choice.CurShotDmg);
                 } else if (!isDirect) {
                     CommitSpecialChannelTarget(ctx, f, curIdx, choice.CurWpnIdx);
                 }
             }
-            continue;
+            return;
         }
 
-        // Step 4: Budgeted GetFireError(..., true) + REARM-piercing IsCloseEnough verification with a bounded candidate fallback
         int committedIdx = -1;
         double committedDmg = 0.0;
         int8_t committedWpnIdx = 0;
@@ -376,7 +344,6 @@ inline void RunSolveAndDispatch(
             if (outTel.Retargets < maxOrdersPerFrame) {
                 for (int ci = 0; ci < choice.CandCount; ++ci) {
                     const TargetCand& cand = choice.Cands[ci];
-                    // Always allow keeping a valid current target with zero engine calls
                     if (cand.EnemyIdx == curIdx && !f.CurTargetLosBlocked && !choice.MustClearCurrent) {
                         committedIdx = curIdx;
                         committedDmg = cand.ShotDmg;
@@ -393,7 +360,7 @@ inline void RunSolveAndDispatch(
                             (unitHeavyLosUsed >= 1);
                         if (heavyExhausted || unitFairCap) {
                             outTel.BudgetHit = true;
-                            continue; // Continue so subsequent non-obstacle candidates or current target can still pass
+                            continue;
                         }
                     }
 
@@ -446,9 +413,6 @@ inline void RunSolveAndDispatch(
                     if (!outTel.TryProbe()) break;
                     FireError fe = ops.GetFireError(f, candE, nativeSlot);
 
-                    // Engine fact (techno.cpp:3069): Can_Fire returns REARM/BUSY BEFORE In_Range & cliff LOS raycast!
-                    // Therefore a REARM/BUSY return performed NO heavy LOS raycast and must NOT consume heavy LOS budget.
-                    // Only charge heavy LOS when GetFireError actually ran the raycast, OR when IsCloseEnough() pierces REARM/BUSY.
                     const bool rearmShortCircuit = NeedsRangeRecheck(fe);
                     if (actualHeavyLos && !rearmShortCircuit) {
                         ++losChecksThisCycle;
@@ -457,10 +421,7 @@ inline void RunSolveAndDispatch(
                     }
 
                     if (actualHeavyLos && rearmShortCircuit) {
-                        // No verified passenger slot on the hull. Defer until ready.
                         if (f.UsesPassengerWeapon) continue;
-                        // actualHeavyLos was admitted above and the short circuit
-                        // has not spent its LOS slot yet.
                         if (!outTel.TryProbe()) break;
                         const bool inRangeAndLos = ops.IsCloseEnough(f, candE, nativeSlot);
                         ++losChecksThisCycle;
@@ -507,16 +468,98 @@ inline void RunSolveAndDispatch(
 
         if (committedIdx >= 0) {
             if (isDirect) {
-                if (committedDmg > 0.0) {
-                    DeductEnemyAllocHp(ctx.Enemies[committedIdx], committedDmg);
-                    if (f.Weapons[committedWpnIdx].IsAoe) {
-                        DeductAoeSplashAllocHp(ctx, f.Weapons[committedWpnIdx], committedIdx);
-                    }
-                }
+                commitDirect(f, committedIdx, committedWpnIdx, committedDmg);
             } else {
                 CommitSpecialChannelTarget(ctx, f, committedIdx, committedWpnIdx);
             }
         }
+    };
+
+    auto processSingleUnitImmediate = [&](int16_t friendIdx) noexcept {
+        FriendSnap& f = ctx.Friends[friendIdx];
+        const int curIdx = f.CurEnemyIdx;
+        const bool isDirect = (f.ActiveChannel == ChannelBits::Direct);
+
+        if (f.HardLocked) {
+            if (curIdx >= 0) {
+                if (isDirect) {
+                    double s = 0.0, dmg = 0.0;
+                    int8_t wi = 0;
+                    if (ScoreFriendVsEnemyBase(ctx, f, ctx.Enemies[curIdx], false, s, dmg, wi)) {
+                        if (IsSevereAoeFriendlyFire(ctx, f, curIdx, wi, s)) {
+                            ops.CeaseFire(f);
+                            ++outTel.CeaseFires;
+                        } else {
+                            commitDirect(f, curIdx, wi, dmg);
+                        }
+                    }
+                } else {
+                    CachedVerses tmpCv{};
+                    bool tmpHaveCv = false;
+                    const int8_t lockWi = (f.ActiveChannel == ChannelBits::Control)
+                        ? PredictDualWeaponIndex(f, ctx.Enemies[curIdx], tmpCv, tmpHaveCv)
+                        : 0;
+                    CommitSpecialChannelTarget(ctx, f, curIdx, (lockWi >= 0) ? lockWi : 0);
+                }
+            }
+            return;
+        }
+
+        tryLazyLosProbe(f);
+
+        const bool probesExhausted = (outTel.EngineProbes >= solver_cfg::kMaxEngineProbesPerCycle);
+        const bool ordersExhausted = (outTel.Retargets >= maxOrdersPerFrame);
+        if constexpr (!requires { ops.RecordChoice(friendIdx, TargetChoiceResult{}); }) {
+            if (probesExhausted || ordersExhausted) {
+                if (f.CurTargetInvuln || f.CurTargetLosBlocked) {
+                    ops.CeaseFire(f);
+                    ++outTel.CeaseFires;
+                } else if (curIdx >= 0) {
+                    if (isDirect) {
+                        const EnemySnap& curE = ctx.Enemies[curIdx];
+                        double curS = -1.0, curDmg = 0.0;
+                        int8_t curWi = 0;
+                        if (ScoreFriendVsEnemyBase(ctx, f, curE, curE.AlreadyLethal, curS, curDmg, curWi)) {
+                            if (f.Weapons[curWi].IsAoe && IsSevereAoeFriendlyFire(ctx, f, curIdx, curWi, curS)) {
+                                ops.CeaseFire(f);
+                                ++outTel.CeaseFires;
+                            } else if (!curE.AlreadyLethal && curDmg > 0.0) {
+                                commitDirect(f, curIdx, curWi, curDmg);
+                            }
+                        }
+                    } else {
+                        CachedVerses tmpCv{};
+                        bool tmpHaveCv = false;
+                        const int8_t curWi = (f.ActiveChannel == ChannelBits::Control)
+                            ? PredictDualWeaponIndex(f, ctx.Enemies[curIdx], tmpCv, tmpHaveCv)
+                            : 0;
+                        if (curWi >= 0) {
+                            double curS = -1.0;
+                            if (ReevaluateSpecialCandidateForWeapon(ctx, f, curIdx, curWi, curS)) {
+                                CommitSpecialChannelTarget(ctx, f, curIdx, curWi);
+                            }
+                        }
+                    }
+                } else if (probesExhausted && ctx.EnemyCount > 0) {
+                    outTel.BudgetHit = true;
+                }
+                return;
+            }
+        }
+
+        const bool inAutoCooldown = FireControlState::IsInAutoRetargetCooldown(f.UniqueId, currentFrame);
+        const TargetChoiceResult choice = isDirect
+            ? SelectBestTargetForFriend(ctx, f, inAutoCooldown)
+            : SelectBestTargetForSpecialChannel(ctx, f, inAutoCooldown);
+        outTel.LosMemoSkips += choice.LosMemoSkips;
+        if constexpr (requires { ops.RecordChoice(friendIdx, choice); }) {
+            ops.RecordChoice(friendIdx, choice);
+        }
+        dispatchCandidates(f, choice);
+    };
+
+    for (int oi = 0; oi < ctx.FriendCount; ++oi) {
+        processSingleUnitImmediate(ctx.FriendOrder[oi]);
     }
 }
 
