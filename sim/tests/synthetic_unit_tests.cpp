@@ -756,6 +756,62 @@ bool TestProbeBoundary() noexcept {
     return true;
 }
 
+bool TestProbeDenialTelemetry() noexcept {
+    for (bool hasReplacement : {false, true}) {
+        ResetTestEnv();
+        auto& ctx = g_testCtx;
+        AddEnemy(kUnitMammoth, 101, 1600, 1000);
+        const int far = AddEnemy(kUnitMammoth, 102, 5000, 1000);
+        // Each failed special gate consumes one probe. Only a real attempt by
+        // the final unit should set BudgetHit, even if it already has a target.
+        constexpr int limit = solver_cfg::kMaxEngineProbesPerCycle;
+        for (int i = 0; i < limit; ++i) AddFriend(kUnitMind, 200u + i, 1000, 1000);
+        AddFriend(kUnitMind, 200u + limit, hasReplacement ? 1000 : 9000, 1000,
+                  static_cast<int16_t>(hasReplacement ? far : -1));
+        RunEnemySemanticPreprocess(ctx);
+        SortFriendShooters(ctx);
+        BudgetOps ops{};
+        ops.FinalUid = 200u + limit;
+        SolveCycleTelemetry tel{};
+        RunSolveAndDispatch(ctx, 100, 20, ops, tel);
+        if (tel.EngineProbes != limit || ops.Calls != limit || tel.BudgetHit != hasReplacement ||
+            tel.Retargets || tel.CeaseFires) return false;
+    }
+    return true;
+}
+
+bool TestMindAtBudgetLimit() noexcept {
+    for (int prefix : {16, 20, solver_cfg::kMaxEngineProbesPerCycle}) {
+        ResetTestEnv();
+        auto& ctx = g_testCtx;
+        AddEnemy(kUnitMammoth, 101, 8000, 1000);
+        const int hurt = AddEnemy(kUnitMammoth, 102, 1600, 1000, 285);
+        const int healthy = AddEnemy(kUnitMammoth, 103, 1600, 1200);
+        for (int i = 0; i < prefix; ++i) AddFriend(kUnitMind, 200u + i, 7400, 1000);
+        for (int current : {hurt, -1, healthy}) {
+            auto& f = ctx.Friends[AddFriend(kUnitMind, 400u + ctx.FriendCount, 1000, 1000,
+                                             static_cast<int16_t>(current))];
+            f.HasCurrentTarget = true; // -1 is a target outside the snapshot.
+            f.CurControlNodes = static_cast<int16_t>(ctx.RangeParams.OverloadSafeCount);
+        }
+        RunEnemySemanticPreprocess(ctx);
+        SortFriendShooters(ctx);
+        TestAssignRecord rec{};
+        BudgetOps ops{};
+        ops.Ctx = &ctx;
+        ops.Rec = &rec;
+        const bool denyGates = prefix == solver_cfg::kMaxEngineProbesPerCycle;
+        ops.FinalUid = denyGates ? 400u : 0u;
+        SolveCycleTelemetry tel{};
+        RunSolveAndDispatch(ctx, 100, denyGates ? 20 : prefix, ops, tel);
+        if (tel.Retargets != (denyGates ? 0 : prefix) || tel.EngineProbes != (denyGates ? prefix : 3 * prefix) ||
+            tel.CeaseFires != 2 || !rec.CeaseFired[prefix] || !rec.CeaseFired[prefix + 1] ||
+            rec.CeaseFired[prefix + 2] || !(ctx.Enemies[healthy].PendingControlMask & ControlBits::MindControl))
+            return false;
+    }
+    return true;
+}
+
 bool TestHeavyLosBoundary() noexcept {
     for (int count : { 31, 32, 33 }) {
         ResetTestEnv();
@@ -790,8 +846,29 @@ bool TestLosCollision() noexcept {
     ctx.ResolveLosBlockedForShooter(611, xy, 81, idx);
     int copies = 0;
     for (const auto& entry : ctx.LosMemo) copies += entry.ShooterUid == 611;
-    return ctx.HashUid(1) == ctx.HashUid(611) && copies == 1 &&
+    return ctx.HashUid<solver_cfg::kLosMemoTableSize>(1) == ctx.HashUid<solver_cfg::kLosMemoTableSize>(611) &&
+        copies == 1 &&
         ((idx[0] == 1 && idx[1] == 2) || (idx[0] == 2 && idx[1] == 1));
+}
+
+bool TestEnemyUidMap() noexcept {
+    ResetTestEnv();
+    auto& ctx = g_testCtx;
+    // Exercise the upper half of the 1024-slot map and overflow its 32-step window.
+    constexpr auto slot = SolverContext::HashUid<solver_cfg::kPtrMapSize>(1);
+    static_assert(slot >= solver_cfg::kPtrMapSize / 2);
+    for (uint32_t uid = 1; uid < 100000 && ctx.EnemyCount < 33; ++uid) {
+        if (ctx.HashUid<solver_cfg::kPtrMapSize>(uid) == slot) AddEnemy(kUnitPanther, uid, 1000, 1000);
+    }
+    RunEnemySemanticPreprocess(ctx);
+    if (ctx.EnemyCount != 33 || ctx.EnemyUidMap[slot].Uid != 1) return false;
+    for (int i = 0; i < ctx.EnemyCount; ++i) {
+        if (ctx.FindEnemyIndexByUidFast(ctx.Enemies[i].UniqueId) != i) return false;
+    }
+    ctx.EnemyCount = 1;
+    ctx.Enemies[0].UniqueId = 42;
+    RunEnemySemanticPreprocess(ctx);
+    return ctx.FindEnemyIndexByUidFast(1) < 0 && ctx.FindEnemyIndexByUidFast(42) == 0;
 }
 
 bool TestWarpReservation() noexcept {
@@ -1073,7 +1150,10 @@ UnitTestSummary RunOfflineUnitTests() noexcept {
         { "T25_AirAndHouseEffects",             TestAirAndHouseEffects },
         { "T26_SplitLockAndRedraw",             TestSplitLockAndRedraw },
         { "T27_EngineArithmetic",              TestEngineArithmetic },
-        { "T28_MpB3CodecAndPendingTable",      TestMpB3CodecAndPendingTable }
+        { "T28_MpB3CodecAndPendingTable",      TestMpB3CodecAndPendingTable },
+        { "T29_ProbeDenialTelemetry",          TestProbeDenialTelemetry },
+        { "T30_MindAtBudgetLimit",             TestMindAtBudgetLimit },
+        { "T31_EnemyUidMap",                   TestEnemyUidMap }
     };
 
     UnitTestSummary sum{};

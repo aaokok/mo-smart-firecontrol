@@ -337,7 +337,8 @@ bool ReevaluateSpecialCandidateForWeapon(
 TargetChoiceResult SelectBestTargetForSpecialChannel(
     const SolverContext& ctx,
     const FriendSnap& f,
-    bool inAutoCooldown) noexcept {
+    bool inAutoCooldown,
+    bool searchAlternatives) noexcept {
     TargetChoiceResult res{};
     const int curIdx = f.CurEnemyIdx;
 
@@ -360,6 +361,10 @@ TargetChoiceResult SelectBestTargetForSpecialChannel(
         res.CurTargetInvalid) {
         res.MustClearCurrent = true;
     }
+
+    // Even without a replacement order, dispatch must honor MustClearCurrent
+    // (including targets outside the snapshot) or reserve the valid control slot.
+    if (!searchAlternatives) return res;
 
     if (inAutoCooldown && !res.CurTargetInvalid && curIdx >= 0) {
         const EnemySnap& curE = ctx.Enemies[curIdx];

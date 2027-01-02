@@ -72,6 +72,7 @@ bool IsEnemyInResolvedWeaponRange(
 TargetChoiceResult SelectBestTargetForFriend(
     const SolverContext& ctx,
     const FriendSnap& f,
-    bool inAutoCooldown) noexcept;
+    bool inAutoCooldown,
+    bool searchAlternatives = true) noexcept;
 
 } // namespace sfc

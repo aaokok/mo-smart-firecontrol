@@ -14,7 +14,8 @@ namespace sfc {
 TargetChoiceResult SelectBestTargetForSpecialChannel(
     const SolverContext& ctx,
     const FriendSnap& f,
-    bool inAutoCooldown) noexcept;
+    bool inAutoCooldown,
+    bool searchAlternatives = true) noexcept;
 
 // Re-evaluates a single Special-channel candidate with a confirmed native weapon index.
 bool ReevaluateSpecialCandidateForWeapon(

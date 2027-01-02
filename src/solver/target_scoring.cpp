@@ -674,7 +674,8 @@ void DeductAoeSplashAllocHp(
 TargetChoiceResult SelectBestTargetForFriend(
     const SolverContext& ctx,
     const FriendSnap& f,
-    bool inAutoCooldown) noexcept {
+    bool inAutoCooldown,
+    bool searchAlternatives) noexcept {
     TargetChoiceResult res{};
     const int curIdx = f.CurEnemyIdx;
     bool curHasAoeFf = false;
@@ -682,6 +683,9 @@ TargetChoiceResult SelectBestTargetForFriend(
     // Evaluate current target validity & score (force invalid if Step 2/4 detected cliff/wall LOS block)
     if (curIdx >= 0 && !f.CurTargetLosBlocked) {
         const EnemySnap& curE = ctx.Enemies[curIdx];
+        // Without a replacement, only a possible friendly-fire veto needs the
+        // full neighborhood score. Dispatch still credits the actual splash.
+        const bool needAoeScore = searchAlternatives || curE.TargetValue < kHighValueTargetThreshold;
         if (curE.AlreadyLethal) {
             // While a cooling shooter is reloading on a still-alive target (EstRawHp > 0, not yet killed
             // by actual in-flight bullets), do not let same-cycle projected AlreadyLethal cause turret ping-pong:
@@ -695,7 +699,7 @@ TargetChoiceResult SelectBestTargetForFriend(
             if (holdProjectedWhileCooling &&
                 ScoreFriendVsEnemyBase(ctx, f, curE, true, res.CurScore, res.CurShotDmg, res.CurWpnIdx)) {
                 res.CurTargetInvalid = false;
-                if (f.Weapons[res.CurWpnIdx].IsAoe) {
+                if (needAoeScore && f.Weapons[res.CurWpnIdx].IsAoe) {
                     double curFf = 0.0;
                     res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore, &curFf);
                     curHasAoeFf = (curFf > 0.0);
@@ -723,7 +727,7 @@ TargetChoiceResult SelectBestTargetForFriend(
             res.CurTargetInvalid = true;
         } else {
             res.CurTargetInvalid = false;
-            if (f.Weapons[res.CurWpnIdx].IsAoe) {
+            if (needAoeScore && f.Weapons[res.CurWpnIdx].IsAoe) {
                 double curFf = 0.0;
                 res.CurScore = EvaluateAoeTotalScore(ctx, f, f.Weapons[res.CurWpnIdx], curIdx, res.CurScore, &curFf);
                 curHasAoeFf = (curFf > 0.0);
@@ -739,7 +743,15 @@ TargetChoiceResult SelectBestTargetForFriend(
         res.CurTargetInvalid = true;
     }
 
-    // O(1) exact fast-path for shooters in auto-retarget cooldown when no urgent switch is possible.
+    // Dispatch can keep a lethal fallback as its top candidate without a new order.
+    // Its splash still changes the friendly-fire decision for subsequent shooters.
+    if (!searchAlternatives) {
+        const bool needsFallback = res.CurTargetInvalid && !res.MustClearCurrent &&
+            f.HasAoeWeapon && curIdx >= 0 && !f.CurTargetLosBlocked && ctx.Enemies[curIdx].AlreadyLethal;
+        if (!needsFallback) return res;
+    }
+
+    // Skip the candidate scan when no urgent switch can bypass cooldown.
     if (inAutoCooldown && !res.CurTargetInvalid && curIdx >= 0) {
         const EnemySnap& curE = ctx.Enemies[curIdx];
         const bool urgentPossible =

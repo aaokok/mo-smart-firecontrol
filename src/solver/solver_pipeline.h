@@ -507,50 +507,15 @@ inline void RunSolveAndDispatch(
 
         tryLazyLosProbe(f);
 
-        const bool probesExhausted = (outTel.EngineProbes >= solver_cfg::kMaxEngineProbesPerCycle);
-        const bool ordersExhausted = (outTel.Retargets >= maxOrdersPerFrame);
-        if constexpr (!requires { ops.RecordChoice(friendIdx, TargetChoiceResult{}); }) {
-            if (probesExhausted || ordersExhausted) {
-                if (f.CurTargetInvuln || f.CurTargetLosBlocked) {
-                    ops.CeaseFire(f);
-                    ++outTel.CeaseFires;
-                } else if (curIdx >= 0) {
-                    if (isDirect) {
-                        const EnemySnap& curE = ctx.Enemies[curIdx];
-                        double curS = -1.0, curDmg = 0.0;
-                        int8_t curWi = 0;
-                        if (ScoreFriendVsEnemyBase(ctx, f, curE, curE.AlreadyLethal, curS, curDmg, curWi)) {
-                            if (f.Weapons[curWi].IsAoe && IsSevereAoeFriendlyFire(ctx, f, curIdx, curWi, curS)) {
-                                ops.CeaseFire(f);
-                                ++outTel.CeaseFires;
-                            } else if (!curE.AlreadyLethal && curDmg > 0.0) {
-                                commitDirect(f, curIdx, curWi, curDmg);
-                            }
-                        }
-                    } else {
-                        CachedVerses tmpCv{};
-                        bool tmpHaveCv = false;
-                        const int8_t curWi = (f.ActiveChannel == ChannelBits::Control)
-                            ? PredictDualWeaponIndex(f, ctx.Enemies[curIdx], tmpCv, tmpHaveCv)
-                            : 0;
-                        if (curWi >= 0) {
-                            double curS = -1.0;
-                            if (ReevaluateSpecialCandidateForWeapon(ctx, f, curIdx, curWi, curS)) {
-                                CommitSpecialChannelTarget(ctx, f, curIdx, curWi);
-                            }
-                        }
-                    }
-                } else if (probesExhausted && ctx.EnemyCount > 0) {
-                    outTel.BudgetHit = true;
-                }
-                return;
-            }
-        }
-
-        const bool inAutoCooldown = FireControlState::IsInAutoRetargetCooldown(f.UniqueId, currentFrame);
+        // At the probe limit, keep searching until a real denial sets BudgetHit.
+        // A keep or an empty scan must not set it. Recorders follow the same path.
+        const bool searchAlternatives = outTel.Retargets < maxOrdersPerFrame &&
+            (outTel.EngineProbes < solver_cfg::kMaxEngineProbesPerCycle || !outTel.BudgetHit);
+        const bool inAutoCooldown = curIdx >= 0 &&
+            FireControlState::IsInAutoRetargetCooldown(f.UniqueId, currentFrame);
         const TargetChoiceResult choice = isDirect
-            ? SelectBestTargetForFriend(ctx, f, inAutoCooldown)
-            : SelectBestTargetForSpecialChannel(ctx, f, inAutoCooldown);
+            ? SelectBestTargetForFriend(ctx, f, inAutoCooldown, searchAlternatives)
+            : SelectBestTargetForSpecialChannel(ctx, f, inAutoCooldown, searchAlternatives);
         outTel.LosMemoSkips += choice.LosMemoSkips;
         if constexpr (requires { ops.RecordChoice(friendIdx, choice); }) {
             ops.RecordChoice(friendIdx, choice);

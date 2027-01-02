@@ -948,7 +948,7 @@ ReplaySummary ReplayDecisionSnapshot(
     return sum;
 }
 
-bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
+static bool CheckSnapshotRoundTrip(RulesMoDb& db, bool exhaustOrders) noexcept {
     if (!db.IsLoaded()) return false;
 
     g_selfTestCtx.ResetAll();
@@ -961,7 +961,7 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
     FireControlState::ResetMatch();
     g_selfTestBuf.Reset();
     g_selfTestBuf.Frame = 420;
-    g_selfTestBuf.MaxOrdersPerFrame = 64;
+    g_selfTestBuf.MaxOrdersPerFrame = exhaustOrders ? 1 : 64;
     std::strncpy(g_selfTestBuf.Trigger, "SelfTest", sizeof(g_selfTestBuf.Trigger) - 1);
     std::strncpy(g_selfTestBuf.RulesLabel, "MO336_SelfTest", sizeof(g_selfTestBuf.RulesLabel) - 1);
 
@@ -1050,15 +1050,25 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
         g_selfTestBuf.RegisterWarhead(g_selfTestCtx.RangeParams.RadSiteWarhead, "RadSite");
     }
 
-    addE("DTRUCK",  1550, 1000, 1.0, 0.0);
-    addE("MAMM",    1620, 1080, 0.8, 0.0);
-    addE("HTNK",    1520,  940, 1.0, 900.0);
-    addE("E2",      1450, 1020, 1.0, 0.0);
-    addF("PANTHER", 1000,  980, 0);
-    addF("PANTHER", 1000, 1040, 6);
-    addF("RIOT",    1050, 1000, 0);
-    addF("YURI",    1020, 1080, 0);
-    addF("CRYO",     980, 1010, 0);
+    if (exhaustOrders) {
+        // The recorder and replay must both clear the second MIND's invalid fourth capture.
+        if (addE("MAMM", 1600, 1000, 0.30, 0.0) < 0 || addF("MIND", 1000, 1000, 0) < 0 ||
+            addF("MIND", 1000, 1256, 1) < 0) return false;
+        auto& f = g_selfTestCtx.Friends[1];
+        f.CurControlNodes = static_cast<int16_t>(g_selfTestCtx.RangeParams.OverloadSafeCount);
+        f.HasCurrentTarget = true;
+        f.CurEnemyIdx = 0;
+    } else {
+        addE("DTRUCK",  1550, 1000, 1.0, 0.0);
+        addE("MAMM",    1620, 1080, 0.8, 0.0);
+        addE("HTNK",    1520,  940, 1.0, 900.0);
+        addE("E2",      1450, 1020, 1.0, 0.0);
+        addF("PANTHER", 1000,  980, 0);
+        addF("PANTHER", 1000, 1040, 6);
+        addF("RIOT",    1050, 1000, 0);
+        addF("YURI",    1020, 1080, 0);
+        addF("CRYO",     980, 1010, 0);
+    }
 
     g_selfTestBuf.CollectVersesTable(g_selfTestCtx);
     RunEnemySemanticPreprocess(g_selfTestCtx);
@@ -1086,6 +1096,8 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
 
     RecordingDryRunOps<SimpleOps> rec{ &g_selfTestCtx, &g_selfTestBuf, SimpleOps{} };
     RunSolveAndDispatch(g_selfTestCtx, g_selfTestBuf.Frame, g_selfTestBuf.MaxOrdersPerFrame, rec, g_selfTestBuf.Telemetry, false);
+    if (exhaustOrders && (g_selfTestBuf.Telemetry.Retargets != 1 || g_selfTestBuf.Decisions[1].Action != 2))
+        return false;
 
     char dir[MAX_PATH]{}, tmpPath[MAX_PATH]{};
     const auto n = GetTempPathA(MAX_PATH, dir);
@@ -1112,6 +1124,10 @@ bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
            rs.ExactMatches == rs.Friends && rs.DiffCount == 0 &&
            rs.UnprobedFallbacks == 0 &&
            (rs.RulesCalibChecked > 0 && !rs.RulesCalibMissing && rs.RulesCalibMatched == rs.RulesCalibChecked);
+}
+
+bool RunSnapshotRoundTripSelfTest(RulesMoDb& db) noexcept {
+    return CheckSnapshotRoundTrip(db, false) && CheckSnapshotRoundTrip(db, true);
 }
 
 } // namespace sfc::sim

@@ -11,6 +11,7 @@
 #include <TechnoClass.h>
 #endif
 
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -469,8 +470,10 @@ struct SolverContext {
         return h & solver_cfg::kPtrMapMask;
     }
 
-    static inline uint32_t HashUid(uint32_t uid) noexcept {
-        return (uid * 2654435761u) >> 23;
+    template<uint32_t TableSize>
+    static constexpr uint32_t HashUid(uint32_t uid) noexcept {
+        static_assert(TableSize > 1 && std::has_single_bit(TableSize));
+        return (uid * 2654435761u) >> (32 - std::countr_zero(TableSize));
     }
 
     static inline bool IsLosMemoSlotValid(const LosMemoSlot& s, int32_t currentFrame) noexcept {
@@ -492,7 +495,7 @@ struct SolverContext {
             return;
         }
         constexpr uint32_t kProbeSteps = 8u;
-        uint32_t idx = HashUid(shooterUid) & solver_cfg::kLosMemoTableMask;
+        uint32_t idx = HashUid<solver_cfg::kLosMemoTableSize>(shooterUid);
         uint32_t replaceIdx = idx;
         uint32_t firstExpired = solver_cfg::kLosMemoTableSize;
         int32_t oldestFrame = 0x7FFFFFFF;
@@ -575,7 +578,7 @@ struct SolverContext {
             return;
         }
         constexpr uint32_t kProbeSteps = 8u;
-        uint32_t idx = HashUid(shooterUid) & solver_cfg::kLosMemoTableMask;
+        uint32_t idx = HashUid<solver_cfg::kLosMemoTableSize>(shooterUid);
         LosMemoEntry* entry = nullptr;
         for (uint32_t p = 0; p < kProbeSteps; ++p) {
             LosMemoEntry& e = LosMemo[idx];
@@ -653,7 +656,7 @@ struct SolverContext {
         for (int i = 0; i < EnemyCount; ++i) {
             const uint32_t uid = Enemies[i].UniqueId;
             if (uid == 0u) continue;
-            const uint32_t slot = HashUid(uid) & solver_cfg::kPtrMapMask;
+            const uint32_t slot = HashUid<solver_cfg::kPtrMapSize>(uid);
             for (int probe = 0; probe < 32; ++probe) {
                 const uint32_t idx = (slot + static_cast<uint32_t>(probe)) & solver_cfg::kPtrMapMask;
                 if (EnemyUidMap[idx].Gen != EnemyUidMapGen) {
@@ -669,7 +672,7 @@ struct SolverContext {
 
     inline int FindEnemyIndexByUidFast(uint32_t uid) const noexcept {
         if (uid == 0u) return -1;
-        const uint32_t slot = HashUid(uid) & solver_cfg::kPtrMapMask;
+        const uint32_t slot = HashUid<solver_cfg::kPtrMapSize>(uid);
         for (int probe = 0; probe < 32; ++probe) {
             const uint32_t idx = (slot + static_cast<uint32_t>(probe)) & solver_cfg::kPtrMapMask;
             if (EnemyUidMap[idx].Gen != EnemyUidMapGen) {
@@ -730,7 +733,6 @@ struct SolverContext {
         EnemyGrid.Clear();
         AllyGrid.Clear();
         ClearEnemyPtrMap();
-        ClearSplitCache();
         HasTier0Enemy = false;
         std::memset(LosMemo, 0, sizeof(LosMemo));
     }

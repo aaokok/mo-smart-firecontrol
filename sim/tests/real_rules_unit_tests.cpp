@@ -717,6 +717,39 @@ bool TestReal_DamageBoundaries(RulesMoDb& db) noexcept {
     return ScoreFriendVsEnemyBase(g_testCtx, f, e, false, score, dmg, slot) && dmg > 0;
 }
 
+// A saturated primary can still be the only in-range fallback. Both EMPRs
+// must reserve splash on the nearby MAMM before the last EMPR evaluates FF.
+bool TestReal_BudgetedSplashCease(RulesMoDb& db) noexcept {
+    for (bool cooling : {false, true}) {
+        ResetRealTestCtx(db);
+        auto& ctx = g_testCtx;
+        if (AddRealEnemy(db, "MAMM", 9216, 8192) < 0 ||
+            AddRealFriend(db, "MAMM", 8192, 8192) < 0) return false;
+        const int center = AddRealEnemy(db, "E2", 3000, 1000, 0.20);
+        const int neighbor = AddRealEnemy(db, "MAMM", 3256, 1000, 110.0 / 1050.0);
+        const int last = AddRealEnemy(db, "E2", 3640, 1000);
+        if (center < 0 || neighbor < 0 || last < 0 || AddRealAlly(db, "MAMM", 3896, 1000) < 0)
+            return false;
+        for (int i = 0; i < 3; ++i) {
+            const int fi = AddRealFriend(db, "EMPR", i < 2 ? 1000 : 2168, 1000 + 256 * i,
+                                         cooling && i > 0 ? 50 : 0);
+            if (fi < 0) return false;
+            auto& f = ctx.Friends[fi];
+            f.HasCurrentTarget = true;
+            f.CurEnemyIdx = static_cast<int16_t>(i < 2 ? center : last);
+            if (cooling) FireControlState::RecordAutoRetarget(f.UniqueId, 96);
+        }
+        RunEnemySemanticPreprocess(ctx);
+        SortFriendShooters(ctx);
+        RealBoundaryEngineOps ops{};
+        SolveCycleTelemetry tel{};
+        RunSolveAndDispatch(ctx, 100, 1, ops, tel);
+        if (ops.AssignedEnemy[0] != 0 || tel.Retargets != 1 || !ctx.Enemies[neighbor].AlreadyLethal ||
+            tel.CeaseFires != 1 || !ops.Ceased[3]) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
@@ -736,7 +769,8 @@ UnitTestSummary RunRealRulesUnitTests(RulesMoDb& db) noexcept {
         { "R_T9_InaccurateScatterDoesNotFalseKill1x1Tower", TestReal_InaccurateScatterDoesNotFalseKill1x1Tower },
         { "R_T10_SeitaadCbrisAndBaneNHybridRouting", TestReal_SeitaadCbrisAndBaneNHybridRouting },
         { "R_T11_DamageBoundaries", TestReal_DamageBoundaries },
-        { "R_T12_NavalPrimaries", TestReal_NavalPrimaries }
+        { "R_T12_NavalPrimaries", TestReal_NavalPrimaries },
+        { "R_T13_BudgetedSplashCease", TestReal_BudgetedSplashCease }
     };
 
     UnitTestSummary sum{};
